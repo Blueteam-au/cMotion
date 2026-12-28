@@ -96,9 +96,13 @@ const usage = `c4-migrate [--config PATH] COMMAND
   validate                  validate configuration without touching Docker
   status                    read durable controller state
   bootstrap WORKLOAD NODE   create a new managed service and activate it
+  cold-start WORKLOAD       restart a stopped owner from its existing disk, losing RAM
+  health WORKLOAD           inspect the recorded owner and check HTTP readiness
+  route WORKLOAD            reapply ingress for a verified owner after a proxy restart
   check WORKLOAD NODE       check moving the current service to NODE
   move WORKLOAD NODE        move the running service to NODE
   recover                   reconcile the unfinished transaction
+  recover-cold ID           allow loss of RAM on the stopped owner of an interrupted job
   worker                    serve one trusted controller over standard I/O`
 
 func cli(args []string, out io.Writer) error {
@@ -110,6 +114,10 @@ func cli(args []string, out io.Writer) error {
 	}
 	cmd := f.Arg(0)
 	switch cmd {
+	case "cold-start", "recover-cold", "health", "route":
+		if f.NArg() != 2 {
+			return errors.New(usage)
+		}
 	case "bootstrap", "check", "move":
 		if f.NArg() != 3 {
 			return errors.New(usage)
@@ -156,13 +164,44 @@ func cli(args []string, out io.Writer) error {
 	defer stop()
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
 	defer cancel()
-	if cmd == "recover" {
+	if cmd == "health" || cmd == "route" {
+		c.setup(ctx, *path)
+		j, err := c.coldPlan(f.Arg(1))
+		if err != nil {
+			return err
+		}
+		e, err := c.connect(j)
+		if err != nil {
+			return err
+		}
+		defer e.close()
+		if _, err = e.call(j.To.Node, Request{Op: "health"}); err != nil {
+			return err
+		}
+		if cmd == "route" {
+			if err = c.hook(j, "activate", j.To.Node); err != nil {
+				return err
+			}
+		}
+		return json.NewEncoder(out).Encode(map[string]any{"healthy": true, "owner": j.To.Node, "workload": j.Name, "routed": cmd == "route"})
+	}
+	if cmd == "recover-cold" {
+		c.setup(ctx, *path)
+		if err = c.recoverCold(f.Arg(1)); err != nil {
+			return err
+		}
+	} else if cmd == "recover" {
 		c.setup(ctx, *path)
 		if err = c.recover(); err != nil {
 			return err
 		}
 	} else {
-		j, err := c.plan(f.Arg(1), f.Arg(2), cmd == "bootstrap")
+		var j Job
+		if cmd == "cold-start" {
+			j, err = c.coldPlan(f.Arg(1))
+		} else {
+			j, err = c.plan(f.Arg(1), f.Arg(2), cmd == "bootstrap")
+		}
 		if err != nil {
 			return err
 		}

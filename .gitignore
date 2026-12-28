@@ -12,3 +12,5 @@ __pycache__/
 *.key
 *.pem
 *.log
+/tests/live/config.json
+*.json.gz

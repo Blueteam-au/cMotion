@@ -136,13 +136,17 @@ func (n *node) containers(restore bool) error {
 		limit := strconv.Itoa(n.w.MemoryMiB) + "m"
 		args = append(args, "--network", "container:"+net.ID, "--memory", limit, "--memory-swap", limit)
 		if restore {
-			args = append(args, "--runtime", "c4-restore")
+			// CRIU provides the running process. If the daemon silently uses
+			// an ordinary runtime, fail instead of booting a fresh writer.
+			args = append(args, "--runtime", "c4-restore", "--entrypoint", restoreOnly)
 		}
 		if v := n.w.Volume; v != nil {
 			args = append(args, "--mount", "type=bind,src="+n.mountDir()+",dst="+v.Target)
 		}
 		args = append(args, n.w.Image)
-		args = append(args, n.w.Command...)
+		if !restore {
+			args = append(args, n.w.Command...)
+		}
 		if _, err = docker(args...); err != nil {
 			return err
 		}
@@ -187,7 +191,7 @@ func (n *node) removeContainers(force bool) error {
 		if i == nil {
 			continue
 		}
-		flags := []string{"rm", "-v"}
+		flags := []string{"rm"}
 		if kind == "net" || force {
 			flags = append(flags, "-f")
 		} else if !i.stopped() && i.State.Status != "created" {
@@ -205,6 +209,33 @@ func (n *node) removeContainers(force bool) error {
 		}
 	}
 	return nil
+}
+
+const restoreOnly = "/proc/self/c4-migrate-requires-criu"
+
+func (n *node) health() error {
+	app, err := n.find("app")
+	if err != nil {
+		return err
+	}
+	net, err := n.find("net")
+	if err != nil {
+		return err
+	}
+	if err = n.validateApp(app, net); err != nil {
+		return err
+	}
+	if n.w.Volume != nil {
+		ok, err := n.mounted()
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return errors.New("owner volume not mounted")
+		}
+	}
+	_, err = n.probe()
+	return err
 }
 func (n *node) launch() error {
 	i, err := n.find("app")
@@ -229,7 +260,7 @@ func (n *node) probe() (string, error) {
 		return "", errors.New("Docker task is not running")
 	}
 	timeout := 3 * time.Second
-	if n.h.Source.Node == "" {
+	if n.h.Source.Node == "" || n.coldBoot {
 		timeout = 25 * time.Second
 	}
 	client := http.Client{Timeout: 800 * time.Millisecond, Transport: &http.Transport{DisableKeepAlives: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -278,15 +309,45 @@ func (n *node) compatibility() (string, error) {
 		}
 		details = append(details, out)
 	}
-	for _, cmd := range [][]string{{"criu", "check"}, {"criu", "check", "--feature", "mem_dirty_track"}, {"mountpoint", "-q", filepath.Dir(n.slot)}} {
+	for _, cmd := range [][]string{{"criu", "check"}, {"criu", "check", "--feature", "mem_dirty_track"}} {
 		if _, err := run(20*time.Second, cmd[0], cmd[1:]...); err != nil {
 			return "", err
 		}
 	}
-	settings, err := docker("info", "--format", "{{.ExperimentalBuild}} {{if index .Runtimes \"c4-restore\"}}yes{{end}} {{.DockerRootDir}}")
-	if err != nil || !strings.HasPrefix(settings, "true yes ") {
-		return "", errors.New("configure experimental Docker with the c4-restore runtime")
+	mount, err := run(5*time.Second, "findmnt", "-r", "-n", "-o", "FSTYPE,OPTIONS", "--mountpoint", filepath.Dir(n.slot))
+	if err != nil || !privateStaging(mount) {
+		return "", errors.New("use the private noswap staging tmpfs from the NixOS module")
+	}
+	settings, err := docker("info", "--format", "{{.ExperimentalBuild}} {{if index .Runtimes \"c4-restore\"}}yes{{end}} {{.CgroupVersion}} {{.CgroupDriver}} {{.DefaultRuntime}}")
+	if err != nil || settings != "true yes 2 systemd runc" {
+		return "", errors.New("configure experimental rootful Docker with c4-restore, runc and systemd cgroup v2")
+	}
+	volumes, err := docker("image", "inspect", "--format", "{{json .Config.Volumes}}", n.w.Image)
+	if err != nil {
+		return "", err
+	}
+	var declared map[string]any
+	if json.Unmarshal([]byte(volumes), &declared) != nil {
+		return "", errors.New("could not inspect image volumes")
+	}
+	for path := range declared {
+		if n.w.Volume == nil || path != n.w.Volume.Target {
+			return "", errors.New("all image volumes must match the managed data mount")
+		}
 	}
 	sort.Strings(details)
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(details, "\x00")))), nil
+}
+
+func privateStaging(mount string) bool {
+	fs, opts, ok := strings.Cut(mount, " ")
+	if !ok || fs != "tmpfs" {
+		return false
+	}
+	for _, opt := range []string{"noswap", "mode=700", "nodev", "noexec", "nosuid"} {
+		if !strings.Contains(","+opts+",", ","+opt+",") {
+			return false
+		}
+	}
+	return true
 }

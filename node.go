@@ -25,11 +25,19 @@ type node struct {
 	diskReady           bool
 	round               int
 	memoryReady         bool
+	coldBoot            bool
+}
+
+func validGeneration(h hello) bool {
+	if h.Cold {
+		return h.Source == (Owner{}) && safeID.MatchString(h.Target.Generation) && h.Target.Generation != h.ID
+	}
+	return h.Target.Generation == h.ID
 }
 
 func newNode(c Config, base string, h hello) (*node, error) {
 	w, ok := c.Workloads[h.Name]
-	if !ok || h.Version != version || !safeID.MatchString(h.ID) || h.Target.Generation != h.ID || h.Target.Fingerprint != c.fingerprint(h.Name) {
+	if !ok || h.Version != version || !safeID.MatchString(h.ID) || !validGeneration(h) || h.Target.Fingerprint != c.fingerprint(h.Name) {
 		return nil, errors.New("invalid transaction or configuration mismatch")
 	}
 	if _, ok = c.Nodes[h.Target.Node]; !ok {
@@ -78,23 +86,42 @@ func (n *node) check() (Reply, error) {
 	if _, err := os.Lstat(n.slot); !os.IsNotExist(err) {
 		return Reply{}, errors.New("staging directory is not empty")
 	}
+	if n.h.Cold {
+		if _, err := n.checkStopped(); err != nil {
+			return Reply{}, err
+		}
+		return Reply{}, nil
+	}
+	if err := n.capacity(true); err != nil {
+		return Reply{}, err
+	}
+	if err := n.checkTopology(); err != nil {
+		return Reply{}, err
+	}
+	fp, err := n.compatibility()
+	return Reply{Compatibility: fp}, err
+}
+
+// Pre-dumps consume tmpfs and RAM. Repeat the check with the real dirty
+// footprint immediately before holding ingress. Budget a full final pass.
+func (n *node) capacity(initial bool) error {
 	before := int64(n.w.MemoryMiB+128) * mib
 	space, err := freeBytes(filepath.Dir(n.slot))
 	if err != nil || space < before {
-		return Reply{}, errors.New("insufficient staging capacity")
+		return errors.New("insufficient staging capacity")
 	}
 	if !n.source {
 		before += int64(n.w.MemoryMiB) * mib
-		if n.w.Volume != nil {
+		if initial && n.w.Volume != nil {
 			space, err := freeBytes(filepath.Dir(n.journal))
 			if err != nil || space < n.w.diskBytes()+256*mib {
-				return Reply{}, errors.New("insufficient volume space")
+				return errors.New("insufficient volume space")
 			}
 		}
 	}
 	mem, err := os.ReadFile("/proc/meminfo")
 	if err != nil {
-		return Reply{}, err
+		return err
 	}
 	var kb int64
 	for _, ln := range strings.Split(string(mem), "\n") {
@@ -103,38 +130,41 @@ func (n *node) check() (Reply, error) {
 		}
 	}
 	if kb*1024 < before+256*mib {
-		return Reply{}, errors.New("insufficient available RAM for workload and staging")
+		return errors.New("insufficient available RAM for workload and staging")
+	}
+	return nil
+}
+func (n *node) checkTopology() error {
+	if n.source {
+		return n.health()
 	}
 	app, err := n.find("app")
 	if err != nil {
-		return Reply{}, err
+		return err
 	}
 	net, err := n.find("net")
 	if err != nil {
-		return Reply{}, err
+		return err
 	}
 	mounted, err := n.mounted()
 	if err != nil {
-		return Reply{}, err
+		return err
 	}
-	if n.source {
-		if !app.live() {
-			return Reply{}, errors.New("source is not running")
-		}
-		if err = n.validateApp(app, net); err != nil {
-			return Reply{}, err
-		}
-		if n.w.Volume != nil && !mounted {
-			return Reply{}, errors.New("source volume absent")
-		}
-		if _, err = n.probe(); err != nil {
-			return Reply{}, err
-		}
-	} else if app != nil || net != nil || mounted {
-		return Reply{}, errors.New("destination not empty")
+	if app != nil || net != nil || mounted {
+		return errors.New("destination not empty")
 	}
-	fp, err := n.compatibility()
-	return Reply{Compatibility: fp}, err
+	if n.w.Volume != nil {
+		paths, err := filepath.Glob(filepath.Join(n.data, "*.raw"))
+		if err != nil {
+			return err
+		}
+		for _, p := range paths {
+			if n.h.Source.Node == "" || filepath.Base(p) != "previous.raw" {
+				return errors.New("unreconciled persistent disk on target")
+			}
+		}
+	}
+	return nil
 }
 func (n *node) reserve() error {
 	if n.reserved {
@@ -163,6 +193,39 @@ func (n *node) release() error {
 	return syncDir(filepath.Dir(n.journal))
 }
 func (n *node) handle(r Request) (Reply, error) {
+	if r.Op == "ready" {
+		if !n.reserved || n.round != n.w.passes() || n.w.Volume != nil && n.disk.sums == nil {
+			return Reply{}, errors.New("incomplete pre-copy")
+		}
+		if err := n.capacity(false); err != nil {
+			return Reply{}, err
+		}
+		app, err := n.find("app")
+		if err != nil {
+			return Reply{}, err
+		}
+		net, err := n.find("net")
+		if err != nil {
+			return Reply{}, err
+		}
+		if err = n.validateApp(app, net); err != nil {
+			return Reply{}, err
+		}
+		if n.source && !app.live() || !n.source && (app.State.Status != "created" || app.HostConfig.Runtime != "c4-restore") {
+			return Reply{}, errors.New("unexpected task state before cutover")
+		}
+		return Reply{}, nil
+	}
+	if r.Op == "check-restart" {
+		_, err := n.checkStopped()
+		return Reply{}, err
+	}
+	if r.Op == "restart-owner" {
+		return Reply{}, n.restart()
+	}
+	if r.Op == "health" {
+		return Reply{}, n.health()
+	}
 	if r.Op == "check" {
 		return n.check()
 	}
@@ -178,7 +241,61 @@ func (n *node) handle(r Request) (Reply, error) {
 	}
 	return Reply{}, n.receiver(r)
 }
+func (n *node) checkStopped() (*instance, error) {
+	i, err := n.find("app")
+	if err != nil {
+		return nil, err
+	}
+	if i == nil && n.w.Volume == nil && !n.reserved {
+		return nil, errors.New("no managed task to restart")
+	}
+	if i != nil && !i.stopped() && i.State.Status != "created" {
+		return nil, errors.New("cold-start requires an exited owner")
+	}
+	if n.w.Volume != nil {
+		info, err := os.Lstat(n.image())
+		if err != nil || !info.Mode().IsRegular() || info.Size() != n.w.diskBytes() {
+			return nil, errors.New("original volume missing, refusing to initialize a replacement")
+		}
+	}
+	return i, nil
+}
+func (n *node) restart() error {
+	n.coldBoot = true
+	if n.reserved {
+		app, err := n.find("app")
+		if err != nil {
+			return err
+		}
+		if app.live() {
+			return n.health()
+		}
+	}
+	if _, err := n.checkStopped(); err != nil {
+		return err
+	}
+	if err := n.reserve(); err != nil {
+		return err
+	}
+	if err := n.removeContainers(false); err != nil {
+		return err
+	}
+	if err := n.mount(); err != nil {
+		return err
+	}
+	if err := n.containers(false); err != nil {
+		return err
+	}
+	return n.launch()
+}
+
 func (n *node) receiver(r Request) error {
+	if r.Op == "restart" && n.h.Cold {
+		return n.restart()
+	}
+	if n.h.Cold {
+		return errors.New("invalid cold-start operation")
+	}
 	switch r.Op {
 	case "bootstrap":
 		if n.h.Source.Node != "" {

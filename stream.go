@@ -11,7 +11,9 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
+	"sync"
 )
 
 // Control frames are small JSON lines. Binary payloads are length delimited.
@@ -178,11 +180,11 @@ type diskCopy struct {
 	sums [][32]byte
 }
 
-func (d *diskCopy) begin(final bool) (*os.File, error) {
+func (d *diskCopy) begin(final bool, flags int) (*os.File, error) {
 	if d.size <= 0 || d.size%mib != 0 || d.size > 65536*mib || final != (d.sums != nil) {
 		return nil, errors.New("invalid volume pass")
 	}
-	f, err := os.OpenFile(d.path, os.O_RDWR, 0)
+	f, err := os.OpenFile(d.path, flags, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -192,7 +194,13 @@ func (d *diskCopy) begin(final bool) (*os.File, error) {
 		return nil, errors.New("unexpected volume size or type")
 	}
 	if !final {
+		// The receiver is always a fresh sparse file. A block cleared after
+		// the live pass still has a different digest and MUST be transmitted.
+		zero := sha256.Sum256(make([]byte, mib))
 		d.sums = make([][32]byte, d.size/mib)
+		for i := range d.sums {
+			d.sums[i] = zero
+		}
 	}
 	return f, nil
 }
@@ -203,30 +211,70 @@ func (d *diskCopy) root() string {
 	}
 	return fmt.Sprintf("%x", h.Sum(nil))
 }
+
+// Bound memory usage, preserve stream order and use up to four CPUs for
+// the two mandatory full scans on the stop path.
+func (d *diskCopy) scan(f *os.File, visit func(int, []byte, [32]byte) error) error {
+	type block struct {
+		data []byte
+		sum  [32]byte
+		err  error
+	}
+	blocks := make([]block, min(4, runtime.GOMAXPROCS(0)))
+	for i := range blocks {
+		blocks[i].data = make([]byte, mib)
+	}
+	for base := 0; base < len(d.sums); base += len(blocks) {
+		batch := blocks[:min(len(blocks), len(d.sums)-base)]
+		var wg sync.WaitGroup
+		for i := range batch {
+			wg.Go(func() {
+				b := &batch[i]
+				_, b.err = f.ReadAt(b.data, int64(base+i)*mib)
+				if b.err == nil {
+					b.sum = sha256.Sum256(b.data)
+				}
+			})
+		}
+		wg.Wait()
+		for i, b := range batch {
+			if b.err != nil {
+				return b.err
+			}
+			if err := visit(base+i, b.data, b.sum); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
 func (d *diskCopy) send(final bool, out io.Writer) error {
-	f, err := d.begin(final)
+	f, err := d.begin(final, os.O_RDONLY)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	buf := make([]byte, mib)
-	for i, prev := range d.sums {
-		if _, err := io.ReadFull(f, buf); err != nil {
+	err = d.scan(f, func(i int, data []byte, sum [32]byte) error {
+		if d.sums[i] == sum {
+			return nil
+		}
+		d.sums[i] = sum
+		if err := writeLine(out, packet{Offset: int64(i) * mib, Length: mib}); err != nil {
 			return err
 		}
-		digest := sha256.Sum256(buf)
-		if final && digest == prev {
-			continue
-		}
-		d.sums[i] = digest
-		if err := sendFile(out, packet{Offset: int64(i) * mib, Length: mib}, bytes.NewReader(buf)); err != nil {
+		if _, err := out.Write(data); err != nil {
 			return err
 		}
+		_, err := out.Write(sum[:])
+		return err
+	})
+	if err != nil {
+		return err
 	}
 	return writeLine(out, packet{End: true, Root: d.root()})
 }
 func (d *diskCopy) receive(final bool, in *bufio.Reader) error {
-	f, err := d.begin(final)
+	f, err := d.begin(final, os.O_RDWR)
 	if err != nil {
 		return err
 	}
@@ -238,12 +286,12 @@ func (d *diskCopy) receive(final bool, in *bufio.Reader) error {
 			return err
 		}
 		if p.End {
-			if (!final && next != d.size) || p.Root != d.root() {
+			if p.Root != d.root() {
 				return errors.New("volume manifest mismatch")
 			}
 			break
 		}
-		if p.File != "" || p.Length != mib || p.Offset < next || p.Offset >= d.size || p.Offset%mib != 0 || (!final && p.Offset != next) {
+		if p.File != "" || p.Length != mib || p.Offset < next || p.Offset >= d.size || p.Offset%mib != 0 {
 			return errors.New("invalid volume block")
 		}
 		if _, err := f.Seek(p.Offset, io.SeekStart); err != nil {
@@ -262,14 +310,10 @@ func (d *diskCopy) receive(final bool, in *bufio.Reader) error {
 	if !final {
 		return nil
 	}
-	buf := make([]byte, mib)
-	for i, h := range d.sums {
-		if _, err := f.ReadAt(buf, int64(i)*mib); err != nil {
-			return err
-		}
-		if sha256.Sum256(buf) != h {
+	return d.scan(f, func(i int, _ []byte, sum [32]byte) error {
+		if sum != d.sums[i] {
 			return fmt.Errorf("staged disk mismatch at block %d", i)
 		}
-	}
-	return nil
+		return nil
+	})
 }

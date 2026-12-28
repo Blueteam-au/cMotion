@@ -13,6 +13,7 @@ import (
 )
 
 type hello struct {
+	Cold    bool   `json:"coldStart,omitempty"`
 	Version int    `json:"version"`
 	ID      string `json:"id"`
 	Name    string `json:"workload"`
@@ -33,7 +34,7 @@ type cluster struct {
 
 func dial(ctx context.Context, c Config, configFile string, j Job) (endpoints, error) {
 	e := &cluster{clients: map[string]*client{}, source: j.From.Node, target: j.To.Node, spec: c.Workloads[j.Name]}
-	h := hello{version, j.ID, j.Name, j.From, j.To}
+	h := hello{j.Cold, version, j.ID, j.Name, j.From, j.To}
 	nodes := []string{e.target}
 	if e.source != "" {
 		nodes = append(nodes, e.source)

@@ -16,16 +16,18 @@ type Owner struct {
 	Fingerprint string `json:"fingerprint"`
 }
 type Job struct {
-	ID      string           `json:"id"`
-	Name    string           `json:"workload"`
-	From    Owner            `json:"from"`
-	To      Owner            `json:"to"`
-	Phase   string           `json:"phase"`
-	Started time.Time        `json:"started"`
-	Ended   *time.Time       `json:"ended,omitempty"`
-	Before  string           `json:"healthDigest,omitempty"`
-	Timings map[string]int64 `json:"durationMs"`
-	Bytes   map[string]int64 `json:"bytes"`
+	Cold         bool             `json:"coldStart,omitempty"`
+	ColdRecovery bool             `json:"coldRecovery,omitempty"`
+	ID           string           `json:"id"`
+	Name         string           `json:"workload"`
+	From         Owner            `json:"from"`
+	To           Owner            `json:"to"`
+	Phase        string           `json:"phase"`
+	Started      time.Time        `json:"started"`
+	Ended        *time.Time       `json:"ended,omitempty"`
+	Before       string           `json:"healthDigest,omitempty"`
+	Timings      map[string]int64 `json:"durationMs"`
+	Bytes        map[string]int64 `json:"bytes"`
 }
 type State struct {
 	Version int              `json:"version"`
@@ -63,16 +65,65 @@ func (c *controller) load() error {
 	c.state = State{}
 	err := read(filepath.Join(c.dir, "state.json"), &c.state)
 	if errors.Is(err, os.ErrNotExist) {
+		receipts, listErr := filepath.Glob(filepath.Join(c.dir, "*.json"))
+		if listErr != nil || len(receipts) > 0 {
+			return errors.New("missing controller journal with existing receipts, restore the authoritative state")
+		}
 		c.state = State{Version: version, Owners: map[string]Owner{}}
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	if c.state.Version != version || c.state.Owners == nil {
+	if !c.state.valid() {
 		return errors.New("incompatible or invalid journal")
 	}
 	return nil
+}
+
+func (o Owner) valid() bool {
+	return safeName.MatchString(o.Node) && safeID.MatchString(o.Generation) && containerID.MatchString(o.Fingerprint)
+}
+
+// A journal may be read after an unexpected shutdown. Never infer ownership
+// from a phase alone or accept a partially initialized transaction.
+func (s State) valid() bool {
+	if s.Version != version || s.Owners == nil {
+		return false
+	}
+	for name, o := range s.Owners {
+		if !safeName.MatchString(name) || !o.valid() {
+			return false
+		}
+	}
+	j := s.Active
+	if j == nil {
+		return true
+	}
+	if !safeName.MatchString(j.Name) || !safeID.MatchString(j.ID) || !j.To.valid() || j.Timings == nil || j.Bytes == nil ||
+		j.Started.IsZero() || j.Ended != nil || j.Cold == (j.To.Generation == j.ID) {
+		return false
+	}
+	owner, exists := s.Owners[j.Name]
+	moving := j.From != (Owner{})
+	if moving && (!j.From.valid() || j.From.Node == j.To.Node || j.From.Generation == j.ID ||
+		j.From.Fingerprint != j.To.Fingerprint || j.Cold) {
+		return false
+	}
+	switch j.Phase {
+	case "starting":
+		return !moving && (j.Cold && owner == j.To || !j.Cold && !exists)
+	case "committing", "cleaning":
+		return owner == j.To
+	case "cold-commit":
+		return j.ColdRecovery && owner == j.To
+	case "cold-rollback":
+		return j.ColdRecovery && moving && owner == j.From
+	case "preparing", "holding", "stopping", "stopped", "restoring", "reverting":
+		return moving && owner == j.From
+	default:
+		return false
+	}
 }
 func (c *controller) checkpoint(phase string) error {
 	j := c.state.Active
@@ -137,6 +188,17 @@ func (c *controller) plan(name, to string, bootstrap bool) (Job, error) {
 		Timings: map[string]int64{}, Bytes: map[string]int64{}}, nil
 }
 
+func (c *controller) coldPlan(name string) (Job, error) {
+	if c.state.Active != nil {
+		return Job{}, errors.New("unfinished transaction, run recover")
+	}
+	owner, ok := c.state.Owners[name]
+	if _, exists := c.cfg.Workloads[name]; !exists || !ok || !owner.valid() || owner.Fingerprint != c.cfg.fingerprint(name) {
+		return Job{}, errors.New("no matching owner, cannot cold-start")
+	}
+	return Job{ID: uid(), Cold: true, Name: name, To: owner, Started: time.Now().UTC(), Timings: map[string]int64{}, Bytes: map[string]int64{}}, nil
+}
+
 func (c *controller) begin(j Job, dry bool) error {
 	e, err := c.connect(j)
 	if err != nil {
@@ -174,7 +236,14 @@ func (c *controller) begin(j Job, dry bool) error {
 
 func (c *controller) start(e endpoints) error {
 	j := c.state.Active
-	if _, err := e.call(j.To.Node, Request{Op: "bootstrap"}); err != nil {
+	op := "bootstrap"
+	if j.Cold {
+		op = "restart"
+		if err := c.hook(*j, "hold", j.To.Node); err != nil {
+			return err
+		}
+	}
+	if _, err := e.call(j.To.Node, Request{Op: op}); err != nil {
 		return err
 	}
 	if _, err := e.call(j.To.Node, Request{Op: "probe"}); err != nil {
@@ -207,6 +276,11 @@ func (c *controller) move(e endpoints) error {
 			return err
 		}
 		if err = j.transfer(e, "memory", i, false); err != nil {
+			return err
+		}
+	}
+	for _, name := range []string{src, dst} {
+		if _, err := e.call(name, Request{Op: "ready"}); err != nil {
 			return err
 		}
 	}
@@ -319,6 +393,8 @@ func (c *controller) recover() error {
 	}
 	defer e.close()
 	switch j.Phase {
+	case "cold-commit", "cold-rollback":
+		return c.restartOwner(e)
 	case "starting":
 		return c.start(e)
 	case "committing":
@@ -329,7 +405,14 @@ func (c *controller) recover() error {
 		return c.activate(e)
 	case "cleaning":
 		return c.cleanup(e)
-	case "preparing", "holding", "stopping", "stopped", "restoring", "reverting":
+	case "reverting":
+		// The rollback activation may already have accepted writes. Replaying
+		// an old RAM image could lose them even if the disk is still present.
+		if _, err := e.call(j.From.Node, Request{Op: "probe"}); err != nil {
+			return err
+		}
+		return c.reactivateSource(e)
+	case "preparing", "holding", "stopping", "stopped", "restoring":
 		if _, err = e.call(j.To.Node, Request{Op: "discard"}); err != nil {
 			return err
 		}
@@ -337,17 +420,13 @@ func (c *controller) recover() error {
 			return err
 		}
 		if j.Phase != "preparing" {
-			if j.Phase != "reverting" {
-				if err = c.healthy(e, j.From.Node); err != nil {
-					return err
-				}
-				if err = c.checkpoint("reverting"); err != nil {
-					return err
-				}
-			}
-			if err = c.hook(*j, "activate", j.From.Node); err != nil {
+			if err = c.healthy(e, j.From.Node); err != nil {
 				return err
 			}
+			if err = c.checkpoint("reverting"); err != nil {
+				return err
+			}
+			return c.reactivateSource(e)
 		}
 		if _, err = e.call(j.From.Node, Request{Op: "release"}); err != nil {
 			return err
@@ -356,4 +435,75 @@ func (c *controller) recover() error {
 	default:
 		return fmt.Errorf("unknown journal phase %q", j.Phase)
 	}
+}
+
+func (c *controller) reactivateSource(e endpoints) error {
+	j := c.state.Active
+	if err := c.hook(*j, "activate", j.From.Node); err != nil {
+		return err
+	}
+	if _, err := e.call(j.From.Node, Request{Op: "release"}); err != nil {
+		return err
+	}
+	return c.finish("rolled-back")
+}
+
+// The operator supplies the exact unresolved transaction ID to authorize RAM
+// loss. The controller alone chooses the owner from its durable decision.
+func (c *controller) recoverCold(id string) error {
+	j := c.state.Active
+	if j == nil || j.ID != id || j.To.Fingerprint != c.cfg.fingerprint(j.Name) {
+		return errors.New("expected the current transaction ID and original configuration")
+	}
+	owner, exists := c.state.Owners[j.Name]
+	if !exists || j.Phase == "cleaning" || j.Phase == "starting" || j.Phase == "cold-commit" || j.Phase == "cold-rollback" {
+		return errors.New("run recover for this phase")
+	}
+	e, err := c.connect(*j)
+	if err != nil {
+		return err
+	}
+	defer e.close()
+	if _, err = e.call(owner.Node, Request{Op: "check-restart"}); err != nil {
+		return err
+	}
+	phase := "cold-rollback"
+	if owner == j.To {
+		phase = "cold-commit"
+	}
+	j.ColdRecovery = true
+	if err = c.checkpoint(phase); err != nil {
+		return err
+	}
+	return c.restartOwner(e)
+}
+
+func (c *controller) restartOwner(e endpoints) error {
+	j := c.state.Active
+	owner := c.state.Owners[j.Name]
+	if err := c.hook(*j, "hold", owner.Node); err != nil {
+		return err
+	}
+	if owner == j.From {
+		if _, err := e.call(j.To.Node, Request{Op: "discard"}); err != nil {
+			return err
+		}
+	} else if j.From.Node != "" {
+		if _, err := e.call(j.From.Node, Request{Op: "fenced"}); err != nil {
+			return err
+		}
+	}
+	if _, err := e.call(owner.Node, Request{Op: "restart-owner"}); err != nil {
+		return err
+	}
+	if _, err := e.call(owner.Node, Request{Op: "probe"}); err != nil {
+		return err
+	}
+	if owner == j.To {
+		return c.commit(e)
+	}
+	if err := c.checkpoint("reverting"); err != nil {
+		return err
+	}
+	return c.reactivateSource(e)
 }
