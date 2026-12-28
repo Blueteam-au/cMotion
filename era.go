@@ -192,8 +192,60 @@ func (n *node) eraStatus() (uint64, bool, error) {
 // Parse only the two record types emitted by era_invalidate. Ranges are
 // half open. Any unknown tag or invalid bound must prevent admission.
 func changedBlocks(s string, count int) (blockMap, error) {
-	fail := errors.New("invalid changed-block report")
 	dirty := make(blockMap, count)
+	if parseEraRecords(s, dirty) {
+		return dirty, nil
+	}
+	// Alternate XML spellings must pass the complete original decoder.
+	clear(dirty)
+	return changedBlocksXML(s, dirty)
+}
+
+// Large fragmented epochs can contain hundreds of thousands of records.
+// Match the exact self-closing forms directly, without allocating XML tokens.
+// On any mismatch the caller discards this result and parses from the start.
+func parseEraRecords(s string, dirty blockMap) bool {
+	s, ok := strings.CutPrefix(s, "<blocks>")
+	if !ok {
+		return false
+	}
+	for {
+		s = strings.TrimLeft(s, " \t\r\n")
+		if s == "</blocks>" {
+			return true
+		}
+		record, rest, ok := strings.Cut(s, `"/>`)
+		if !ok {
+			return false
+		}
+		s = rest
+		if number, ok := strings.CutPrefix(record, `<block block="`); ok {
+			i, err := strconv.Atoi(number)
+			if err != nil || i < 0 || i >= len(dirty) {
+				return false
+			}
+			dirty[i] = 1
+			continue
+		}
+		record, ok = strings.CutPrefix(record, `<range begin="`)
+		if !ok {
+			return false
+		}
+		first, last, ok := strings.Cut(record, `" end="`)
+		start, e1 := strconv.Atoi(first)
+		end, e2 := strconv.Atoi(last)
+		if !ok || e1 != nil || e2 != nil || start < 0 || end <= start || end > len(dirty) {
+			return false
+		}
+		for i := start; i < end; i++ {
+			dirty[i] = 1
+		}
+	}
+}
+
+func changedBlocksXML(s string, dirty blockMap) (blockMap, error) {
+	count := len(dirty)
+	fail := errors.New("invalid changed-block report")
 	d := xml.NewDecoder(strings.NewReader(s))
 	depth := 0
 	complete := false

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -20,13 +21,21 @@ import (
 
 // Control frames are small JSON lines. Binary payloads are length delimited.
 // The controller streams between workers and never spools application state.
-func line(in *bufio.Reader, value any) error {
+func readLine(in *bufio.Reader) ([]byte, error) {
 	p, err := in.ReadSlice('\n')
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if len(p) > maxMessage {
-		return errors.New("oversized control frame")
+		return nil, errors.New("oversized control frame")
+	}
+	return p, nil
+}
+
+func line(in *bufio.Reader, value any) error {
+	p, err := readLine(in)
+	if err != nil {
+		return err
 	}
 	return strict(p, value)
 }
@@ -49,6 +58,46 @@ type packet struct {
 	End    bool   `json:"end,omitempty"`
 	Root   string `json:"root,omitempty"`
 }
+
+// Up to a million disk headers per volume share these two wire forms.
+// Recognize only canonical positive decimal offsets. For everything else
+// (including the first block), keep the normal strict JSON decoder.
+func diskHeader(raw []byte) (packet, bool) {
+	rest, ok := bytes.CutPrefix(raw, []byte(`{"offset":`))
+	if !ok {
+		return packet{}, false
+	}
+	number, tail, ok := bytes.Cut(rest, []byte(","))
+	if !ok || len(number) == 0 || len(number) > 19 || number[0] == '0' {
+		return packet{}, false
+	}
+	offset, err := strconv.ParseUint(string(number), 10, 63)
+	if err != nil {
+		return packet{}, false
+	}
+	switch string(tail) {
+	case `"length":65536}` + "\n":
+		return packet{Offset: int64(offset), Length: 65536}, true
+	case `"length":1048576}` + "\n":
+		return packet{Offset: int64(offset), Length: 1048576}, true
+	}
+	return packet{}, false
+}
+
+// A canonical header may be forwarded directly before the next read.
+func readPacket(in *bufio.Reader) (packet, []byte, error) {
+	raw, err := readLine(in)
+	if err != nil {
+		return packet{}, nil, err
+	}
+	if p, ok := diskHeader(raw); ok {
+		return p, raw, nil
+	}
+	var p packet
+	err = strict(raw, &p)
+	return p, nil, err
+}
+
 type stats struct {
 	floorMS                   int64
 	ReadbackBytes, ReadbackMS int64
@@ -58,31 +107,49 @@ type stats struct {
 	Files                     int   `json:"records"`
 }
 
-func sendFile(out io.Writer, p packet, reader io.Reader) error {
+// CRIU emits many small metadata files alongside large page images. Share
+// one bounded buffer per direction, without reading into the next frame.
+func copyImage(dst io.Writer, src io.Reader, size int64, buf []byte) ([32]byte, error) {
+	var sum [32]byte
+	h := sha256.New()
+	n, err := io.CopyBuffer(io.MultiWriter(dst, h), io.LimitReader(src, size), buf)
+	if err != nil {
+		return sum, err
+	}
+	if n != size {
+		return sum, io.ErrUnexpectedEOF
+	}
+	h.Sum(sum[:0])
+	return sum, nil
+}
+
+func sendFile(out io.Writer, p packet, reader io.Reader, buf []byte) error {
 	if err := writeLine(out, p); err != nil {
 		return err
 	}
-	h := sha256.New()
-	if _, err := io.CopyN(io.MultiWriter(out, h), reader, p.Length); err != nil {
+	sum, err := copyImage(out, reader, p.Length, buf)
+	if err != nil {
 		return err
 	}
-	_, err := out.Write(h.Sum(nil))
+	_, err = out.Write(sum[:])
 	return err
 }
-func receiveFile(in io.Reader, w io.Writer, n int64) ([32]byte, error) {
+
+func receiveFile(in io.Reader, w io.Writer, n int64, buf []byte) error {
+	sum, err := copyImage(w, in, n, buf)
+	if err != nil {
+		return err
+	}
 	var digest [32]byte
-	h := sha256.New()
-	if _, err := io.CopyN(io.MultiWriter(w, h), in, n); err != nil {
-		return digest, err
-	}
 	if _, err := io.ReadFull(in, digest[:]); err != nil {
-		return digest, err
+		return err
 	}
-	if !bytes.Equal(digest[:], h.Sum(nil)) {
-		return digest, errors.New("transfer checksum mismatch")
+	if digest != sum {
+		return errors.New("transfer checksum mismatch")
 	}
-	return digest, nil
+	return nil
 }
+
 func relay(in *bufio.Reader, out io.Writer, limit int64) (stats, error) {
 	var s stats
 	// Tracked disks have up to a million 64 KiB frames. Reuse one buffer
@@ -90,14 +157,20 @@ func relay(in *bufio.Reader, out io.Writer, limit int64) (stats, error) {
 	const capacity = eraBlockBytes + sha256.Size
 	var buf []byte
 	for {
-		var p packet
-		if err := line(in, &p); err != nil {
+		p, raw, err := readPacket(in)
+		if err != nil {
 			return s, err
 		}
 		if p.Length < 0 || p.Length > limit-s.Bytes || s.Files > (65536*mib)/eraBlockBytes {
 			return s, errors.New("invalid stream length")
 		}
-		if err := writeLine(out, p); err != nil {
+		if raw != nil {
+			if n, err := out.Write(raw); err != nil {
+				return s, err
+			} else if n != len(raw) {
+				return s, io.ErrShortWrite
+			}
+		} else if err := writeLine(out, p); err != nil {
 			return s, err
 		}
 		if p.End {
@@ -133,6 +206,7 @@ func sendImages(dir string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	buf := make([]byte, 32<<10)
 	for _, e := range entries {
 		n := e.Name()
 		if n == "parent" || strings.HasSuffix(n, ".log") || n == "stats-dump" {
@@ -149,7 +223,7 @@ func sendImages(dir string, out io.Writer) error {
 		if err != nil {
 			return err
 		}
-		err = sendFile(out, packet{File: n, Length: info.Size()}, f)
+		err = sendFile(out, packet{File: n, Length: info.Size()}, f, buf)
 		f.Close()
 		if err != nil {
 			return err
@@ -161,6 +235,7 @@ func recvImages(dir string, in *bufio.Reader, limit int64) error {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
+	buf := make([]byte, 32<<10)
 	hasInventory := false
 	for n := 0; n < 100000; n++ {
 		var p packet
@@ -180,7 +255,7 @@ func recvImages(dir string, in *bufio.Reader, limit int64) error {
 		if err != nil {
 			return err
 		}
-		_, err = receiveFile(in, f, p.Length)
+		err = receiveFile(in, f, p.Length, buf)
 		closeErr := f.Close()
 		if err != nil {
 			return err
@@ -570,8 +645,8 @@ func (d *diskCopy) receiveOn(final bool, in *bufio.Reader, device *os.File) erro
 	var frame, buf []byte
 	next := int64(0)
 	for {
-		var p packet
-		if err := line(in, &p); err != nil {
+		p, _, err := readPacket(in)
+		if err != nil {
 			return err
 		}
 		if p.End {
