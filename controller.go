@@ -59,6 +59,7 @@ type Reply struct {
 	Digest        string `json:"digest,omitempty"`
 }
 type endpoints interface {
+	// The two hosts use independent streams and may run check concurrently.
 	call(node string, r Request) (Reply, error)
 	copy(r Request) (stats, error)
 	close()
@@ -270,18 +271,22 @@ func (c *controller) begin(j Job, dry bool) error {
 		}
 		return c.stopOwner(e)
 	}
-	dst, err := e.call(j.To.Node, Request{Op: "check"})
-	if err != nil {
+	// Host checks are independent. Join both before recording an active
+	// job or closing either connection, even when one check fails.
+	hosts := []string{j.To.Node}
+	if j.From.Node != "" {
+		hosts = append(hosts, j.From.Node)
+	}
+	var checks [2]Reply
+	if err := parallel(len(hosts), func(i int) error {
+		reply, err := e.call(hosts[i], Request{Op: "check"})
+		checks[i] = reply
+		return err
+	}); err != nil {
 		return err
 	}
-	if j.From.Node != "" {
-		src, err := e.call(j.From.Node, Request{Op: "check"})
-		if err != nil {
-			return err
-		}
-		if src.Compatibility == "" || src.Compatibility != dst.Compatibility {
-			return errors.New("host, CPU, image or runtime mismatch")
-		}
+	if len(hosts) == 2 && (checks[0].Compatibility == "" || checks[0].Compatibility != checks[1].Compatibility) {
+		return errors.New("host, CPU, image or runtime mismatch")
 	}
 	if dry {
 		return nil
