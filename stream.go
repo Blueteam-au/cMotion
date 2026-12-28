@@ -87,7 +87,8 @@ func relay(in *bufio.Reader, out io.Writer, limit int64) (stats, error) {
 	var s stats
 	// Tracked disks have up to a million 64 KiB frames. Reuse one buffer
 	// and forward each payload and its checksum with a single write.
-	buf := make([]byte, eraBlockBytes+sha256.Size)
+	const capacity = eraBlockBytes + sha256.Size
+	var buf []byte
 	for {
 		var p packet
 		if err := line(in, &p); err != nil {
@@ -104,7 +105,10 @@ func relay(in *bufio.Reader, out io.Writer, limit int64) (stats, error) {
 		}
 		t := time.Now()
 		size := p.Length + sha256.Size
-		if size <= int64(len(buf)) {
+		if size <= capacity {
+			if buf == nil {
+				buf = make([]byte, capacity)
+			}
 			if _, err := io.ReadFull(in, buf[:size]); err != nil {
 				return s, err
 			}
@@ -205,6 +209,7 @@ type diskCopy struct {
 	zero          [32]byte
 	sums          [][32]byte
 	groups        [][32]byte
+	manifest      string
 	refresh       []bool
 	tracked       bool
 	baseline      [][32]byte
@@ -250,6 +255,7 @@ func (d *diskCopy) begin(final bool, flags int) (*os.File, error) {
 const groupWidth = 256
 
 func (d *diskCopy) recordBlock(i int, sum [32]byte) {
+	d.manifest = ""
 	d.sums[i] = sum
 	if d.refresh != nil {
 		d.refresh[i/groupWidth] = true
@@ -257,6 +263,11 @@ func (d *diskCopy) recordBlock(i int, sum [32]byte) {
 }
 
 func (d *diskCopy) root() string {
+	// Only recordBlock changes the digest list after initialization.
+	// A scan can revisit many dirty blocks without changing any of them.
+	if d.manifest != "" {
+		return d.manifest
+	}
 	initial := d.groups == nil
 	if initial {
 		count := (len(d.sums) + groupWidth - 1) / groupWidth
@@ -277,7 +288,8 @@ func (d *diskCopy) root() string {
 		}
 		h.Write(d.groups[group][:])
 	}
-	return fmt.Sprintf("%x", h.Sum(nil))
+	d.manifest = fmt.Sprintf("%x", h.Sum(nil))
+	return d.manifest
 }
 
 // One byte per block (0 or 1) lets IndexByte skip long clean spans.
@@ -348,13 +360,14 @@ func (d *diskCopy) scanBlocks(f *os.File, selected blockMap, visit func(int, []b
 		data    []byte
 		indices []int
 		sums    [][32]byte
+		hashes  sync.WaitGroup
 		err     error
 	}
 	newWindow := func() *window {
 		return &window{indices: make([]int, 0, width)}
 	}
 	offset := 0
-	fill := func(w *window) {
+	fill := func(w, previous *window) {
 		w.indices = w.indices[:0]
 		for offset < len(d.sums) && len(w.indices) < width {
 			offset = selected.next(offset)
@@ -385,36 +398,41 @@ func (d *diskCopy) scanBlocks(f *os.File, selected blockMap, visit func(int, []b
 			}
 			i = end
 		}
+		// Read ahead during the previous window's checksums, but allow
+		// only one window to use the hash workers at a time.
+		if previous != nil {
+			previous.hashes.Wait()
+		}
 		if count == 1 {
 			w.sums[0] = sha256.Sum256(w.data[:size])
 			return
 		}
-		var hashes sync.WaitGroup
 		workers := min(count, 4, runtime.GOMAXPROCS(0))
 		for worker := range workers {
-			hashes.Go(func() {
+			w.hashes.Go(func() {
 				for i := worker; i < count; i += workers {
 					w.sums[i] = sha256.Sum256(w.data[i*size : (i+1)*size])
 				}
 			})
 		}
-		hashes.Wait()
 	}
 	current, next := newWindow(), newWindow()
-	fill(current)
+	fill(current, nil)
 	for len(current.indices) > 0 {
 		if current.err != nil {
 			return current.err
 		}
 		var read sync.WaitGroup
 		if offset < len(d.sums) {
-			read.Go(func() { fill(next) })
+			read.Go(func() { fill(next, current) })
 		} else {
 			next.indices = next.indices[:0]
 		}
+		current.hashes.Wait()
 		for i, index := range current.indices {
 			if err := visit(index, current.data[i*size:(i+1)*size], current.sums[i]); err != nil {
 				read.Wait()
+				next.hashes.Wait()
 				return err
 			}
 		}
@@ -483,7 +501,7 @@ func (d *diskCopy) send(final bool, out io.Writer) error {
 		if _, err := out.Write(data); err != nil {
 			return err
 		}
-		_, err := out.Write(sum[:])
+		_, err := out.Write(d.sums[i][:])
 		return err
 	})
 	if err != nil {
@@ -549,8 +567,7 @@ func (d *diskCopy) receiveOn(final bool, in *bufio.Reader, device *os.File) erro
 	// Validate the entire block before it can reach the file or mapped
 	// device. The same buffer serves every frame and any post-write reads.
 	block := d.blockSize()
-	frame := make([]byte, block+sha256.Size)
-	buf := frame[:block]
+	var frame, buf []byte
 	next := int64(0)
 	for {
 		var p packet
@@ -565,6 +582,10 @@ func (d *diskCopy) receiveOn(final bool, in *bufio.Reader, device *os.File) erro
 		}
 		if p.File != "" || p.Length != d.blockSize() || p.Offset < next || p.Offset >= d.size || p.Offset%d.blockSize() != 0 {
 			return errors.New("invalid volume block")
+		}
+		if frame == nil {
+			frame = make([]byte, block+sha256.Size)
+			buf = frame[:block]
 		}
 		if _, err := io.ReadFull(in, frame); err != nil {
 			return err
