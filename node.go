@@ -25,6 +25,7 @@ type node struct {
 	diskReady           bool
 	round               int
 	diskRound           int
+	epoch               uint64
 	admitted            bool
 	memoryReady         bool
 	coldBoot            bool
@@ -39,7 +40,7 @@ func validGeneration(h hello) bool {
 
 func newNode(c Config, base string, h hello) (*node, error) {
 	w, ok := c.Workloads[h.Name]
-	if !ok || h.Version != version || !safeID.MatchString(h.ID) || !validGeneration(h) || h.Target.Fingerprint != c.fingerprint(h.Name) {
+	if !ok || h.Version != workerProtocol || !safeID.MatchString(h.ID) || !validGeneration(h) || h.Target.Fingerprint != c.fingerprint(h.Name) {
 		return nil, errors.New("invalid transaction or configuration mismatch")
 	}
 	if _, ok = c.Nodes[h.Target.Node]; !ok {
@@ -65,7 +66,7 @@ func newNode(c Config, base string, h hello) (*node, error) {
 	}
 	n := &node{h: h, owner: owner, w: w, ip: c.Nodes[c.Node].Address, source: source, lock: f,
 		data: filepath.Join(dir, "volumes", h.Name), slot: "/run/c4-migrate/slot", journal: filepath.Join(dir, "active.json")}
-	n.disk = diskCopy{path: n.image(), size: w.diskBytes()}
+	n.disk = diskCopy{path: n.image(), size: w.diskBytes(), tracked: trackingMode() != "full", selective: trackingMode() == "era"}
 	var rec hello
 	err = read(n.journal, &rec)
 	if err == nil {
@@ -182,11 +183,17 @@ func (n *node) reserve() error {
 		return err
 	}
 	n.reserved = true
-	return os.Mkdir(n.slot, 0700)
+	if err := os.Mkdir(n.slot, 0700); err != nil {
+		return err
+	}
+	return os.Mkdir(n.work(""), 0700)
 }
 func (n *node) release() error {
 	if !n.reserved {
 		return nil
+	}
+	if err := n.finishPages(false); err != nil {
+		return err
 	}
 	if err := os.RemoveAll(n.slot); err != nil {
 		return err
@@ -219,6 +226,17 @@ func (n *node) handle(r Request) (Reply, error) {
 		}
 		if n.source && !app.live() || !n.source && (app.State.Status != "created" || app.HostConfig.Runtime != "c4-restore") {
 			return Reply{}, errors.New("unexpected task state before cutover")
+		}
+		if n.source {
+			// Let the backend process work queued during pre-dump before
+			// asking ingress to hold. A slow or unhealthy source must stay live.
+			t := time.Now()
+			if _, err = n.probe(); err != nil {
+				return Reply{}, err
+			}
+			if time.Since(t) > 500*time.Millisecond {
+				return Reply{}, errors.New("source backlogged after pre-copy")
+			}
 		}
 		n.admitted = true
 		return Reply{}, nil
@@ -284,6 +302,9 @@ func (n *node) restart() error {
 	if err := n.reserve(); err != nil {
 		return err
 	}
+	if err := n.finishPages(true); err != nil {
+		return err
+	}
 	if err := n.removeContainers(false); err != nil {
 		return err
 	}
@@ -342,6 +363,9 @@ func (n *node) receiver(r Request) error {
 		if err := n.mount(); err != nil {
 			return err
 		}
+		if err := n.startPages(); err != nil {
+			return err
+		}
 		return n.launch()
 	case "discard":
 		if !n.reserved {
@@ -357,6 +381,9 @@ func (n *node) receiver(r Request) error {
 		if err := n.removeContainers(true); err != nil {
 			return err
 		}
+		if err := n.finishPages(true); err != nil {
+			return err
+		}
 		if err := n.removeDisk(false); err != nil {
 			return err
 		}
@@ -365,12 +392,12 @@ func (n *node) receiver(r Request) error {
 	return errors.New("unsupported receiver operation")
 }
 
-// Stop the managed generation without overwriting its data or forcing a
-// kill on timeout. On an interrupted stop, recover can safely retry this.
 func validStopSignal(signal string) bool {
 	return signal == "" || signal == "SIGTERM" || signal == "SIGINT"
 }
 
+// Stop the managed generation without overwriting its data or forcing
+// the app to exit. Recover can safely retry an interrupted stop.
 func (n *node) shutdown(signal string) error {
 	if !validStopSignal(signal) {
 		return errors.New("invalid shutdown signal")
@@ -404,6 +431,9 @@ func (n *node) shutdown(signal string) error {
 		}
 	}
 	if err := n.unmount(); err != nil {
+		return err
+	}
+	if err := n.unmapDisk(); err != nil {
 		return err
 	}
 	return n.fenced()
@@ -568,6 +598,11 @@ func (n *node) stream(r Request, in *bufio.Reader, out io.Writer) error {
 	var err error
 	if r.Layer == "disk" {
 		if n.source {
+			if trackingMode() != "full" {
+				if err := n.trackPass(); err != nil {
+					return err
+				}
+			}
 			err = n.disk.send(r.Final, out)
 		} else {
 			err = n.disk.receive(r.Final, in)

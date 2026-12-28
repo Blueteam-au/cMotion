@@ -51,6 +51,7 @@ func run(timeout time.Duration, program string, args ...string) (string, error) 
 func docker(args ...string) (string, error) { return run(45*time.Second, "docker", args...) }
 
 type instance struct {
+	Name  string
 	ID    string `json:"Id"`
 	Image string
 	State struct {
@@ -87,30 +88,19 @@ const label = "au.blueteam.c4-migrate."
 var containerID = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
 func (n *node) find(kind string) (*instance, error) {
-	id, err := docker("container", "ls", "-aq", "--no-trunc", "--filter", "name=^/"+n.name(kind)+"$")
-	if err != nil || id == "" {
-		return nil, err
-	}
-	if !containerID.MatchString(id) {
-		return nil, errors.New("ambiguous Docker ownership")
-	}
-	raw, err := docker("container", "inspect", "--format", "{{json .}}", id)
-	if err != nil {
-		return nil, err
-	}
-	var i instance
-	if err = json.Unmarshal([]byte(raw), &i); err != nil {
+	i, err := inspectContainer(engine, n.name(kind))
+	if err != nil || i == nil {
 		return nil, err
 	}
 	labs := i.Config.Labels
-	if i.ID != id || labs[label+"generation"] != n.owner.Generation || labs[label+"fingerprint"] != n.owner.Fingerprint || labs[label+"kind"] != kind || labs[label+"workload"] != n.h.Name {
+	if labs[label+"generation"] != n.owner.Generation || labs[label+"fingerprint"] != n.owner.Fingerprint || labs[label+"kind"] != kind || labs[label+"workload"] != n.h.Name {
 		return nil, fmt.Errorf("refusing to touch unrelated container %s", n.name(kind))
 	}
 	if i.HostConfig.RestartPolicy.Name != "no" || i.HostConfig.Privileged || !i.HostConfig.ReadonlyRootfs ||
 		len(i.HostConfig.SecurityOpt) != 1 || i.HostConfig.SecurityOpt[0] != "no-new-privileges" {
 		return nil, fmt.Errorf("unexpected runtime policy for %s", kind)
 	}
-	return &i, nil
+	return i, nil
 }
 func (n *node) labels(kind string) []string {
 	return []string{"--name", n.name(kind), "--label", label + "workload=" + n.h.Name,
@@ -257,8 +247,7 @@ func (n *node) launch() error {
 	if i == nil || i.State.Status != "created" {
 		return errors.New("expected prepared task")
 	}
-	_, err = docker("start", i.ID)
-	return err
+	return startContainer(engine, i.ID)
 }
 func (n *node) probe() (string, error) {
 	app, err := n.find("app")
@@ -269,6 +258,9 @@ func (n *node) probe() (string, error) {
 		return "", errors.New("Docker task is not running")
 	}
 	if err := n.verifyLimit(app); err != nil {
+		return "", err
+	}
+	if err := n.checkPages(); err != nil {
 		return "", err
 	}
 	timeout := 3 * time.Second
@@ -313,6 +305,25 @@ func (n *node) compatibility() (string, error) {
 		return "", err
 	}
 	var details []string
+	if n.w.Volume != nil {
+		details = append(details, "tracking="+trackingMode())
+		if trackingMode() != "full" {
+			if _, err = run(5*time.Second, "era_invalidate", "--version"); err != nil {
+				return "", err
+			}
+			if n.source {
+				if ok, err := n.mapped(); err != nil || !ok {
+					return "", errors.New("stop and cold-start to enable the change tracker")
+				}
+			}
+		}
+	}
+	if localPaging() {
+		if _, err = run(10*time.Second, "criu", "check", "--feature", "uffd"); err != nil {
+			return "", err
+		}
+		details = append(details, "c4-local-paging-v1")
+	}
 	for _, ln := range strings.SplitN(string(info), "\n\n", 2)[0:1] {
 		for _, line := range strings.Split(ln, "\n") {
 			k, v, _ := strings.Cut(line, ":")

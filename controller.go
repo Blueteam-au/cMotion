@@ -337,6 +337,11 @@ func (c *controller) move(e endpoints) error {
 		return err
 	}
 	j.Before = probe.Digest
+	// A slow drain consumes the budget while the source is still available.
+	// Reopen the source instead of starting an already over-budget freeze.
+	if ms(time.Since(hold))+j.Rounds[rounds-1].EstimatedPauseMS > j.Policy.MaxPauseMS {
+		return errors.New("ingress drain consumed the remaining pause budget")
+	}
 	if err = c.checkpoint("stopping"); err != nil {
 		return err
 	}

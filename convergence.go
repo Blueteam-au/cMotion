@@ -24,7 +24,7 @@ type Policy struct {
 
 func (p Policy) defaults() Policy {
 	if p.TargetDeltaMS == 0 {
-		p.TargetDeltaMS = 150
+		p.TargetDeltaMS = 50
 	}
 	if p.MaxPauseMS == 0 {
 		p.MaxPauseMS = 4000

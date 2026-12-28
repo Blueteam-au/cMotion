@@ -175,15 +175,26 @@ func recvImages(dir string, in *bufio.Reader, limit int64) error {
 	return errors.New("too many checkpoint entries")
 }
 
-// A disk belongs to one transaction. The first pass can race writers. The
-// mandatory second pass reads every block after the source filesystem unmounts.
-// The receiver checks both the block stream and the final on-disk manifest.
+// A disk belongs to one transaction. Live passes can race writes. After
+// unmount, scan the disk or the cumulative kernel dirty set. The receiver
+// always verifies a complete baseline and every subsequent changed block.
 type diskCopy struct {
-	path string
-	size int64
-	sums [][32]byte
+	path      string
+	size      int64
+	sums      [][32]byte
+	tracked   bool
+	baseline  [][32]byte
+	selective bool
+	dirty     []bool
+	verified  os.FileInfo
 }
 
+func (d *diskCopy) blockSize() int64 {
+	if d.tracked {
+		return eraBlockBytes
+	}
+	return mib
+}
 func (d *diskCopy) begin(final bool, flags int) (*os.File, error) {
 	if d.size <= 0 || d.size%mib != 0 || d.size > 65536*mib || final && d.sums == nil {
 		return nil, errors.New("invalid volume pass")
@@ -200,8 +211,8 @@ func (d *diskCopy) begin(final bool, flags int) (*os.File, error) {
 	if d.sums == nil {
 		// The receiver is always a fresh sparse file. A block cleared after
 		// the live pass still has a different digest and MUST be transmitted.
-		zero := sha256.Sum256(make([]byte, mib))
-		d.sums = make([][32]byte, d.size/mib)
+		zero := sha256.Sum256(make([]byte, d.blockSize()))
+		d.sums = make([][32]byte, d.size/d.blockSize())
 		for i := range d.sums {
 			d.sums[i] = zero
 		}
@@ -219,6 +230,18 @@ func (d *diskCopy) root() string {
 // Bound memory usage, preserve stream order and use up to four CPUs for
 // the two mandatory full scans on the stop path.
 func (d *diskCopy) scan(f *os.File, visit func(int, []byte, [32]byte) error) error {
+	return d.scanBlocks(f, nil, visit)
+}
+func (d *diskCopy) scanBlocks(f *os.File, selected []bool, visit func(int, []byte, [32]byte) error) error {
+	if selected != nil && len(selected) != len(d.sums) {
+		return errors.New("wrong dirty bitmap size")
+	}
+	indices := make([]int, 0, len(d.sums))
+	for i := range d.sums {
+		if selected == nil || selected[i] {
+			indices = append(indices, i)
+		}
+	}
 	type block struct {
 		data []byte
 		sum  [32]byte
@@ -226,15 +249,15 @@ func (d *diskCopy) scan(f *os.File, visit func(int, []byte, [32]byte) error) err
 	}
 	blocks := make([]block, min(4, runtime.GOMAXPROCS(0)))
 	for i := range blocks {
-		blocks[i].data = make([]byte, mib)
+		blocks[i].data = make([]byte, d.blockSize())
 	}
-	for base := 0; base < len(d.sums); base += len(blocks) {
-		batch := blocks[:min(len(blocks), len(d.sums)-base)]
+	for base := 0; base < len(indices); base += len(blocks) {
+		batch := blocks[:min(len(blocks), len(indices)-base)]
 		var wg sync.WaitGroup
 		for i := range batch {
 			wg.Go(func() {
 				b := &batch[i]
-				_, b.err = f.ReadAt(b.data, int64(base+i)*mib)
+				_, b.err = f.ReadAt(b.data, int64(indices[base+i])*d.blockSize())
 				if b.err == nil {
 					b.sum = sha256.Sum256(b.data)
 				}
@@ -245,7 +268,7 @@ func (d *diskCopy) scan(f *os.File, visit func(int, []byte, [32]byte) error) err
 			if b.err != nil {
 				return b.err
 			}
-			if err := visit(base+i, b.data, b.sum); err != nil {
+			if err := visit(indices[base+i], b.data, b.sum); err != nil {
 				return err
 			}
 		}
@@ -253,17 +276,30 @@ func (d *diskCopy) scan(f *os.File, visit func(int, []byte, [32]byte) error) err
 	return nil
 }
 func (d *diskCopy) send(final bool, out io.Writer) error {
+	if d.sums != nil && d.selective && len(d.dirty) != len(d.sums) {
+		return errors.New("missing write tracking epoch")
+	}
 	f, err := d.begin(final, os.O_RDONLY)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	err = d.scan(f, func(i int, data []byte, sum [32]byte) error {
+	var selected []bool
+	if d.selective {
+		selected = d.dirty
+	}
+	err = d.scanBlocks(f, selected, func(i int, data []byte, sum [32]byte) error {
+		// In verify mode, compare the entire offline disk to the tracker.
+		// Live passes can legitimately race writes after the metadata snapshot.
+		changed := d.sums[i] != sum || d.baseline != nil && d.baseline[i] != sum
+		if final && changed && d.dirty != nil && (len(d.dirty) != len(d.sums) || !d.dirty[i]) {
+			return fmt.Errorf("change tracking missed block %d", i)
+		}
 		if d.sums[i] == sum {
 			return nil
 		}
 		d.sums[i] = sum
-		if err := writeLine(out, packet{Offset: int64(i) * mib, Length: mib}); err != nil {
+		if err := writeLine(out, packet{Offset: int64(i) * d.blockSize(), Length: d.blockSize()}); err != nil {
 			return err
 		}
 		if _, err := out.Write(data); err != nil {
@@ -275,14 +311,41 @@ func (d *diskCopy) send(final bool, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if d.tracked && !d.selective && d.baseline == nil {
+		d.baseline = append([][32]byte(nil), d.sums...)
+	}
 	return writeLine(out, packet{End: true, Root: d.root()})
 }
 func (d *diskCopy) receive(final bool, in *bufio.Reader) error {
+	incremental := d.sums != nil
 	f, err := d.begin(final, os.O_RDWR)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
+	if d.selective && incremental {
+		st, err := f.Stat()
+		if err != nil || d.verified == nil || !os.SameFile(d.verified, st) || !d.verified.ModTime().Equal(st.ModTime()) {
+			return errors.New("staged disk changed outside the receiver")
+		}
+	}
+	// During an incremental pass the private destination is unmounted. Read
+	// the old blocks in parallel with the source scan. A block that races a
+	// write is never trusted: re-read every touched block after fsync.
+	var observed [][32]byte
+	var touched []int
+	var scanErr error
+	var scan sync.WaitGroup
+	if incremental && !d.selective {
+		observed = make([][32]byte, len(d.sums))
+		scan.Go(func() {
+			scanErr = d.scan(f, func(i int, _ []byte, sum [32]byte) error {
+				observed[i] = sum
+				return nil
+			})
+		})
+		defer scan.Wait()
+	}
 	next := int64(0)
 	for {
 		var p packet
@@ -295,7 +358,7 @@ func (d *diskCopy) receive(final bool, in *bufio.Reader) error {
 			}
 			break
 		}
-		if p.File != "" || p.Length != mib || p.Offset < next || p.Offset >= d.size || p.Offset%mib != 0 {
+		if p.File != "" || p.Length != d.blockSize() || p.Offset < next || p.Offset >= d.size || p.Offset%d.blockSize() != 0 {
 			return errors.New("invalid volume block")
 		}
 		if _, err := f.Seek(p.Offset, io.SeekStart); err != nil {
@@ -305,17 +368,47 @@ func (d *diskCopy) receive(final bool, in *bufio.Reader) error {
 		if err != nil {
 			return err
 		}
-		d.sums[p.Offset/mib] = digest
-		next = p.Offset + mib
+		d.sums[p.Offset/d.blockSize()] = digest
+		if incremental {
+			touched = append(touched, int(p.Offset/d.blockSize()))
+		}
+		next = p.Offset + d.blockSize()
 	}
 	if err := f.Sync(); err != nil {
 		return err
 	}
-	// Re-read on every live pass to measure the cost of final verification.
-	return d.scan(f, func(i int, _ []byte, sum [32]byte) error {
+	d.verified, err = f.Stat()
+	if err != nil {
+		return err
+	}
+	if !incremental {
+		return d.scan(f, func(i int, _ []byte, sum [32]byte) error {
+			if sum != d.sums[i] {
+				return fmt.Errorf("staged disk mismatch at block %d", i)
+			}
+			return nil
+		})
+	}
+	scan.Wait()
+	if scanErr != nil {
+		return scanErr
+	}
+	buf := make([]byte, d.blockSize())
+	for _, i := range touched {
+		if _, err := f.ReadAt(buf, int64(i)*d.blockSize()); err != nil {
+			return err
+		}
+		if sha256.Sum256(buf) != d.sums[i] {
+			return fmt.Errorf("staged disk mismatch at block %d", i)
+		}
+		if !d.selective {
+			observed[i] = d.sums[i]
+		}
+	}
+	for i, sum := range observed {
 		if sum != d.sums[i] {
 			return fmt.Errorf("staged disk mismatch at block %d", i)
 		}
-		return nil
-	})
+	}
+	return nil
 }

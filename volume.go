@@ -85,15 +85,20 @@ func (n *node) mounted() (bool, error) {
 	if fields[0] != n.mountDir() {
 		return false, nil
 	}
-	if !loopDevice.MatchString(fields[1]) {
+	if loopDevice.MatchString(fields[1]) {
+		if err := loopBacking(fields[1], n.image()); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+	source, e1 := os.Stat(fields[1])
+	expected, e2 := os.Stat(n.device())
+	if e1 != nil || e2 != nil || !os.SameFile(source, expected) {
 		return false, errors.New("mount occupied by another device")
 	}
-	path, err := os.ReadFile(filepath.Join("/sys/class/block", filepath.Base(fields[1]), "loop/backing_file"))
-	if err != nil {
-		return false, err
-	}
-	if strings.TrimSpace(string(path)) != n.image() {
-		return false, errors.New("foreign disk is mounted")
+	ok, err := n.mapped()
+	if err != nil || !ok {
+		return false, errors.New("unverified dm-era mapping")
 	}
 	return true, nil
 }
@@ -109,7 +114,19 @@ func (n *node) mount() error {
 	if err != nil || !info.Mode().IsRegular() || info.Size() != n.w.diskBytes() {
 		return errors.New("missing or invalid volume")
 	}
-	if _, err := run(20*time.Second, "mount", "-t", "ext4", "-o", "loop,nodev,nosuid,noexec,noatime", n.image(), n.mountDir()); err != nil {
+	options, device := "nodev,nosuid,noexec,noatime,nodiscard", n.image()
+	if trackingMode() != "full" {
+		if err = n.mapDisk(); err != nil {
+			return err
+		}
+		device = n.device()
+	} else {
+		if ok, err := n.mapped(); err != nil || ok {
+			return errors.New("existing mapping must be retired before switching tracking mode")
+		}
+		options = "loop," + options
+	}
+	if _, err := run(20*time.Second, "mount", "-t", "ext4", "-o", options, device, n.mountDir()); err != nil {
 		return err
 	}
 	ok, err = n.mounted()
@@ -139,6 +156,9 @@ func (n *node) removeDisk(retire bool) error {
 		return nil
 	}
 	if err := n.unmount(); err != nil {
+		return err
+	}
+	if err := n.unmapDisk(); err != nil {
 		return err
 	}
 	// Retain the latest retired source for offline recovery, outside Docker.
