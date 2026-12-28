@@ -22,6 +22,7 @@ const (
 )
 
 type Config struct {
+	Migration  Policy              `json:"migration,omitempty"`
 	Node       string              `json:"node"`
 	Controller string              `json:"controller"`
 	Nodes      map[string]Peer     `json:"nodes"`
@@ -40,7 +41,6 @@ type Workload struct {
 	Volume     *Volume  `json:"volume,omitempty"`
 	HealthPath string   `json:"healthPath"`
 	MatchBody  bool     `json:"matchBody,omitempty"`
-	PreDumps   *int     `json:"preDumps,omitempty"`
 }
 type Volume struct {
 	Target  string `json:"target"`
@@ -77,12 +77,6 @@ func loadConfig(path string) (Config, error) {
 	}
 	return c, c.validate()
 }
-func (w Workload) passes() int {
-	if w.PreDumps == nil {
-		return 2
-	}
-	return *w.PreDumps
-}
 func (w Workload) diskBytes() int64 {
 	if w.Volume == nil {
 		return 0
@@ -99,9 +93,6 @@ func (w Workload) validate() error {
 	if w.MemoryMiB < 32 || w.MemoryMiB > 131072 {
 		return errors.New("invalid memoryMiB")
 	}
-	if w.passes() < 0 || w.passes() > 4 {
-		return errors.New("preDumps must be 0..4")
-	}
 	if !strings.HasPrefix(w.HealthPath, "/") || strings.ContainsAny(w.HealthPath, "\r\n?# ") {
 		return errors.New("healthPath must be an HTTP path")
 	}
@@ -117,6 +108,9 @@ func (w Workload) validate() error {
 	return nil
 }
 func (c Config) validate() error {
+	if err := c.Migration.validate(); err != nil {
+		return err
+	}
 	if len(c.Nodes) < 2 || len(c.Workloads) == 0 {
 		return errors.New("configure at least two nodes and one workload")
 	}

@@ -21,6 +21,11 @@ import (
 func run(timeout time.Duration, program string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
+	if program == "docker" {
+		// A root user's selected Docker context must never redirect operations
+		// off-host. The PID, runc state and loop mounts are all local.
+		args = append([]string{"--host", "unix:///run/docker.sock"}, args...)
+	}
 	cmd := exec.CommandContext(ctx, program, args...)
 	cmd.WaitDelay = 2 * time.Second
 	out, err := cmd.Output()
@@ -58,11 +63,13 @@ type instance struct {
 		Image  string
 	}
 	HostConfig struct {
+		SecurityOpt                []string
 		NetworkMode                string
 		ReadonlyRootfs, Privileged bool
 		RestartPolicy              struct{ Name string }
 		Runtime                    string
 		Memory                     int64
+		MemorySwap                 int64
 	}
 	Mounts []struct{ Type, Source, Destination string }
 }
@@ -99,7 +106,8 @@ func (n *node) find(kind string) (*instance, error) {
 	if i.ID != id || labs[label+"generation"] != n.owner.Generation || labs[label+"fingerprint"] != n.owner.Fingerprint || labs[label+"kind"] != kind || labs[label+"workload"] != n.h.Name {
 		return nil, fmt.Errorf("refusing to touch unrelated container %s", n.name(kind))
 	}
-	if i.HostConfig.RestartPolicy.Name != "no" || i.HostConfig.Privileged || !i.HostConfig.ReadonlyRootfs {
+	if i.HostConfig.RestartPolicy.Name != "no" || i.HostConfig.Privileged || !i.HostConfig.ReadonlyRootfs ||
+		len(i.HostConfig.SecurityOpt) != 1 || i.HostConfig.SecurityOpt[0] != "no-new-privileges" {
 		return nil, fmt.Errorf("unexpected runtime policy for %s", kind)
 	}
 	return &i, nil
@@ -164,7 +172,8 @@ func (n *node) containers(restore bool) error {
 }
 func (n *node) validateApp(app, net *instance) error {
 	if app == nil || !net.live() || app.HostConfig.NetworkMode != "container:"+net.ID ||
-		app.Config.Image != n.w.Image || net.Config.Image != helperImage || app.HostConfig.Memory != int64(n.w.MemoryMiB)*mib {
+		app.Config.Image != n.w.Image || net.Config.Image != helperImage || app.HostConfig.Memory != int64(n.w.MemoryMiB)*mib ||
+		app.HostConfig.MemorySwap != app.HostConfig.Memory {
 		return errors.New("unexpected container topology, image or memory limit")
 	}
 	wants := 0
@@ -259,6 +268,9 @@ func (n *node) probe() (string, error) {
 	if !app.live() {
 		return "", errors.New("Docker task is not running")
 	}
+	if err := n.verifyLimit(app); err != nil {
+		return "", err
+	}
 	timeout := 3 * time.Second
 	if n.h.Source.Node == "" || n.coldBoot {
 		timeout = 25 * time.Second
@@ -277,6 +289,22 @@ func (n *node) probe() (string, error) {
 		}
 	}
 	return "", errors.New("HTTP readiness probe failed")
+}
+
+func (n *node) verifyLimit(app *instance) error {
+	if !app.live() || !containerID.MatchString(app.ID) {
+		return errors.New("cannot verify cgroup of a stopped task")
+	}
+	expected := "/system.slice/docker-" + app.ID + ".scope"
+	cg, err := os.ReadFile(fmt.Sprintf("/proc/%d/cgroup", app.State.Pid))
+	if err != nil || strings.TrimSpace(string(cg)) != "0::"+expected {
+		return errors.New("task is not in its expected systemd cgroup")
+	}
+	limit, err := os.ReadFile(filepath.Join("/sys/fs/cgroup", expected, "memory.max"))
+	if err != nil || strings.TrimSpace(string(limit)) != strconv.FormatInt(int64(n.w.MemoryMiB)*mib, 10) {
+		return errors.New("effective memory limit differs from workload")
+	}
+	return nil
 }
 
 func (n *node) compatibility() (string, error) {

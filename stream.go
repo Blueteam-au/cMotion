@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Control frames are small JSON lines. Binary payloads are length delimited.
@@ -48,8 +49,9 @@ type packet struct {
 	Root   string `json:"root,omitempty"`
 }
 type stats struct {
-	Bytes int64 `json:"bytes"`
-	Files int   `json:"records"`
+	Payload, Elapsed time.Duration
+	Bytes            int64 `json:"bytes"`
+	Files            int   `json:"records"`
 }
 
 func sendFile(out io.Writer, p packet, reader io.Reader) error {
@@ -93,9 +95,11 @@ func relay(in *bufio.Reader, out io.Writer, limit int64) (stats, error) {
 		if p.End {
 			return s, nil
 		}
+		t := time.Now()
 		if _, err := io.CopyN(out, in, p.Length+32); err != nil {
 			return s, err
 		}
+		s.Payload += time.Since(t)
 		s.Bytes += p.Length
 		s.Files++
 	}
@@ -181,7 +185,7 @@ type diskCopy struct {
 }
 
 func (d *diskCopy) begin(final bool, flags int) (*os.File, error) {
-	if d.size <= 0 || d.size%mib != 0 || d.size > 65536*mib || final != (d.sums != nil) {
+	if d.size <= 0 || d.size%mib != 0 || d.size > 65536*mib || final && d.sums == nil {
 		return nil, errors.New("invalid volume pass")
 	}
 	f, err := os.OpenFile(d.path, flags, 0)
@@ -193,7 +197,7 @@ func (d *diskCopy) begin(final bool, flags int) (*os.File, error) {
 		f.Close()
 		return nil, errors.New("unexpected volume size or type")
 	}
-	if !final {
+	if d.sums == nil {
 		// The receiver is always a fresh sparse file. A block cleared after
 		// the live pass still has a different digest and MUST be transmitted.
 		zero := sha256.Sum256(make([]byte, mib))
@@ -307,9 +311,7 @@ func (d *diskCopy) receive(final bool, in *bufio.Reader) error {
 	if err := f.Sync(); err != nil {
 		return err
 	}
-	if !final {
-		return nil
-	}
+	// Re-read on every live pass to measure the cost of final verification.
 	return d.scan(f, func(i int, _ []byte, sum [32]byte) error {
 		if sum != d.sums[i] {
 			return fmt.Errorf("staged disk mismatch at block %d", i)

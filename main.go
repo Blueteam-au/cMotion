@@ -92,10 +92,11 @@ func (c *controller) attempt(ctx context.Context, path string, j Job, dry bool) 
 	}
 }
 
-const usage = `c4-migrate [--config PATH] COMMAND
+const usage = `c4-migrate [--config PATH] [--target-delta-ms N] [--max-pause-ms N] COMMAND
   validate                  validate configuration without touching Docker
   status                    read durable controller state
   bootstrap WORKLOAD NODE   create a new managed service and activate it
+  stop WORKLOAD [SIGNAL]    shut down for maintenance using the image default, SIGTERM or SIGINT
   cold-start WORKLOAD       restart a stopped owner from its existing disk, losing RAM
   health WORKLOAD           inspect the recorded owner and check HTTP readiness
   route WORKLOAD            reapply ingress for a verified owner after a proxy restart
@@ -108,12 +109,18 @@ const usage = `c4-migrate [--config PATH] COMMAND
 func cli(args []string, out io.Writer) error {
 	f := flag.NewFlagSet("c4-migrate", flag.ContinueOnError)
 	path := f.String("config", "/etc/c4-migrate/config.json", "configuration file")
+	delta := f.Int64("target-delta-ms", 0, "tighter transfer time target for this move")
+	pause := f.Int64("max-pause-ms", 0, "tighter estimated pause limit for this move")
 	f.Usage = func() { fmt.Fprintln(f.Output(), usage) }
 	if err := f.Parse(args); err != nil {
 		return err
 	}
 	cmd := f.Arg(0)
 	switch cmd {
+	case "stop":
+		if (f.NArg() != 2 && f.NArg() != 3) || !validStopSignal(f.Arg(2)) {
+			return errors.New(usage)
+		}
 	case "cold-start", "recover-cold", "health", "route":
 		if f.NArg() != 2 {
 			return errors.New(usage)
@@ -132,6 +139,22 @@ func cli(args []string, out io.Writer) error {
 	cfg, err := loadConfig(*path)
 	if err != nil {
 		return err
+	}
+	if *delta != 0 || *pause != 0 {
+		p := cfg.Migration.defaults()
+		if cmd != "move" || *delta < 0 || *delta > p.TargetDeltaMS || *pause < 0 || *pause > p.MaxPauseMS {
+			return errors.New("timing flags can only tighten the configured limits for move")
+		}
+		if *delta > 0 {
+			p.TargetDeltaMS = *delta
+		}
+		if *pause > 0 {
+			p.MaxPauseMS = *pause
+		}
+		if err = p.validate(); err != nil {
+			return err
+		}
+		cfg.Migration = p
 	}
 	if cmd == "validate" {
 		return json.NewEncoder(out).Encode(map[string]any{"valid": true, "version": version})
@@ -160,11 +183,20 @@ func cli(args []string, out io.Writer) error {
 	if cmd == "status" {
 		return json.NewEncoder(out).Encode(c.state)
 	}
+	if cmd != "health" && cmd != "recover" {
+		info, statErr := os.Stat(cfg.Hook)
+		if statErr != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
+			return errors.New("missing or non-executable handoff hook")
+		}
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
 	defer cancel()
 	if cmd == "health" || cmd == "route" {
+		if c.state.Stopped[f.Arg(1)] {
+			return errors.New("owner stopped for maintenance")
+		}
 		c.setup(ctx, *path)
 		j, err := c.coldPlan(f.Arg(1))
 		if err != nil {
@@ -197,8 +229,15 @@ func cli(args []string, out io.Writer) error {
 		}
 	} else {
 		var j Job
-		if cmd == "cold-start" {
+		if cmd == "cold-start" || cmd == "stop" {
 			j, err = c.coldPlan(f.Arg(1))
+			if cmd == "stop" {
+				if c.state.Stopped[j.Name] {
+					return errors.New("owner already stopped")
+				}
+				j.Stop, j.Cold = true, false
+				j.StopSignal = f.Arg(2)
+			}
 		} else {
 			j, err = c.plan(f.Arg(1), f.Arg(2), cmd == "bootstrap")
 		}

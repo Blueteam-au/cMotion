@@ -24,6 +24,8 @@ type node struct {
 	disk                diskCopy
 	diskReady           bool
 	round               int
+	diskRound           int
+	admitted            bool
 	memoryReady         bool
 	coldBoot            bool
 }
@@ -107,8 +109,11 @@ func (n *node) check() (Reply, error) {
 func (n *node) capacity(initial bool) error {
 	before := int64(n.w.MemoryMiB+128) * mib
 	space, err := freeBytes(filepath.Dir(n.slot))
-	if err != nil || space < before {
-		return errors.New("insufficient staging capacity")
+	if err != nil {
+		return err
+	}
+	if space < before {
+		return fmt.Errorf("insufficient staging capacity: %d MiB free, %d MiB required", space/mib, before/mib)
 	}
 	if !n.source {
 		before += int64(n.w.MemoryMiB) * mib
@@ -194,7 +199,8 @@ func (n *node) release() error {
 }
 func (n *node) handle(r Request) (Reply, error) {
 	if r.Op == "ready" {
-		if !n.reserved || n.round != n.w.passes() || n.w.Volume != nil && n.disk.sums == nil {
+		if !n.reserved || n.admitted || n.round != r.Round || n.round < 2 || n.round > maxLiveRounds ||
+			n.w.Volume != nil && (n.diskRound != n.round || n.disk.sums == nil) {
 			return Reply{}, errors.New("incomplete pre-copy")
 		}
 		if err := n.capacity(false); err != nil {
@@ -214,6 +220,7 @@ func (n *node) handle(r Request) (Reply, error) {
 		if n.source && !app.live() || !n.source && (app.State.Status != "created" || app.HostConfig.Runtime != "c4-restore") {
 			return Reply{}, errors.New("unexpected task state before cutover")
 		}
+		n.admitted = true
 		return Reply{}, nil
 	}
 	if r.Op == "check-restart" {
@@ -290,6 +297,9 @@ func (n *node) restart() error {
 }
 
 func (n *node) receiver(r Request) error {
+	if r.Op == "shutdown" && n.h.Cold {
+		return n.shutdown(r.Signal)
+	}
 	if r.Op == "restart" && n.h.Cold {
 		return n.restart()
 	}
@@ -355,22 +365,65 @@ func (n *node) receiver(r Request) error {
 	return errors.New("unsupported receiver operation")
 }
 
-func (n *node) memoryDir(i int) string {
-	if n.source {
-		if i == n.w.passes() {
-			return filepath.Join(n.slot, "fin")
+// Stop the managed generation without overwriting its data or forcing a
+// kill on timeout. On an interrupted stop, recover can safely retry this.
+func validStopSignal(signal string) bool {
+	return signal == "" || signal == "SIGTERM" || signal == "SIGINT"
+}
+
+func (n *node) shutdown(signal string) error {
+	if !validStopSignal(signal) {
+		return errors.New("invalid shutdown signal")
+	}
+	if err := n.reserve(); err != nil {
+		return err
+	}
+	for _, kind := range []string{"app", "net"} {
+		i, err := n.find(kind)
+		if err != nil {
+			return err
 		}
-		return filepath.Join(n.slot, "pre"+strconv.Itoa(i))
+		if i.live() {
+			args := []string{"stop", "--timeout", "-1"}
+			if kind == "net" {
+				// The idle holder contains only sleep, which may ignore SIGTERM as PID 1.
+				args = []string{"stop", "--timeout", "1"}
+			} else if signal != "" {
+				args = append(args, "--signal", signal)
+			}
+			if _, err = docker(append(args, i.ID)...); err != nil {
+				return err
+			}
+			i, err = n.find(kind)
+			if err != nil {
+				return err
+			}
+		}
+		if !i.stopped() {
+			return fmt.Errorf("could not confirm exit of %s", kind)
+		}
 	}
-	dir := filepath.Join(n.slot, "fin")
-	for ; i < n.w.passes(); i++ {
-		dir = filepath.Join(dir, "parent")
+	if err := n.unmount(); err != nil {
+		return err
 	}
-	return dir
+	return n.fenced()
+}
+
+func (n *node) memoryDir(i int, final bool) string {
+	if final {
+		return filepath.Join(n.slot, "fin")
+	}
+	return filepath.Join(n.slot, "pre"+strconv.Itoa(i))
 }
 func (n *node) checkpoint(round int, final bool) error {
-	if round != n.round || round < 0 || round > n.w.passes() || final != (round == n.w.passes()) {
+	if round != n.round || round < 0 || round > maxLiveRounds || final != n.admitted ||
+		!final && (round == maxLiveRounds || n.w.Volume != nil && n.diskRound != round+1) {
 		return errors.New("out of order checkpoint")
+	}
+	if !final {
+		if err := n.capacity(false); err != nil {
+			return err
+		}
 	}
 	app, err := n.find("app")
 	if err != nil {
@@ -379,7 +432,7 @@ func (n *node) checkpoint(round int, final bool) error {
 	if !app.live() {
 		return errors.New("source no longer running")
 	}
-	dir := n.memoryDir(round)
+	dir := n.memoryDir(round, final)
 	if err := os.Mkdir(dir, 0700); err != nil {
 		return err
 	}
@@ -454,7 +507,7 @@ func (n *node) sender(r Request) error {
 	case "predump":
 		return n.checkpoint(r.Round, false)
 	case "stop":
-		return n.checkpoint(n.w.passes(), true)
+		return n.checkpoint(r.Round, true)
 	case "fenced":
 		return n.fenced()
 	}
@@ -486,16 +539,22 @@ func (n *node) resume() error {
 }
 
 func (n *node) allowStream(r Request) error {
-	if !n.reserved || n.source != (r.Op == "send") {
+	if !n.reserved || n.source != (r.Op == "send") || n.h.Cold || n.h.Source.Node == "" {
 		return errors.New("invalid transfer direction")
 	}
+	if n.memoryReady || r.Round != n.round || r.Round > maxLiveRounds || !r.Final && r.Round == maxLiveRounds || r.Final != n.admitted {
+		return errors.New("unexpected transfer round")
+	}
 	if r.Layer == "disk" {
-		if n.w.Volume == nil || n.diskReady || r.Final != (n.disk.sums != nil) {
+		if n.w.Volume == nil || n.diskReady || r.Round != n.diskRound || r.Final && n.disk.sums == nil {
 			return errors.New("unexpected disk pass")
 		}
 	} else if r.Layer == "memory" {
-		if n.memoryReady || r.Round != n.round || r.Round > n.w.passes() || r.Final != (r.Round == n.w.passes()) {
+		if n.w.Volume != nil && (n.diskRound != r.Round+1 || n.diskReady != r.Final) {
 			return errors.New("unexpected memory pass")
+		}
+		if !r.Final && !n.source {
+			return n.capacity(false)
 		}
 	} else {
 		return errors.New("unknown stream type")
@@ -514,13 +573,22 @@ func (n *node) stream(r Request, in *bufio.Reader, out io.Writer) error {
 			err = n.disk.receive(r.Final, in)
 		}
 		n.diskReady = err == nil && r.Final
+		if err == nil {
+			n.diskRound++
+		}
 		return err
 	}
-	dir := n.memoryDir(r.Round)
+	dir := n.memoryDir(r.Round, r.Final)
 	if n.source {
 		err = sendImages(dir, out)
 	} else {
 		err = recvImages(dir, in, int64(n.w.MemoryMiB+128)*mib)
+		if err == nil && r.Round > 0 {
+			// The receiver cannot know the number of live passes in advance.
+			// Nest the previous verified tree under the new image with one
+			// same-tmpfs rename. Never accept a symlink from the wire.
+			err = os.Rename(n.memoryDir(r.Round-1, false), filepath.Join(dir, "parent"))
+		}
 	}
 	if err == nil {
 		n.round++

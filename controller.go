@@ -16,6 +16,10 @@ type Owner struct {
 	Fingerprint string `json:"fingerprint"`
 }
 type Job struct {
+	Policy       *Policy          `json:"policy,omitempty"`
+	Rounds       []Sample         `json:"rounds,omitempty"`
+	Stop         bool             `json:"stop,omitempty"`
+	StopSignal   string           `json:"stopSignal,omitempty"`
 	Cold         bool             `json:"coldStart,omitempty"`
 	ColdRecovery bool             `json:"coldRecovery,omitempty"`
 	ID           string           `json:"id"`
@@ -32,14 +36,16 @@ type Job struct {
 type State struct {
 	Version int              `json:"version"`
 	Owners  map[string]Owner `json:"owners"`
+	Stopped map[string]bool  `json:"stopped,omitempty"`
 	Active  *Job             `json:"active,omitempty"`
 	Last    *Job             `json:"last,omitempty"`
 }
 type Request struct {
-	Op    string `json:"op"`
-	Round int    `json:"round,omitempty"`
-	Layer string `json:"layer,omitempty"`
-	Final bool   `json:"final,omitempty"`
+	Op     string `json:"op"`
+	Round  int    `json:"round,omitempty"`
+	Layer  string `json:"layer,omitempty"`
+	Final  bool   `json:"final,omitempty"`
+	Signal string `json:"signal,omitempty"`
 }
 type Reply struct {
 	Error         string `json:"error,omitempty"`
@@ -49,7 +55,7 @@ type Reply struct {
 }
 type endpoints interface {
 	call(node string, r Request) (Reply, error)
-	copy(r Request) (int64, error)
+	copy(r Request) (stats, error)
 	close()
 }
 type controller struct {
@@ -96,16 +102,27 @@ func (s State) valid() bool {
 			return false
 		}
 	}
+	for name, stopped := range s.Stopped {
+		if !stopped || !s.Owners[name].valid() {
+			return false
+		}
+	}
 	j := s.Active
 	if j == nil {
 		return true
 	}
 	if !safeName.MatchString(j.Name) || !safeID.MatchString(j.ID) || !j.To.valid() || j.Timings == nil || j.Bytes == nil ||
-		j.Started.IsZero() || j.Ended != nil || j.Cold == (j.To.Generation == j.ID) {
+		j.Started.IsZero() || j.Ended != nil || (j.Cold || j.Stop) == (j.To.Generation == j.ID) {
 		return false
 	}
 	owner, exists := s.Owners[j.Name]
 	moving := j.From != (Owner{})
+	if j.Stop {
+		return !moving && !j.Cold && owner == j.To && j.Phase == "stopping-owner" && validStopSignal(j.StopSignal)
+	}
+	if s.Stopped[j.Name] && (!j.Cold || j.Phase != "starting") {
+		return false
+	}
 	if moving && (!j.From.valid() || j.From.Node == j.To.Node || j.From.Generation == j.ID ||
 		j.From.Fingerprint != j.To.Fingerprint || j.Cold) {
 		return false
@@ -154,16 +171,19 @@ func (j *Job) measure(label string, fn func() error) error {
 	j.Timings[label] = time.Since(t).Milliseconds()
 	return err
 }
-func (j *Job) transfer(e endpoints, layer string, round int, final bool) error {
+func (j *Job) transfer(e endpoints, layer string, round int, final bool) (stats, error) {
 	name := layer + "-final"
 	if !final {
 		name = fmt.Sprintf("%s-%d", layer, round)
 	}
-	return j.measure("transfer-"+name, func() error {
-		n, err := e.copy(Request{Layer: layer, Round: round, Final: final})
-		j.Bytes[name] = n
+	var s stats
+	err := j.measure("transfer-"+name, func() error {
+		var err error
+		s, err = e.copy(Request{Layer: layer, Round: round, Final: final})
+		j.Bytes[name] = s.Bytes
 		return err
 	})
+	return s, err
 }
 func (c *controller) plan(name, to string, bootstrap bool) (Job, error) {
 	if c.state.Active != nil {
@@ -176,6 +196,9 @@ func (c *controller) plan(name, to string, bootstrap bool) (Job, error) {
 		return Job{}, errors.New("unknown target")
 	}
 	owner, exists := c.state.Owners[name]
+	if c.state.Stopped[name] {
+		return Job{}, errors.New("owner stopped for maintenance, use cold-start before moving")
+	}
 	if exists == bootstrap {
 		return Job{}, errors.New("bootstrap is only for a new workload, move requires an owner")
 	}
@@ -205,6 +228,19 @@ func (c *controller) begin(j Job, dry bool) error {
 		return err
 	}
 	defer e.close()
+	if j.Stop {
+		if _, err = e.call(j.To.Node, Request{Op: "health"}); err != nil {
+			return err
+		}
+		if dry {
+			return nil
+		}
+		c.state.Active = &j
+		if err = c.checkpoint("stopping-owner"); err != nil {
+			return err
+		}
+		return c.stopOwner(e)
+	}
 	dst, err := e.call(j.To.Node, Request{Op: "check"})
 	if err != nil {
 		return err
@@ -232,6 +268,24 @@ func (c *controller) begin(j Job, dry bool) error {
 		return err
 	}
 	return c.move(e)
+}
+
+func (c *controller) stopOwner(e endpoints) error {
+	j := c.state.Active
+	if err := c.hook(*j, "hold", j.To.Node); err != nil {
+		return err
+	}
+	if _, err := e.call(j.To.Node, Request{Op: "shutdown", Signal: j.StopSignal}); err != nil {
+		return err
+	}
+	if _, err := e.call(j.To.Node, Request{Op: "release"}); err != nil {
+		return err
+	}
+	if c.state.Stopped == nil {
+		c.state.Stopped = make(map[string]bool)
+	}
+	c.state.Stopped[j.Name] = true
+	return c.finish("offline")
 }
 
 func (c *controller) start(e endpoints) error {
@@ -262,25 +316,12 @@ func (c *controller) move(e endpoints) error {
 	if _, err := e.call(dst, Request{Op: "prepare"}); err != nil {
 		return err
 	}
-	if w.Volume != nil {
-		if err := j.transfer(e, "disk", 0, false); err != nil {
-			return err
-		}
+	if err := c.preCopy(e); err != nil {
+		return err
 	}
-	for i := 0; i < w.passes(); i++ {
-		err := j.measure(fmt.Sprintf("predump-%d", i), func() error {
-			_, err := e.call(src, Request{Op: "predump", Round: i})
-			return err
-		})
-		if err != nil {
-			return err
-		}
-		if err = j.transfer(e, "memory", i, false); err != nil {
-			return err
-		}
-	}
+	rounds := len(j.Rounds)
 	for _, name := range []string{src, dst} {
-		if _, err := e.call(name, Request{Op: "ready"}); err != nil {
+		if _, err := e.call(name, Request{Op: "ready", Round: rounds}); err != nil {
 			return err
 		}
 	}
@@ -300,7 +341,7 @@ func (c *controller) move(e endpoints) error {
 		return err
 	}
 	if err = j.measure("stop", func() error {
-		_, err := e.call(src, Request{Op: "stop"})
+		_, err := e.call(src, Request{Op: "stop", Round: rounds})
 		return err
 	}); err != nil {
 		return err
@@ -309,11 +350,11 @@ func (c *controller) move(e endpoints) error {
 		return err
 	}
 	if w.Volume != nil {
-		if err = j.transfer(e, "disk", 0, true); err != nil {
+		if _, err = j.transfer(e, "disk", rounds, true); err != nil {
 			return err
 		}
 	}
-	if err = j.transfer(e, "memory", w.passes(), true); err != nil {
+	if _, err = j.transfer(e, "memory", rounds, true); err != nil {
 		return err
 	}
 	if _, err = e.call(src, Request{Op: "fenced"}); err != nil {
@@ -352,6 +393,7 @@ func (c *controller) healthy(e endpoints, node string) error {
 func (c *controller) commit(e endpoints) error {
 	j := c.state.Active
 	c.state.Owners[j.Name] = j.To
+	delete(c.state.Stopped, j.Name)
 	if err := c.checkpoint("committing"); err != nil {
 		return err
 	}
@@ -393,6 +435,8 @@ func (c *controller) recover() error {
 	}
 	defer e.close()
 	switch j.Phase {
+	case "stopping-owner":
+		return c.stopOwner(e)
 	case "cold-commit", "cold-rollback":
 		return c.restartOwner(e)
 	case "starting":
@@ -456,7 +500,7 @@ func (c *controller) recoverCold(id string) error {
 		return errors.New("expected the current transaction ID and original configuration")
 	}
 	owner, exists := c.state.Owners[j.Name]
-	if !exists || j.Phase == "cleaning" || j.Phase == "starting" || j.Phase == "cold-commit" || j.Phase == "cold-rollback" {
+	if !exists || j.Stop || j.Phase == "cleaning" || j.Phase == "starting" || j.Phase == "cold-commit" || j.Phase == "cold-rollback" {
 		return errors.New("run recover for this phase")
 	}
 	e, err := c.connect(*j)

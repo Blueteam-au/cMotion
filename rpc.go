@@ -34,7 +34,7 @@ type cluster struct {
 
 func dial(ctx context.Context, c Config, configFile string, j Job) (endpoints, error) {
 	e := &cluster{clients: map[string]*client{}, source: j.From.Node, target: j.To.Node, spec: c.Workloads[j.Name]}
-	h := hello{j.Cold, version, j.ID, j.Name, j.From, j.To}
+	h := hello{j.Cold || j.Stop, version, j.ID, j.Name, j.From, j.To}
 	nodes := []string{e.target}
 	if e.source != "" {
 		nodes = append(nodes, e.source)
@@ -133,31 +133,33 @@ func (e *cluster) call(node string, r Request) (Reply, error) {
 	}
 	return rep, nil
 }
-func (e *cluster) copy(r Request) (int64, error) {
+func (e *cluster) copy(r Request) (stats, error) {
+	start := time.Now()
 	dst, src := e.clients[e.target], e.clients[e.source]
 	r.Op = "receive"
 	if _, err := e.call(e.target, r); err != nil {
-		return 0, err
+		return stats{}, err
 	}
 	r.Op = "send"
 	if _, err := e.call(e.source, r); err != nil {
-		return 0, err
+		return stats{}, err
 	}
 	limit := e.spec.diskBytes()
 	if r.Layer == "memory" {
 		limit = int64(e.spec.MemoryMiB+128) * mib
 	}
-	stats, err := relay(src.in, dst.out, limit)
+	s, err := relay(src.in, dst.out, limit)
 	if err != nil {
-		return stats.Bytes, fmt.Errorf("%s stream interrupted: %w", r.Layer, err)
+		return s, fmt.Errorf("%s stream interrupted: %w", r.Layer, err)
 	}
 	if _, err := src.response(); err != nil {
-		return stats.Bytes, err
+		return s, err
 	}
 	if _, err := dst.response(); err != nil {
-		return stats.Bytes, err
+		return s, err
 	}
-	return stats.Bytes, nil
+	s.Elapsed = time.Since(start)
+	return s, nil
 }
 
 func serve(cfg Config, base string, input io.Reader, out io.Writer) error {
