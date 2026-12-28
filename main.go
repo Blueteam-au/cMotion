@@ -38,7 +38,22 @@ type ack struct {
 	OK      bool   `json:"ok"`
 }
 
+func checkHook(path string) error {
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0100 == 0 {
+		return errors.New("missing or non-executable handoff hook")
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || int(stat.Uid) != os.Geteuid() || info.Mode().Perm()&0022 != 0 {
+		return errors.New("handoff hook must be root-owned and not writable by group or others")
+	}
+	return nil
+}
+
 func runHook(ctx context.Context, c Config, j Job, event, node string) error {
+	if err := checkHook(c.Hook); err != nil {
+		return err
+	}
 	request := handoff{version, j.ID, j.Name, event, j.From.Node, j.To.Node, node, c.Nodes[node].Address, c.Workloads[j.Name].Port}
 	data, err := json.Marshal(request)
 	if err != nil {
@@ -79,7 +94,7 @@ func (c *controller) attempt(ctx context.Context, path string, j Job, dry bool) 
 		return err
 	}
 	switch c.state.Active.Phase {
-	case "preparing", "holding", "stopping", "stopped", "restoring":
+	case "preparing", "holding", "stopping", "stopped", "restoring", "staged":
 		recovery, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 		defer cancel()
 		c.setup(recovery, path)
@@ -97,6 +112,8 @@ const usage = `c4-migrate [--config PATH] [--target-delta-ms N] [--max-pause-ms 
   status                    read durable controller state
   bootstrap WORKLOAD NODE   create a new managed service and activate it
   stop WORKLOAD [SIGNAL]    shut down for maintenance using the image default, SIGTERM or SIGINT
+  update WORKLOAD NEW_JSON  adopt a revised workload on its stopped, unchanged private disk
+  cancel-start ID           return a failed maintenance start to offline with its disk intact
   cold-start WORKLOAD       restart a stopped owner from its existing disk, losing RAM
   health WORKLOAD           inspect the recorded owner and check HTTP readiness
   route WORKLOAD            reapply ingress for a verified owner after a proxy restart
@@ -121,11 +138,11 @@ func cli(args []string, out io.Writer) error {
 		if (f.NArg() != 2 && f.NArg() != 3) || !validStopSignal(f.Arg(2)) {
 			return errors.New(usage)
 		}
-	case "cold-start", "recover-cold", "health", "route":
+	case "cold-start", "recover-cold", "cancel-start", "health", "route":
 		if f.NArg() != 2 {
 			return errors.New(usage)
 		}
-	case "bootstrap", "check", "move":
+	case "bootstrap", "check", "move", "update":
 		if f.NArg() != 3 {
 			return errors.New(usage)
 		}
@@ -184,9 +201,8 @@ func cli(args []string, out io.Writer) error {
 		return json.NewEncoder(out).Encode(c.state)
 	}
 	if cmd != "health" && cmd != "recover" {
-		info, statErr := os.Stat(cfg.Hook)
-		if statErr != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
-			return errors.New("missing or non-executable handoff hook")
+		if err := checkHook(cfg.Hook); err != nil {
+			return err
 		}
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
@@ -217,7 +233,21 @@ func cli(args []string, out io.Writer) error {
 		}
 		return json.NewEncoder(out).Encode(map[string]any{"healthy": true, "owner": j.To.Node, "workload": j.Name, "routed": cmd == "route"})
 	}
-	if cmd == "recover-cold" {
+	if cmd == "update" {
+		next, err := loadConfig(f.Arg(2))
+		if err != nil {
+			return err
+		}
+		c.setup(ctx, *path)
+		if err = c.update(f.Arg(1), next); err != nil {
+			return err
+		}
+	} else if cmd == "cancel-start" {
+		c.setup(ctx, *path)
+		if err = c.cancelStart(f.Arg(1)); err != nil {
+			return err
+		}
+	} else if cmd == "recover-cold" {
 		c.setup(ctx, *path)
 		if err = c.recoverCold(f.Arg(1)); err != nil {
 			return err

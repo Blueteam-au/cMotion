@@ -13,12 +13,14 @@ import (
 )
 
 type hello struct {
-	Cold    bool   `json:"coldStart,omitempty"`
-	Version int    `json:"version"`
-	ID      string `json:"id"`
-	Name    string `json:"workload"`
-	Source  Owner  `json:"source"`
-	Target  Owner  `json:"target"`
+	BaselineDiskMiBPS int64  `json:"baselineDiskMiBps,omitempty"`
+	Cold              bool   `json:"coldStart,omitempty"`
+	StageStopped      bool   `json:"stageStopped,omitempty"`
+	Version           int    `json:"version"`
+	ID                string `json:"id"`
+	Name              string `json:"workload"`
+	Source            Owner  `json:"source"`
+	Target            Owner  `json:"target"`
 }
 
 type client struct {
@@ -34,7 +36,11 @@ type cluster struct {
 
 func dial(ctx context.Context, c Config, configFile string, j Job) (endpoints, error) {
 	e := &cluster{clients: map[string]*client{}, source: j.From.Node, target: j.To.Node, spec: c.Workloads[j.Name]}
-	h := hello{j.Cold || j.Stop, workerProtocol, j.ID, j.Name, j.From, j.To}
+	h := hello{Cold: j.Cold || j.Stop, StageStopped: j.Policy != nil && j.Policy.StageStopped,
+		Version: workerProtocol, ID: j.ID, Name: j.Name, Source: j.From, Target: j.To}
+	if j.Policy != nil {
+		h.BaselineDiskMiBPS = j.Policy.BaselineDiskMiBPS
+	}
 	nodes := []string{e.target}
 	if e.source != "" {
 		nodes = append(nodes, e.source)

@@ -49,16 +49,20 @@ func inspectContainer(client *http.Client, name string) (*instance, error) {
 }
 
 func startContainer(client *http.Client, id string) error {
+	return containerAction(client, id, "start")
+}
+
+func containerAction(client *http.Client, id, action string) error {
 	if !containerID.MatchString(id) {
 		return errors.New("invalid container ID")
 	}
-	resp, err := client.Post(containersURL+id+"/start", "", nil)
+	resp, err := client.Post(containersURL+id+"/"+action, "", nil)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusNoContent {
-		return fmt.Errorf("Docker start HTTP %d, check the daemon and CRIU logs", resp.StatusCode)
+		return fmt.Errorf("Docker %s HTTP %d, check the daemon and CRIU logs", action, resp.StatusCode)
 	}
 	return nil
 }

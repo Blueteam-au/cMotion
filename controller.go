@@ -111,6 +111,9 @@ func (s State) valid() bool {
 	if j == nil {
 		return true
 	}
+	if j.Policy != nil && j.Policy.validate() != nil {
+		return false
+	}
 	if !safeName.MatchString(j.Name) || !safeID.MatchString(j.ID) || !j.To.valid() || j.Timings == nil || j.Bytes == nil ||
 		j.Started.IsZero() || j.Ended != nil || (j.Cold || j.Stop) == (j.To.Generation == j.ID) {
 		return false
@@ -120,7 +123,7 @@ func (s State) valid() bool {
 	if j.Stop {
 		return !moving && !j.Cold && owner == j.To && j.Phase == "stopping-owner" && validStopSignal(j.StopSignal)
 	}
-	if s.Stopped[j.Name] && (!j.Cold || j.Phase != "starting") {
+	if s.Stopped[j.Name] && (!j.Cold || j.Phase != "starting" && j.Phase != "cancelling-start") {
 		return false
 	}
 	if moving && (!j.From.valid() || j.From.Node == j.To.Node || j.From.Generation == j.ID ||
@@ -130,12 +133,16 @@ func (s State) valid() bool {
 	switch j.Phase {
 	case "starting":
 		return !moving && (j.Cold && owner == j.To || !j.Cold && !exists)
+	case "cancelling-start":
+		return !moving && j.Cold && owner == j.To && s.Stopped[j.Name]
 	case "committing", "cleaning":
 		return owner == j.To
 	case "cold-commit":
 		return j.ColdRecovery && owner == j.To
 	case "cold-rollback":
 		return j.ColdRecovery && moving && owner == j.From
+	case "staged":
+		return moving && owner == j.From && j.Policy != nil && j.Policy.StageStopped
 	case "preparing", "holding", "stopping", "stopped", "restoring", "reverting":
 		return moving && owner == j.From
 	default:
@@ -223,6 +230,10 @@ func (c *controller) coldPlan(name string) (Job, error) {
 }
 
 func (c *controller) begin(j Job, dry bool) error {
+	if j.From.Node != "" {
+		p := c.cfg.Migration.defaults()
+		j.Policy = &p
+	}
 	e, err := c.connect(j)
 	if err != nil {
 		return err
@@ -374,6 +385,20 @@ func (c *controller) move(e endpoints) error {
 	}); err != nil {
 		return err
 	}
+	if j.Policy.StageStopped {
+		if err = c.checkpoint("staged"); err != nil {
+			return err
+		}
+		if err = j.measure("resume", func() error {
+			if _, err := e.call(src, Request{Op: "fenced"}); err != nil {
+				return err
+			}
+			_, err := e.call(dst, Request{Op: "resume-target"})
+			return err
+		}); err != nil {
+			return err
+		}
+	}
 	if err = c.healthy(e, dst); err != nil {
 		return err
 	}
@@ -446,6 +471,8 @@ func (c *controller) recover() error {
 		return c.restartOwner(e)
 	case "starting":
 		return c.start(e)
+	case "cancelling-start":
+		return c.cancelOfflineStart(e)
 	case "committing":
 		// Activation might already have accepted writes. Only check liveness.
 		if _, err := e.call(j.To.Node, Request{Op: "probe"}); err != nil {
@@ -453,6 +480,11 @@ func (c *controller) recover() error {
 		}
 		return c.activate(e)
 	case "cleaning":
+		// The target might have rebooted or lost its page handler after
+		// activation. Keep the durable decision until it is healthy again.
+		if _, err := e.call(j.To.Node, Request{Op: "probe"}); err != nil {
+			return err
+		}
 		return c.cleanup(e)
 	case "reverting":
 		// The rollback activation may already have accepted writes. Replaying
@@ -461,7 +493,7 @@ func (c *controller) recover() error {
 			return err
 		}
 		return c.reactivateSource(e)
-	case "preparing", "holding", "stopping", "stopped", "restoring":
+	case "preparing", "holding", "stopping", "stopped", "restoring", "staged":
 		if _, err = e.call(j.To.Node, Request{Op: "discard"}); err != nil {
 			return err
 		}
@@ -505,7 +537,7 @@ func (c *controller) recoverCold(id string) error {
 		return errors.New("expected the current transaction ID and original configuration")
 	}
 	owner, exists := c.state.Owners[j.Name]
-	if !exists || j.Stop || j.Phase == "cleaning" || j.Phase == "starting" || j.Phase == "cold-commit" || j.Phase == "cold-rollback" {
+	if !exists || j.Stop || j.Phase == "starting" || j.Phase == "cancelling-start" || j.Phase == "cold-commit" || j.Phase == "cold-rollback" {
 		return errors.New("run recover for this phase")
 	}
 	e, err := c.connect(*j)
@@ -538,7 +570,7 @@ func (c *controller) restartOwner(e endpoints) error {
 			return err
 		}
 	} else if j.From.Node != "" {
-		if _, err := e.call(j.From.Node, Request{Op: "fenced"}); err != nil {
+		if _, err := e.call(j.From.Node, Request{Op: "fenced-or-retired"}); err != nil {
 			return err
 		}
 	}

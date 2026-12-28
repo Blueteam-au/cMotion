@@ -64,6 +64,7 @@ type instance struct {
 		Image  string
 	}
 	HostConfig struct {
+		Annotations                map[string]string
 		SecurityOpt                []string
 		NetworkMode                string
 		ReadonlyRootfs, Privileged bool
@@ -137,6 +138,9 @@ func (n *node) containers(restore bool) error {
 			// CRIU provides the running process. If the daemon silently uses
 			// an ordinary runtime, fail instead of booting a fresh writer.
 			args = append(args, "--runtime", "c4-restore", "--entrypoint", restoreOnly)
+			if n.h.StageStopped && !n.source {
+				args = append(args, "--annotation", "org.criu.config="+n.work("runc.conf"))
+			}
 		}
 		if v := n.w.Volume; v != nil {
 			args = append(args, "--mount", "type=bind,src="+n.mountDir()+",dst="+v.Target)
@@ -165,6 +169,10 @@ func (n *node) validateApp(app, net *instance) error {
 		app.Config.Image != n.w.Image || net.Config.Image != helperImage || app.HostConfig.Memory != int64(n.w.MemoryMiB)*mib ||
 		app.HostConfig.MemorySwap != app.HostConfig.Memory {
 		return errors.New("unexpected container topology, image or memory limit")
+	}
+	if n.h.StageStopped && !n.source && app.HostConfig.Runtime == "c4-restore" &&
+		app.HostConfig.Annotations["org.criu.config"] != n.work("runc.conf") {
+		return errors.New("Docker omitted the stopped restore annotation")
 	}
 	wants := 0
 	if n.w.Volume != nil {
@@ -322,8 +330,9 @@ func (n *node) compatibility() (string, error) {
 		if _, err = run(10*time.Second, "criu", "check", "--feature", "uffd"); err != nil {
 			return "", err
 		}
-		details = append(details, "c4-local-paging-v1")
+		details = append(details, "c4-local-paging-v2")
 	}
+	cpuStart := len(details)
 	for _, ln := range strings.SplitN(string(info), "\n\n", 2)[0:1] {
 		for _, line := range strings.Split(ln, "\n") {
 			k, v, _ := strings.Cut(line, ":")
@@ -333,8 +342,31 @@ func (n *node) compatibility() (string, error) {
 			}
 		}
 	}
-	if len(details) < 5 {
+	if len(details)-cpuStart < 5 {
 		return "", errors.New("unsupported CPU, expected x86-64")
+	}
+	// Two patched packages can advertise the same upstream version. Compare
+	// the binaries actually selected by the Nix wrapper before holding traffic.
+	self, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	for _, program := range []string{self, "criu", "runc"} {
+		path, err := exec.LookPath(program)
+		if err != nil {
+			return "", err
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			return "", err
+		}
+		h := sha256.New()
+		_, err = io.Copy(h, f)
+		f.Close()
+		if err != nil {
+			return "", err
+		}
+		details = append(details, fmt.Sprintf("binary=%x", h.Sum(nil)))
 	}
 	for _, cmd := range [][]string{
 		{"uname", "-mr"}, {"criu", "--version"}, {"runc", "--version"},

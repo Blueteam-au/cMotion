@@ -179,14 +179,15 @@ func recvImages(dir string, in *bufio.Reader, limit int64) error {
 // unmount, scan the disk or the cumulative kernel dirty set. The receiver
 // always verifies a complete baseline and every subsequent changed block.
 type diskCopy struct {
-	path      string
-	size      int64
-	sums      [][32]byte
-	tracked   bool
-	baseline  [][32]byte
-	selective bool
-	dirty     []bool
-	verified  os.FileInfo
+	baselineRate int64
+	path         string
+	size         int64
+	sums         [][32]byte
+	tracked      bool
+	baseline     [][32]byte
+	selective    bool
+	dirty        []bool
+	verified     os.FileInfo
 }
 
 func (d *diskCopy) blockSize() int64 {
@@ -275,7 +276,31 @@ func (d *diskCopy) scanBlocks(f *os.File, selected []bool, visit func(int, []byt
 	}
 	return nil
 }
+
+// Pace only nonzero payload on the first live disk pass. Reclaiming time
+// spent on sparse holes or delayed I/O would create another large burst.
+type baselinePacer struct {
+	rate int64 // MiB per second
+	next time.Time
+}
+
+func (p *baselinePacer) delay(now time.Time, bytes int64) time.Duration {
+	if p.rate == 0 {
+		return 0
+	}
+	if p.next.Before(now.Add(-4 * time.Millisecond)) {
+		p.next = now
+	}
+	wait := max(0, p.next.Sub(now))
+	p.next = p.next.Add(time.Duration(bytes) * time.Second / time.Duration(p.rate*mib))
+	return wait
+}
+
 func (d *diskCopy) send(final bool, out io.Writer) error {
+	var pace baselinePacer
+	if d.sums == nil && !final {
+		pace.rate = d.baselineRate
+	}
 	if d.sums != nil && d.selective && len(d.dirty) != len(d.sums) {
 		return errors.New("missing write tracking epoch")
 	}
@@ -297,6 +322,9 @@ func (d *diskCopy) send(final bool, out io.Writer) error {
 		}
 		if d.sums[i] == sum {
 			return nil
+		}
+		if pace.rate != 0 {
+			time.Sleep(pace.delay(time.Now(), int64(len(data))))
 		}
 		d.sums[i] = sum
 		if err := writeLine(out, packet{Offset: int64(i) * d.blockSize(), Length: d.blockSize()}); err != nil {

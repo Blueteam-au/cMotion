@@ -29,9 +29,16 @@ type node struct {
 	admitted            bool
 	memoryReady         bool
 	coldBoot            bool
+	stagedID            string
 }
 
 func validGeneration(h hello) bool {
+	if h.BaselineDiskMiBPS < 0 || h.BaselineDiskMiBPS > maxBaselineRate {
+		return false
+	}
+	if h.StageStopped && (h.Cold || h.Source.Node == "") {
+		return false
+	}
 	if h.Cold {
 		return h.Source == (Owner{}) && safeID.MatchString(h.Target.Generation) && h.Target.Generation != h.ID
 	}
@@ -67,6 +74,7 @@ func newNode(c Config, base string, h hello) (*node, error) {
 	n := &node{h: h, owner: owner, w: w, ip: c.Nodes[c.Node].Address, source: source, lock: f,
 		data: filepath.Join(dir, "volumes", h.Name), slot: "/run/c4-migrate/slot", journal: filepath.Join(dir, "active.json")}
 	n.disk = diskCopy{path: n.image(), size: w.diskBytes(), tracked: trackingMode() != "full", selective: trackingMode() == "era"}
+	n.disk.baselineRate = h.BaselineDiskMiBPS
 	var rec hello
 	err = read(n.journal, &rec)
 	if err == nil {
@@ -136,7 +144,7 @@ func (n *node) capacity(initial bool) error {
 		}
 	}
 	if kb*1024 < before+256*mib {
-		return errors.New("insufficient available RAM for workload and staging")
+		return fmt.Errorf("insufficient available RAM for workload and staging: %d MiB available, %d MiB required", kb/1024, before/mib+256)
 	}
 	return nil
 }
@@ -186,7 +194,16 @@ func (n *node) reserve() error {
 	if err := os.Mkdir(n.slot, 0700); err != nil {
 		return err
 	}
-	return os.Mkdir(n.work(""), 0700)
+	if err := os.Mkdir(n.work(""), 0700); err != nil {
+		return err
+	}
+	// A previously restored task can be the next source. Its annotation
+	// must select an empty file for pre-dump and the final source dump.
+	var conf []byte
+	if n.h.StageStopped && !n.source {
+		conf = []byte("leave-stopped\n")
+	}
+	return os.WriteFile(n.work("runc.conf"), conf, 0600)
 }
 func (n *node) release() error {
 	if !n.reserved {
@@ -228,6 +245,11 @@ func (n *node) handle(r Request) (Reply, error) {
 			return Reply{}, errors.New("unexpected task state before cutover")
 		}
 		if n.source {
+			if n.h.StageStopped {
+				if err := n.singleProcess(app); err != nil {
+					return Reply{}, err
+				}
+			}
 			// Let the backend process work queued during pre-dump before
 			// asking ingress to hold. A slow or unhealthy source must stay live.
 			t := time.Now()
@@ -318,6 +340,12 @@ func (n *node) restart() error {
 }
 
 func (n *node) receiver(r Request) error {
+	if r.Op == "cancel-start" && n.h.Cold {
+		return n.cancelStart()
+	}
+	if r.Op == "prepare-update" && n.h.Cold && !n.reserved {
+		return n.prepareUpdate()
+	}
 	if r.Op == "shutdown" && n.h.Cold {
 		return n.shutdown(r.Signal)
 	}
@@ -360,13 +388,24 @@ func (n *node) receiver(r Request) error {
 		if !n.reserved || !n.memoryReady || (n.w.Volume != nil && !n.diskReady) {
 			return errors.New("transfer not verified")
 		}
-		if err := n.mount(); err != nil {
+		if n.w.Volume != nil {
+			if ok, err := n.mounted(); err != nil || !ok {
+				return errors.New("staged target volume missing or unverified")
+			}
+		}
+		if err := n.launch(); err != nil {
 			return err
 		}
-		if err := n.startPages(); err != nil {
-			return err
+		if n.h.StageStopped {
+			app, err := n.stoppedTarget()
+			if err != nil {
+				return err
+			}
+			n.stagedID = app.ID
 		}
-		return n.launch()
+		return nil
+	case "resume-target":
+		return n.resumeTarget()
 	case "discard":
 		if !n.reserved {
 			i, err := n.find("app")
@@ -482,7 +521,7 @@ func (n *node) checkpoint(round int, final bool) error {
 	if err = save(filepath.Join(n.slot, "frozen"), n.h.ID); err != nil {
 		return err
 	}
-	for i := 0; i < 50; i++ {
+	for start := time.Now(); time.Since(start) < time.Second; {
 		app, err = n.find("app")
 		if err != nil {
 			return err
@@ -490,16 +529,20 @@ func (n *node) checkpoint(round int, final bool) error {
 		if app.stopped() {
 			return n.unmount()
 		}
-		time.Sleep(20 * time.Millisecond)
+		time.Sleep(5 * time.Millisecond)
 	}
 	return errors.New("source failed to exit")
 }
-func (n *node) fenced() error {
+func (n *node) fenced() error { return n.confirmFence(false) }
+
+func (n *node) confirmFence(allowRetired bool) error {
 	app, err := n.find("app")
 	if err != nil {
 		return err
 	}
-	if !app.stopped() {
+	// Retirement may already have removed the app and reservation when
+	// recovering a committed target. A live cutover always needs proof of exit.
+	if !(n.reserved && app.stopped()) && !(allowRetired && app == nil) {
 		return errors.New("source exit not confirmed")
 	}
 	ok, err := n.mounted()
@@ -518,6 +561,8 @@ func (n *node) sender(r Request) error {
 		return n.reserve()
 	case "resume":
 		return n.resume()
+	case "fenced-or-retired":
+		return n.confirmFence(true)
 	case "retire":
 		if !n.reserved {
 			return nil
@@ -614,20 +659,45 @@ func (n *node) stream(r Request, in *bufio.Reader, out io.Writer) error {
 		return err
 	}
 	dir := n.memoryDir(r.Round, r.Final)
-	if n.source {
+	switch {
+	case n.source:
 		err = sendImages(dir, out)
-	} else {
-		err = recvImages(dir, in, int64(n.w.MemoryMiB+128)*mib)
-		if err == nil && r.Round > 0 {
-			// The receiver cannot know the number of live passes in advance.
-			// Nest the previous verified tree under the new image with one
-			// same-tmpfs rename. Never accept a symlink from the wire.
-			err = os.Rename(n.memoryDir(r.Round-1, false), filepath.Join(dir, "parent"))
+	case r.Final:
+		if n.w.Volume != nil && !n.diskReady {
+			return errors.New("cannot stage an unverified volume")
 		}
+		err = stageRestore(n.mount, func() error {
+			if err := n.receiveImages(dir, r.Round, in); err != nil {
+				return err
+			}
+			return n.startPages()
+		})
+	default:
+		err = n.receiveImages(dir, r.Round, in)
 	}
 	if err == nil {
 		n.round++
 		n.memoryReady = r.Final
 	}
 	return err
+}
+
+func (n *node) receiveImages(dir string, round int, in *bufio.Reader) error {
+	if err := recvImages(dir, in, int64(n.w.MemoryMiB+128)*mib); err != nil || round == 0 {
+		return err
+	}
+	// The receiver cannot know the number of live passes in advance.
+	// Nest the previous verified tree under the new image with one
+	// same-tmpfs rename. Never accept a symlink from the wire.
+	return os.Rename(n.memoryDir(round-1, false), filepath.Join(dir, "parent"))
+}
+
+// After the final disk has been synced and verified, mount it while the
+// last memory layer arrives. Both operations must finish before replying,
+// even on disconnect. Only the later, separately fenced restore may run code
+// inside the candidate container.
+func stageRestore(mount, receive func() error) error {
+	mounted := make(chan error, 1)
+	go func() { mounted <- mount() }()
+	return errors.Join(receive(), <-mounted)
 }

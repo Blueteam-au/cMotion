@@ -83,8 +83,12 @@ func (n *node) mapped() (bool, error) {
 	return true, nil
 }
 
+func runLoopUsers(path string) (string, error) {
+	return run(5*time.Second, "losetup", "-j", path)
+}
+
 func attach(path string) (string, error) {
-	inUse, err := run(5*time.Second, "losetup", "-j", path)
+	inUse, err := runLoopUsers(path)
 	if err != nil {
 		return "", err
 	}

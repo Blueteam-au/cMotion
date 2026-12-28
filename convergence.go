@@ -11,15 +11,18 @@ import (
 
 // The protocol limits CRIU parent depth independently of controller policy.
 const maxLiveRounds = 16
+const maxBaselineRate = 65536
 
 // Policy changes do not change service identity. The active job records the
 // exact thresholds used for admission, including the resolved defaults.
 type Policy struct {
-	TargetDeltaMS int64 `json:"targetDeltaMs,omitempty"`
-	MaxPauseMS    int64 `json:"maxPauseMs,omitempty"`
-	OverheadMS    int64 `json:"overheadMs,omitempty"`
-	MaxRounds     int   `json:"maxRounds,omitempty"`
-	MaxSeconds    int   `json:"maxSeconds,omitempty"`
+	BaselineDiskMiBPS int64 `json:"baselineDiskMiBps,omitempty"`
+	StageStopped      bool  `json:"stageStopped,omitempty"`
+	TargetDeltaMS     int64 `json:"targetDeltaMs,omitempty"`
+	MaxPauseMS        int64 `json:"maxPauseMs,omitempty"`
+	OverheadMS        int64 `json:"overheadMs,omitempty"`
+	MaxRounds         int   `json:"maxRounds,omitempty"`
+	MaxSeconds        int   `json:"maxSeconds,omitempty"`
 }
 
 func (p Policy) defaults() Policy {
@@ -42,6 +45,9 @@ func (p Policy) defaults() Policy {
 }
 func (p Policy) validate() error {
 	p = p.defaults()
+	if p.BaselineDiskMiBPS < 0 || p.BaselineDiskMiBPS > maxBaselineRate {
+		return errors.New("baselineDiskMiBps must be zero (unlimited) or 1..65536")
+	}
 	if p.TargetDeltaMS < 1 || p.OverheadMS < 1 || p.MaxPauseMS <= p.OverheadMS || p.MaxPauseMS > 60000 || p.TargetDeltaMS >= p.MaxPauseMS ||
 		p.MaxRounds < 2 || p.MaxRounds > maxLiveRounds || p.MaxSeconds < 1 || p.MaxSeconds > 1200 {
 		return errors.New("invalid migration policy: require positive timing budgets, overhead and target below maxPauseMs, 2..16 rounds and 1..1200 seconds")
@@ -120,8 +126,10 @@ func (p Policy) stalled(history []Sample, latest Sample) bool {
 
 func (c *controller) preCopy(e endpoints) error {
 	j := c.state.Active
-	p := c.cfg.Migration.defaults()
-	j.Policy = &p
+	p := j.Policy
+	if p == nil {
+		return errors.New("missing migration policy")
+	}
 	start := time.Now()
 	for i := 0; i < p.MaxRounds; i++ {
 		var disk stats
