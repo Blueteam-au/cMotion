@@ -191,14 +191,26 @@ func (n *node) eraStatus() (uint64, bool, error) {
 
 // Parse only the two record types emitted by era_invalidate. Ranges are
 // half open. Any unknown tag or invalid bound must prevent admission.
-func changedBlocks(s string, count int) (blockMap, error) {
-	dirty := make(blockMap, count)
+func changedBlocks(s string, dirty blockMap) (blockMap, error) {
+	// Each report is cumulative for this epoch. Reuse the allocation,
+	// but never let a prior report mask a missing tracker entry.
+	clear(dirty)
 	if parseEraRecords(s, dirty) {
 		return dirty, nil
 	}
 	// Alternate XML spellings must pass the complete original decoder.
 	clear(dirty)
 	return changedBlocksXML(s, dirty)
+}
+
+func eraAttribute(s, prefix string) (int, string, bool) {
+	rest, ok := strings.CutPrefix(s, prefix)
+	if !ok {
+		return 0, "", false
+	}
+	number, rest, ok := strings.Cut(rest, `"`)
+	n, err := strconv.Atoi(number)
+	return n, rest, ok && err == nil
 }
 
 // Large fragmented epochs can contain hundreds of thousands of records.
@@ -209,38 +221,36 @@ func parseEraRecords(s string, dirty blockMap) bool {
 	if !ok {
 		return false
 	}
-	for {
-		s = strings.TrimLeft(s, " \t\r\n")
+	for len(s) > 0 {
+		switch s[0] {
+		case ' ', '\t', '\r', '\n':
+			s = s[1:]
+			continue
+		}
 		if s == "</blocks>" {
 			return true
 		}
-		record, rest, ok := strings.Cut(s, `"/>`)
-		if !ok {
-			return false
-		}
-		s = rest
-		if number, ok := strings.CutPrefix(record, `<block block="`); ok {
-			i, err := strconv.Atoi(number)
-			if err != nil || i < 0 || i >= len(dirty) {
+		start, rest, single := eraAttribute(s, `<block block="`)
+		end := start + 1
+		if !single {
+			start, rest, ok = eraAttribute(s, `<range begin="`)
+			if !ok {
 				return false
 			}
-			dirty[i] = 1
-			continue
+			end, rest, ok = eraAttribute(rest, ` end="`)
+			if !ok {
+				return false
+			}
 		}
-		record, ok = strings.CutPrefix(record, `<range begin="`)
-		if !ok {
-			return false
-		}
-		first, last, ok := strings.Cut(record, `" end="`)
-		start, e1 := strconv.Atoi(first)
-		end, e2 := strconv.Atoi(last)
-		if !ok || e1 != nil || e2 != nil || start < 0 || end <= start || end > len(dirty) {
+		s, ok = strings.CutPrefix(rest, "/>")
+		if !ok || start < 0 || end <= start || end > len(dirty) {
 			return false
 		}
 		for i := start; i < end; i++ {
 			dirty[i] = 1
 		}
 	}
+	return false
 }
 
 func changedBlocksXML(s string, dirty blockMap) (blockMap, error) {
@@ -365,6 +375,9 @@ func (n *node) trackPass() (err error) {
 	if err != nil {
 		return err
 	}
-	n.disk.dirty, err = changedBlocks(report, len(n.disk.sums))
+	if n.disk.dirty == nil {
+		n.disk.dirty = make(blockMap, len(n.disk.sums))
+	}
+	n.disk.dirty, err = changedBlocks(report, n.disk.dirty)
 	return err
 }
