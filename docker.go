@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -200,13 +199,11 @@ func (n *node) removeContainers(force bool) error {
 		if i == nil {
 			continue
 		}
-		flags := []string{"rm"}
-		if kind == "net" || force {
-			flags = append(flags, "-f")
-		} else if !i.stopped() && i.State.Status != "created" {
+		forceRemove := kind == "net" || force
+		if !forceRemove && !i.stopped() && i.State.Status != "created" {
 			return errors.New("refusing to remove active source")
 		}
-		if _, err = docker(append(flags, i.ID)...); err != nil {
+		if err = removeContainer(engine, i.ID, forceRemove); err != nil {
 			return err
 		}
 		check, err := n.find(kind)
@@ -404,9 +401,6 @@ func (n *node) compatibility() (string, error) {
 	}
 	for _, cmd := range [][]string{
 		{"uname", "-mr"}, {"criu", "--version"}, {"runc", "--version"},
-		{"docker", "version", "--format", "{{.Server.Version}} {{range .Server.Components}}{{.Name}}={{.Version}} {{end}}"},
-		{"docker", "info", "--format", "{{.CgroupVersion}} {{.CgroupDriver}} {{.Driver}}"},
-		{"docker", "image", "inspect", "--format", "{{.Id}}", n.w.Image, helperImage},
 	} {
 		out, err := run(15*time.Second, cmd[0], cmd[1:]...)
 		if err != nil {
@@ -423,27 +417,11 @@ func (n *node) compatibility() (string, error) {
 	if err != nil || !privateStaging(mount) {
 		return "", errors.New("use the private noswap staging tmpfs from the NixOS module")
 	}
-	settings, err := docker("info", "--format", "{{.ExperimentalBuild}} {{if index .Runtimes \""+n.runtime()+"\"}}yes{{end}} {{.CgroupVersion}} {{.CgroupDriver}} {{.DefaultRuntime}}")
-	if err != nil || settings != "true yes 2 systemd runc" {
-		return "", errors.New("configure experimental rootful Docker with c4-restore, runc and systemd cgroup v2")
-	}
-	volumes, err := docker("image", "inspect", "--format", "{{json .Config.Volumes}}", n.w.Image)
+	dockerDetails, err := n.dockerCompatibility(engine)
 	if err != nil {
 		return "", err
 	}
-	var declared map[string]any
-	if json.Unmarshal([]byte(volumes), &declared) != nil {
-		return "", errors.New("could not inspect image volumes")
-	}
-	for path := range declared {
-		found := false
-		for _, d := range n.disks() {
-			found = found || d.w.Volume.Target == path
-		}
-		if !found {
-			return "", errors.New("all image volumes must match the managed data mount")
-		}
-	}
+	details = append(details, dockerDetails...)
 	sort.Strings(details)
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(details, "\x00")))), nil
 }

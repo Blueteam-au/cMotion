@@ -1,10 +1,8 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/netip"
 	"os"
@@ -44,26 +42,6 @@ func (n *node) excludeOldFlows() error {
 		}
 	}
 	return nil
-}
-
-func inspectObject[T any](kind, name string) (*T, error) {
-	resp, err := engine.Get("http://docker/v1.52/" + kind + "/" + name)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusNotFound {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		return nil, nil
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("inspect %s %s: Docker HTTP %d", kind, name, resp.StatusCode)
-	}
-	var v T
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 2*mib)).Decode(&v); err != nil {
-		return nil, err
-	}
-	return &v, nil
 }
 
 type bridge struct {
@@ -199,8 +177,7 @@ func (n *node) dropNamed() error {
 	if err = n.checkNamed(v); err != nil {
 		return err
 	}
-	_, err = docker("volume", "rm", v.Name)
-	return err
+	return engineAction(engine, http.MethodDelete, "volumes/"+v.Name)
 }
 
 func (n *node) mountArgs() ([]string, error) {

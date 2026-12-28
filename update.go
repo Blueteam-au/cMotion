@@ -81,7 +81,7 @@ func (n *node) prepareUpdate() error {
 	// after either removal. Never force removal or touch the data image.
 	for _, i := range []*instance{app, net} {
 		if i != nil {
-			if _, err := docker("rm", i.ID); err != nil {
+			if err := removeContainer(engine, i.ID, false); err != nil {
 				return err
 			}
 		}
