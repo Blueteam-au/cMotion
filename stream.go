@@ -202,6 +202,7 @@ type diskCopy struct {
 	baselineRate  int64
 	path          string
 	size          int64
+	zero          [32]byte
 	sums          [][32]byte
 	groups        [][32]byte
 	refresh       []bool
@@ -234,10 +235,10 @@ func (d *diskCopy) begin(final bool, flags int) (*os.File, error) {
 	if d.sums == nil {
 		// The receiver is always a fresh sparse file. A block cleared after
 		// the live pass still has a different digest and MUST be transmitted.
-		zero := sha256.Sum256(make([]byte, d.blockSize()))
+		d.zero = sha256.Sum256(make([]byte, d.blockSize()))
 		d.sums = make([][32]byte, d.size/d.blockSize())
 		for i := range d.sums {
-			d.sums[i] = zero
+			d.sums[i] = d.zero
 		}
 	}
 	return f, nil
@@ -279,27 +280,17 @@ func (d *diskCopy) root() string {
 	return fmt.Sprintf("%x", h.Sum(nil))
 }
 
-// Bound memory usage, preserve stream order and use up to four CPUs for
-// the two mandatory full scans on the stop path.
-func (d *diskCopy) scan(f *os.File, visit func(int, []byte, [32]byte) error) error {
-	return d.scanBlocks(f, nil, visit)
-}
-
 // Linux guarantees that holes read as zero. Only skip whole holes that
 // already have the zero digest. In particular, if a block was sent but is
-// missing on disk we still read it and fail verification. Restrict seeks to
-// the baseline, never the concurrent incremental receiver scan.
-func (d *diskCopy) baselineBlocks(f *os.File) []bool {
-	if runtime.GOOS != "linux" || !d.tracked {
+// missing on disk we still read it. Verify mode must also audit a block
+// cleared since the baseline, even if a live pass already sent the zeroes.
+func (d *diskCopy) sparseBlocks(f *os.File) []bool {
+	if runtime.GOOS != "linux" {
 		return nil
 	}
 	const seekData, seekHole = 3, 4
 	block := d.blockSize()
 	selected := make([]bool, len(d.sums))
-	zero := sha256.Sum256(make([]byte, block))
-	for i, sum := range d.sums {
-		selected[i] = sum != zero
-	}
 	for off := int64(0); off < d.size; {
 		start, err := syscall.Seek(int(f.Fd()), off, seekData)
 		if errors.Is(err, syscall.ENXIO) {
@@ -312,10 +303,18 @@ func (d *diskCopy) baselineBlocks(f *os.File) []bool {
 		if err != nil || end <= start || end > d.size {
 			return nil
 		}
+		if start == 0 && end == d.size {
+			return nil // Dense file or filesystem reporting all bytes as data.
+		}
 		for i := start / block; i < (end+block-1)/block; i++ {
 			selected[i] = true
 		}
 		off = end
+	}
+	for i, sum := range d.sums {
+		if sum != d.zero || d.baseline != nil && d.baseline[i] != d.zero {
+			selected[i] = true
+		}
 	}
 	return selected
 }
@@ -427,10 +426,10 @@ func (d *diskCopy) send(final bool, out io.Writer) error {
 	}
 	defer f.Close()
 	var selected []bool
-	if first {
-		selected = d.baselineBlocks(f)
-	} else if d.selective {
+	if !first && d.selective {
 		selected = d.dirty
+	} else {
+		selected = d.sparseBlocks(f)
 	}
 	err = d.scanBlocks(f, selected, func(i int, data []byte, sum [32]byte) error {
 		// In verify mode, compare the entire offline disk to the tracker.
@@ -496,15 +495,22 @@ func (d *diskCopy) receiveOn(final bool, in *bufio.Reader, device *os.File) erro
 	var scanErr error
 	var scan sync.WaitGroup
 	if incremental && !d.selective && !d.skipReadback {
+		start := time.Now()
+		// Snapshot holes before incoming writes change the file or d.sums.
+		// Only confirmed zero holes retain their old digest. Any writes into
+		// those holes are covered by the post-sync reread below.
+		selected := d.sparseBlocks(f)
 		observed = make([][32]byte, len(d.sums))
+		if selected != nil {
+			copy(observed, d.sums)
+		}
 		scan.Go(func() {
-			start := time.Now()
-			scanErr = d.scan(f, func(i int, _ []byte, sum [32]byte) error {
+			scanErr = d.scanBlocks(f, selected, func(i int, _ []byte, sum [32]byte) error {
+				d.readbackBytes += d.blockSize()
 				observed[i] = sum
 				return nil
 			})
 			d.readbackTime = time.Since(start)
-			d.readbackBytes = d.size
 		})
 		defer scan.Wait()
 	}
@@ -566,7 +572,7 @@ func (d *diskCopy) receiveOn(final bool, in *bufio.Reader, device *os.File) erro
 	start := time.Now()
 	defer func() { d.readbackTime += time.Since(start) }()
 	if !incremental {
-		return d.scanBlocks(f, d.baselineBlocks(f), func(i int, _ []byte, sum [32]byte) error {
+		return d.scanBlocks(f, d.sparseBlocks(f), func(i int, _ []byte, sum [32]byte) error {
 			d.readbackBytes += d.blockSize()
 			if sum != d.sums[i] {
 				return fmt.Errorf("staged disk mismatch at block %d", i)
