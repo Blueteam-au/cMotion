@@ -616,7 +616,7 @@ func (d *diskCopy) receiveOn(final bool, in *bufio.Reader, device *os.File) erro
 	// the old blocks in parallel with the source scan. A block that races a
 	// write is never trusted: re-read every touched block after fsync.
 	var observed [][32]byte
-	var touched []int
+	var touched []uint32 // At most 1,048,576 blocks per image.
 	var scanErr error
 	var scan sync.WaitGroup
 	if incremental && !d.selective && !d.skipReadback {
@@ -674,7 +674,7 @@ func (d *diskCopy) receiveOn(final bool, in *bufio.Reader, device *os.File) erro
 		}
 		d.recordBlock(int(p.Offset/d.blockSize()), digest)
 		if incremental && !d.skipReadback {
-			touched = append(touched, int(p.Offset/d.blockSize()))
+			touched = append(touched, uint32(p.Offset/block))
 		}
 		next = p.Offset + d.blockSize()
 	}
@@ -711,17 +711,11 @@ func (d *diskCopy) receiveOn(final bool, in *bufio.Reader, device *os.File) erro
 	if scanErr != nil {
 		return scanErr
 	}
-	for _, i := range touched {
-		d.readbackBytes += d.blockSize()
-		if _, err := f.ReadAt(buf, int64(i)*d.blockSize()); err != nil {
+	if len(touched) > 0 {
+		if err := d.rereadBlocks(f, buf, touched, observed); err != nil {
 			return err
 		}
-		if sha256.Sum256(buf) != d.sums[i] {
-			return fmt.Errorf("staged disk mismatch at block %d", i)
-		}
-		if !d.selective {
-			observed[i] = d.sums[i]
-		}
+		d.readbackBytes += int64(len(touched)) * block
 	}
 	for i, sum := range observed {
 		if sum != d.sums[i] {
@@ -729,4 +723,33 @@ func (d *diskCopy) receiveOn(final bool, in *bufio.Reader, device *os.File) erro
 		}
 	}
 	return nil
+}
+
+// Reread disjoint ranges after synchronization. The stream enforces strictly
+// increasing offsets, so each worker owns its observed entries. Give each
+// additional worker at least 1 MiB of work and reuse the frame for worker 0.
+func (d *diskCopy) rereadBlocks(f *os.File, buf []byte, touched []uint32, observed [][32]byte) error {
+	block := d.blockSize()
+	workers := min(4, runtime.GOMAXPROCS(0), max(1, len(touched)/(mib/int(block))))
+	return parallel(workers, func(worker int) error {
+		scratch := buf
+		if worker != 0 {
+			scratch = make([]byte, block)
+		}
+		start := worker * len(touched) / workers
+		end := (worker + 1) * len(touched) / workers
+		for _, i := range touched[start:end] {
+			if _, err := f.ReadAt(scratch, int64(i)*block); err != nil {
+				return err
+			}
+			sum := sha256.Sum256(scratch)
+			if sum != d.sums[i] {
+				return fmt.Errorf("staged disk mismatch at block %d", i)
+			}
+			if observed != nil {
+				observed[i] = sum
+			}
+		}
+		return nil
+	})
 }
