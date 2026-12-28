@@ -191,9 +191,9 @@ func (n *node) eraStatus() (uint64, bool, error) {
 
 // Parse only the two record types emitted by era_invalidate. Ranges are
 // half open. Any unknown tag or invalid bound must prevent admission.
-func changedBlocks(s string, count int) ([]bool, error) {
+func changedBlocks(s string, count int) (blockMap, error) {
 	fail := errors.New("invalid changed-block report")
-	dirty := make([]bool, count)
+	dirty := make(blockMap, count)
 	d := xml.NewDecoder(strings.NewReader(s))
 	depth := 0
 	complete := false
@@ -239,7 +239,7 @@ func changedBlocks(s string, count int) ([]bool, error) {
 					return nil, fail
 				}
 				for i := start; i < end; i++ {
-					dirty[i] = true
+					dirty[i] = 1
 				}
 			} else {
 				return nil, fail

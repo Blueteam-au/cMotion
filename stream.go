@@ -209,7 +209,7 @@ type diskCopy struct {
 	tracked       bool
 	baseline      [][32]byte
 	selective     bool
-	dirty         []bool
+	dirty         blockMap
 	verified      os.FileInfo
 }
 
@@ -280,17 +280,30 @@ func (d *diskCopy) root() string {
 	return fmt.Sprintf("%x", h.Sum(nil))
 }
 
+// One byte per block (0 or 1) lets IndexByte skip long clean spans.
+type blockMap []byte
+
+func (m blockMap) next(offset int) int {
+	if m == nil || m[offset] == 1 {
+		return offset
+	}
+	if skip := bytes.IndexByte(m[offset:], 1); skip >= 0 {
+		return offset + skip
+	}
+	return len(m)
+}
+
 // Linux guarantees that holes read as zero. Only skip whole holes that
 // already have the zero digest. In particular, if a block was sent but is
 // missing on disk we still read it. Verify mode must also audit a block
 // cleared since the baseline, even if a live pass already sent the zeroes.
-func (d *diskCopy) sparseBlocks(f *os.File) []bool {
+func (d *diskCopy) sparseBlocks(f *os.File) blockMap {
 	if runtime.GOOS != "linux" {
 		return nil
 	}
 	const seekData, seekHole = 3, 4
 	block := d.blockSize()
-	selected := make([]bool, len(d.sums))
+	selected := make(blockMap, len(d.sums))
 	for off := int64(0); off < d.size; {
 		start, err := syscall.Seek(int(f.Fd()), off, seekData)
 		if errors.Is(err, syscall.ENXIO) {
@@ -307,19 +320,19 @@ func (d *diskCopy) sparseBlocks(f *os.File) []bool {
 			return nil // Dense file or filesystem reporting all bytes as data.
 		}
 		for i := start / block; i < (end+block-1)/block; i++ {
-			selected[i] = true
+			selected[i] = 1
 		}
 		off = end
 	}
 	for i, sum := range d.sums {
 		if sum != d.zero || d.baseline != nil && d.baseline[i] != d.zero {
-			selected[i] = true
+			selected[i] = 1
 		}
 	}
 	return selected
 }
 
-func (d *diskCopy) scanBlocks(f *os.File, selected []bool, visit func(int, []byte, [32]byte) error) error {
+func (d *diskCopy) scanBlocks(f *os.File, selected blockMap, visit func(int, []byte, [32]byte) error) error {
 	if selected != nil && len(selected) != len(d.sums) {
 		return errors.New("wrong dirty bitmap size")
 	}
@@ -338,18 +351,29 @@ func (d *diskCopy) scanBlocks(f *os.File, selected []bool, visit func(int, []byt
 		err     error
 	}
 	newWindow := func() *window {
-		return &window{data: make([]byte, size*width), indices: make([]int, 0, width), sums: make([][32]byte, width)}
+		return &window{indices: make([]int, 0, width)}
 	}
 	offset := 0
 	fill := func(w *window) {
 		w.indices = w.indices[:0]
 		for offset < len(d.sums) && len(w.indices) < width {
-			if selected == nil || selected[offset] {
-				w.indices = append(w.indices, offset)
+			offset = selected.next(offset)
+			if offset == len(d.sums) {
+				break
 			}
+			w.indices = append(w.indices, offset)
 			offset++
 		}
 		count := len(w.indices)
+		if count == 0 {
+			return
+		}
+		// Only the last window can be short. Allocate on first use so a
+		// small dirty set never needs two full 4 MiB buffers.
+		if w.data == nil {
+			w.data = make([]byte, size*count)
+			w.sums = make([][32]byte, count)
+		}
 		for i := 0; i < count; {
 			end := i + 1
 			for end < count && w.indices[end] == w.indices[end-1]+1 {
@@ -360,6 +384,10 @@ func (d *diskCopy) scanBlocks(f *os.File, selected []bool, visit func(int, []byt
 				return
 			}
 			i = end
+		}
+		if count == 1 {
+			w.sums[0] = sha256.Sum256(w.data[:size])
+			return
 		}
 		var hashes sync.WaitGroup
 		workers := min(count, 4, runtime.GOMAXPROCS(0))
@@ -379,7 +407,11 @@ func (d *diskCopy) scanBlocks(f *os.File, selected []bool, visit func(int, []byt
 			return current.err
 		}
 		var read sync.WaitGroup
-		read.Go(func() { fill(next) })
+		if offset < len(d.sums) {
+			read.Go(func() { fill(next) })
+		} else {
+			next.indices = next.indices[:0]
+		}
 		for i, index := range current.indices {
 			if err := visit(index, current.data[i*size:(i+1)*size], current.sums[i]); err != nil {
 				read.Wait()
@@ -425,7 +457,7 @@ func (d *diskCopy) send(final bool, out io.Writer) error {
 		return err
 	}
 	defer f.Close()
-	var selected []bool
+	var selected blockMap
 	if !first && d.selective {
 		selected = d.dirty
 	} else {
@@ -435,7 +467,7 @@ func (d *diskCopy) send(final bool, out io.Writer) error {
 		// In verify mode, compare the entire offline disk to the tracker.
 		// Live passes can legitimately race writes after the metadata snapshot.
 		changed := d.sums[i] != sum || d.baseline != nil && d.baseline[i] != sum
-		if final && changed && d.dirty != nil && (len(d.dirty) != len(d.sums) || !d.dirty[i]) {
+		if final && changed && d.dirty != nil && (len(d.dirty) != len(d.sums) || d.dirty[i] == 0) {
 			return fmt.Errorf("change tracking missed block %d", i)
 		}
 		if d.sums[i] == sum {
