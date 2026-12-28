@@ -16,7 +16,7 @@ import (
 
 const (
 	version        = 1
-	workerProtocol = 2
+	workerProtocol = 3
 	maxMessage     = 64 << 10
 	mib            = 1 << 20
 	helperImage    = "python@sha256:3ed2b2d6f92e4b4fce1ae0ea0e6759f05799626387ec288962e947565ab7d3dc"
@@ -35,6 +35,8 @@ type Peer struct {
 	SSH     string `json:"ssh,omitempty"`
 }
 type Workload struct {
+	Compose    *composeProject `json:"compose,omitempty"`
+	project    *projectPlan
 	Image      string   `json:"image"`
 	Command    []string `json:"command,omitempty"`
 	Port       int      `json:"port"`
@@ -137,13 +139,26 @@ func (c Config) validate() error {
 	}
 	ports := map[int]bool{}
 	for name, w := range c.Workloads {
-		if !safeName.MatchString(name) || ports[w.Port] {
-			return fmt.Errorf("invalid workload name or duplicate port for %q", name)
-		}
-		if err := w.validate(); err != nil {
+		if w.Compose != nil {
+			if !c.Migration.StageStopped {
+				return errors.New("Compose projects require migration.stageStopped")
+			}
+			if w.Image != "" || w.Command != nil || w.Volume != nil || w.MemoryMiB != 0 || w.Port != 0 || w.HealthPath != "" || w.MatchBody {
+				return errors.New("do not combine Compose and single-service fields")
+			}
+			plan, err := w.Compose.compile(name)
+			if err != nil {
+				return fmt.Errorf("project %s: %w", name, err)
+			}
+			w.project = plan
+			c.Workloads[name] = w
+		} else if err := w.validate(); err != nil {
 			return fmt.Errorf("%s: %w", name, err)
 		}
-		ports[w.Port] = true
+		if !safeName.MatchString(name) || ports[w.ingressPort()] {
+			return fmt.Errorf("invalid workload name or duplicate port for %q", name)
+		}
+		ports[w.ingressPort()] = true
 	}
 	return nil
 }

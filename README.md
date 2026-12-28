@@ -1,6 +1,6 @@
 # C4-Migrate
 
-Move a running Docker HTTP service and its persistent volume between compatible NixOS hosts. A single controller coordinates CRIU, Docker, ext4 and an external traffic handoff. Memory and disk changes move together until the predicted interruption fits the configured budget.
+Move a running Docker service or a managed Compose project between compatible NixOS hosts. A single controller coordinates CRIU, Docker, ext4 and an external traffic handoff. Memory and disk changes move together until the predicted interruption fits the configured budget.
 
 **Scope** — planned maintenance of managed, single-writer services on trusted machines. The project is a release candidate for controlled pilots. Qualify the exact service, storage, host pair and ingress before scheduling a production move. Docker classifies [checkpoint and restore as experimental](https://docs.docker.com/reference/cli/docker/checkpoint/).
 
@@ -30,12 +30,28 @@ c4-migrate status
 
 A successful `check` verifies admission prerequisites. Each move also checks live convergence. Follow JSON progress on stderr and read the final JSON on stdout. For example, `c4-migrate status | jq '.last | {rounds, durationMs, bytes}'` shows why the last move switched or stopped.
 
+## Compose projects
+
+See the [Compose guide](docs/compose.md) and [example](examples/compose.yaml) for supported declarations. Render the project once on a trusted workstation. Put the resulting mapping in `workloads` on both hosts, enable `migration.stageStopped` and provision one NixOS `composeSlots` entry per service.
+
+```sh
+./c4-migrate compose examples/compose.yaml > workloads.json
+```
+
+Use `c4-migrate bootstrap catalog a` for the first deployment and `c4-migrate move catalog b` to move the entire group. C4 supports a single ingress, private service discovery, dedicated Docker named volumes and host bind mounts. Every member must be ready before activation. Existing standalone Compose deployments need a separate import. See the [multi-service qualification](docs/compose-validation.md) for client timings, data checks and recovery tests.
+
+Five optimized migrations of a five-service project with **64 GiB of application RAM and 80 GiB of files** had maximum gaps of **1.55–1.95 seconds** between successful client writes. The test used three named volumes and two bind mounts. All 17,213 writes were acknowledged. These are measurements from a same-zone pair with local paging and disk change tracking enabled.
+
+A separate [higher write rate test](docs/compose-validation.md#staging-limits-under-frequent-writes) used 66 GiB of RAM and 5 GiB of initial file data. Client gaps were 1.50–1.82 seconds with ordinary pages. A [lab experiment preparing transparent huge pages](docs/compose-validation.md#transparent-huge-pages) achieved 1.023 and 0.972 seconds. Both prepared moves kept disk readback enabled.
+
 ## Performance options
 
 The NixOS module defaults to full volume scans and ordinary restore. Two opt-in options reduce time on the stopped path.
 
 - `volumeTracking = "verify"` compares Linux dm-era change tracking with full scans. After validation, `"era"` transfers and verifies only dirty 64 KiB blocks following the verified baseline.
 - `lazyRestore = true` uses a pinned CRIU patch and a local page handler. The target already has every page. It can resume before populating its entire address space.
+
+The controller defaults to `migration.diskVerification = "readback"`. To omit the second local disk read for a particular move, use `c4-migrate --disk-verification stream move catalog b`. The receiver always verifies stream checksums and the complete block manifest. Review the [storage trade-off](docs/compose.md#disk-verification) before opting out.
 
 For a single-process container, the separate controller option `migration.stageStopped` asks CRIU to leave the restored process stopped. This provides an inspection point between restoration and execution. The controller continues immediately after verifying both sides. The [two-host witness](tests/live/README.md#observe-the-stopped-receiver) holds the process longer for observation.
 

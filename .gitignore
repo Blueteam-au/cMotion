@@ -14,3 +14,5 @@ __pycache__/
 *.log
 /tests/live/config.json
 *.json.gz
+*.jsonl.gz
+/lab.conf

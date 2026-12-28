@@ -16,22 +16,23 @@ type Owner struct {
 	Fingerprint string `json:"fingerprint"`
 }
 type Job struct {
-	Policy       *Policy          `json:"policy,omitempty"`
-	Rounds       []Sample         `json:"rounds,omitempty"`
-	Stop         bool             `json:"stop,omitempty"`
-	StopSignal   string           `json:"stopSignal,omitempty"`
-	Cold         bool             `json:"coldStart,omitempty"`
-	ColdRecovery bool             `json:"coldRecovery,omitempty"`
-	ID           string           `json:"id"`
-	Name         string           `json:"workload"`
-	From         Owner            `json:"from"`
-	To           Owner            `json:"to"`
-	Phase        string           `json:"phase"`
-	Started      time.Time        `json:"started"`
-	Ended        *time.Time       `json:"ended,omitempty"`
-	Before       string           `json:"healthDigest,omitempty"`
-	Timings      map[string]int64 `json:"durationMs"`
-	Bytes        map[string]int64 `json:"bytes"`
+	Members      map[string]map[string]memberStats `json:"members,omitempty"`
+	Policy       *Policy                           `json:"policy,omitempty"`
+	Rounds       []Sample                          `json:"rounds,omitempty"`
+	Stop         bool                              `json:"stop,omitempty"`
+	StopSignal   string                            `json:"stopSignal,omitempty"`
+	Cold         bool                              `json:"coldStart,omitempty"`
+	ColdRecovery bool                              `json:"coldRecovery,omitempty"`
+	ID           string                            `json:"id"`
+	Name         string                            `json:"workload"`
+	From         Owner                             `json:"from"`
+	To           Owner                             `json:"to"`
+	Phase        string                            `json:"phase"`
+	Started      time.Time                         `json:"started"`
+	Ended        *time.Time                        `json:"ended,omitempty"`
+	Before       string                            `json:"healthDigest,omitempty"`
+	Timings      map[string]int64                  `json:"durationMs"`
+	Bytes        map[string]int64                  `json:"bytes"`
 }
 type State struct {
 	Version int              `json:"version"`
@@ -41,13 +42,17 @@ type State struct {
 	Last    *Job             `json:"last,omitempty"`
 }
 type Request struct {
-	Op     string `json:"op"`
-	Round  int    `json:"round,omitempty"`
-	Layer  string `json:"layer,omitempty"`
-	Final  bool   `json:"final,omitempty"`
-	Signal string `json:"signal,omitempty"`
+	DeferRelease bool   `json:"deferRelease,omitempty"`
+	Mount        int    `json:"mount,omitempty"`
+	Op           string `json:"op"`
+	Round        int    `json:"round,omitempty"`
+	Layer        string `json:"layer,omitempty"`
+	Final        bool   `json:"final,omitempty"`
+	Signal       string `json:"signal,omitempty"`
 }
 type Reply struct {
+	ReadbackBytes int64  `json:"readbackBytes,omitempty"`
+	ReadbackMS    int64  `json:"readbackMs,omitempty"`
 	Error         string `json:"error,omitempty"`
 	Identity      string `json:"identity,omitempty"`
 	Compatibility string `json:"compatibility,omitempty"`
@@ -188,6 +193,19 @@ func (j *Job) transfer(e endpoints, layer string, round int, final bool) (stats,
 		var err error
 		s, err = e.copy(Request{Layer: layer, Round: round, Final: final})
 		j.Bytes[name] = s.Bytes
+		if layer == "disk" {
+			j.Bytes["readback-"+name] = s.ReadbackBytes
+			j.Timings["readback-"+name] = s.ReadbackMS
+		}
+		if s.members != nil {
+			if round > 0 && !final {
+				s.floorMS = j.serviceFloor(layer, s.members)
+			}
+			if j.Members == nil {
+				j.Members = make(map[string]map[string]memberStats)
+			}
+			j.Members[name] = s.members
+		}
 		return err
 	})
 	return s, err
@@ -365,7 +383,7 @@ func (c *controller) move(e endpoints) error {
 	if err = c.checkpoint("stopped"); err != nil {
 		return err
 	}
-	if w.Volume != nil {
+	if w.hasDisks() {
 		if _, err = j.transfer(e, "disk", rounds, true); err != nil {
 			return err
 		}
@@ -412,7 +430,8 @@ func (c *controller) healthy(e endpoints, node string) error {
 	if err != nil {
 		return err
 	}
-	if c.cfg.Workloads[j.Name].MatchBody && j.Before != "" && probe.Digest != j.Before {
+	w := c.cfg.Workloads[j.Name]
+	if (w.MatchBody || w.project != nil) && j.Before != "" && probe.Digest != j.Before {
 		return errors.New("health fingerprint changed")
 	}
 	return nil
@@ -494,7 +513,10 @@ func (c *controller) recover() error {
 		}
 		return c.reactivateSource(e)
 	case "preparing", "holding", "stopping", "stopped", "restoring", "staged":
-		if _, err = e.call(j.To.Node, Request{Op: "discard"}); err != nil {
+		// Keep only the inert tmpfs images until after traffic returns.
+		// Discard still removes every receiver, handler and candidate disk.
+		deferRelease := j.Phase != "preparing" && c.cfg.Workloads[j.Name].project != nil
+		if _, err = e.call(j.To.Node, Request{Op: "discard", DeferRelease: deferRelease}); err != nil {
 			return err
 		}
 		if _, err = e.call(j.From.Node, Request{Op: "resume"}); err != nil {
@@ -522,6 +544,11 @@ func (c *controller) reactivateSource(e endpoints) error {
 	j := c.state.Active
 	if err := c.hook(*j, "activate", j.From.Node); err != nil {
 		return err
+	}
+	if c.cfg.Workloads[j.Name].project != nil {
+		if _, err := e.call(j.To.Node, Request{Op: "release"}); err != nil {
+			return err
+		}
 	}
 	if _, err := e.call(j.From.Node, Request{Op: "release"}); err != nil {
 		return err

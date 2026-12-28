@@ -16,9 +16,9 @@ import (
 // preserves the result until the journaled cleanup consumes it.
 func localPaging() bool                 { return os.Getenv("C4_MIGRATE_LOCAL_PAGING") == "1" }
 func (n *node) work(name string) string { return filepath.Join(n.slot, "work", name) }
-func (n *node) unit() string            { return "c4-migrate-pages-" + n.h.ID + ".service" }
+func (n *node) unit() string            { return "c4-migrate-pages-" + n.h.ID + n.slotSuffix() + ".service" }
 func (n *node) startPages() error {
-	if !localPaging() || n.source {
+	if !localPaging() {
 		return nil
 	}
 	binary, err := exec.LookPath("criu")
@@ -42,7 +42,7 @@ func (n *node) startPages() error {
 	return errors.New("local page handler did not open its socket")
 }
 func (n *node) hasPages() (bool, error) {
-	if !n.reserved || n.source {
+	if !n.reserved {
 		return false, nil
 	}
 	var id string
@@ -101,7 +101,22 @@ func (n *node) checkPages() error {
 	return nil
 }
 
-// Only an already fenced receiver may abandon pending faults. Successful moves
+// A failed launch can leave the old handler's socket or runtime acknowledgement
+// behind. The controller has fenced all candidates, and the previous source
+// container has been removed before this is called.
+func (n *node) resetRollbackPages() error {
+	if err := n.finishPages(true); err != nil {
+		return err
+	}
+	for _, name := range []string{"lazy-pages.socket", "runtime"} {
+		if err := os.Remove(n.work(name)); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	return nil
+}
+
+// Only an already fenced container may abandon pending faults. Successful moves
 // retain their checkpoint until the local daemon reports a clean completion.
 func (n *node) finishPages(abandon bool) error {
 	present, err := n.hasPages()

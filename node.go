@@ -13,6 +13,12 @@ import (
 )
 
 type node struct {
+	project             *projectPlan
+	member              *member
+	mountSpec           *projectMount
+	preparedDevice      os.FileInfo
+	index, diskIndex    int
+	more                []*node
 	h                   hello
 	owner               Owner
 	w                   Workload
@@ -67,24 +73,14 @@ func newNode(c Config, base string, h hello) (*node, error) {
 		owner = h.Source
 	}
 	dir := filepath.Join(base, "worker")
-	f, err := lock(dir)
-	if err != nil {
+	n := &node{h: h, owner: owner, ip: c.Nodes[c.Node].Address, source: source}
+	if err := n.initMember(w, dir); err != nil {
 		return nil, err
 	}
-	n := &node{h: h, owner: owner, w: w, ip: c.Nodes[c.Node].Address, source: source, lock: f,
-		data: filepath.Join(dir, "volumes", h.Name), slot: "/run/c4-migrate/slot", journal: filepath.Join(dir, "active.json")}
-	n.disk = diskCopy{path: n.image(), size: w.diskBytes(), tracked: trackingMode() != "full", selective: trackingMode() == "era"}
-	n.disk.baselineRate = h.BaselineDiskMiBPS
-	var rec hello
-	err = read(n.journal, &rec)
-	if err == nil {
-		if rec != h {
-			f.Close()
-			return nil, errors.New("worker reserved by another transaction")
+	if err := n.openSlot(dir); err != nil {
+		if n.lock != nil {
+			n.lock.Close()
 		}
-		n.reserved = true
-	} else if !os.IsNotExist(err) {
-		f.Close()
 		return nil, err
 	}
 	return n, nil
@@ -106,6 +102,11 @@ func (n *node) check() (Reply, error) {
 	if err := n.capacity(true); err != nil {
 		return Reply{}, err
 	}
+	if n.project != nil && n.index == 0 {
+		if err := n.network(false); err != nil {
+			return Reply{}, err
+		}
+	}
 	if err := n.checkTopology(); err != nil {
 		return Reply{}, err
 	}
@@ -116,21 +117,18 @@ func (n *node) check() (Reply, error) {
 // Pre-dumps consume tmpfs and RAM. Repeat the check with the real dirty
 // footprint immediately before holding ingress. Budget a full final pass.
 func (n *node) capacity(initial bool) error {
-	before := int64(n.w.MemoryMiB+128) * mib
+	staging, before, disk := n.requirements()
 	space, err := freeBytes(filepath.Dir(n.slot))
 	if err != nil {
 		return err
 	}
-	if space < before {
-		return fmt.Errorf("insufficient staging capacity: %d MiB free, %d MiB required", space/mib, before/mib)
+	if space < staging {
+		return fmt.Errorf("insufficient staging capacity: %d MiB free, %d MiB required", space/mib, staging/mib)
 	}
-	if !n.source {
-		before += int64(n.w.MemoryMiB) * mib
-		if initial && n.w.Volume != nil {
-			space, err := freeBytes(filepath.Dir(n.journal))
-			if err != nil || space < n.w.diskBytes()+256*mib {
-				return errors.New("insufficient volume space")
-			}
+	if !n.source && initial && disk > 0 {
+		space, err := freeBytes(filepath.Dir(n.journal))
+		if err != nil || space < disk+256*mib {
+			return errors.New("insufficient volume space")
 		}
 	}
 	mem, err := os.ReadFile("/proc/meminfo")
@@ -160,15 +158,14 @@ func (n *node) checkTopology() error {
 	if err != nil {
 		return err
 	}
-	mounted, err := n.mounted()
-	if err != nil {
-		return err
-	}
-	if app != nil || net != nil || mounted {
+	if app != nil || net != nil {
 		return errors.New("destination not empty")
 	}
-	if n.w.Volume != nil {
-		paths, err := filepath.Glob(filepath.Join(n.data, "*.raw"))
+	if err := n.verifyMounts(false); err != nil {
+		return err
+	}
+	return n.eachDisk(func(d *node) error {
+		paths, err := filepath.Glob(filepath.Join(d.data, "*.raw"))
 		if err != nil {
 			return err
 		}
@@ -177,8 +174,8 @@ func (n *node) checkTopology() error {
 				return errors.New("unreconciled persistent disk on target")
 			}
 		}
-	}
-	return nil
+		return d.checkVacant()
+	})
 }
 func (n *node) reserve() error {
 	if n.reserved {
@@ -197,11 +194,13 @@ func (n *node) reserve() error {
 	if err := os.Mkdir(n.work(""), 0700); err != nil {
 		return err
 	}
-	// A previously restored task can be the next source. Its annotation
-	// must select an empty file for pre-dump and the final source dump.
+	// Previously restored tasks can be sources. Do not apply leave-stopped
+	// during rollback. Read-mode pre-dumps shorten large process freezes.
 	var conf []byte
 	if n.h.StageStopped && !n.source {
 		conf = []byte("leave-stopped\n")
+	} else if n.source && n.member != nil {
+		conf = []byte("pre-dump-mode read\n")
 	}
 	return os.WriteFile(n.work("runc.conf"), conf, 0600)
 }
@@ -222,9 +221,15 @@ func (n *node) release() error {
 	return syncDir(filepath.Dir(n.journal))
 }
 func (n *node) handle(r Request) (Reply, error) {
+	if r.Op == "network" {
+		if n.member == nil || n.index != 0 {
+			return Reply{}, errors.New("expected project leader")
+		}
+		return Reply{}, n.network(true)
+	}
 	if r.Op == "ready" {
 		if !n.reserved || n.admitted || n.round != r.Round || n.round < 2 || n.round > maxLiveRounds ||
-			n.w.Volume != nil && (n.diskRound != n.round || n.disk.sums == nil) {
+			n.w.Volume != nil && (n.diskRound != n.round || n.diskIndex != 0 || n.disk.sums == nil) {
 			return Reply{}, errors.New("incomplete pre-copy")
 		}
 		if err := n.capacity(false); err != nil {
@@ -241,7 +246,7 @@ func (n *node) handle(r Request) (Reply, error) {
 		if err = n.validateApp(app, net); err != nil {
 			return Reply{}, err
 		}
-		if n.source && !app.live() || !n.source && (app.State.Status != "created" || app.HostConfig.Runtime != "c4-restore") {
+		if n.source && !app.live() || !n.source && (app.State.Status != "created" || app.HostConfig.Runtime != n.runtime()) {
 			return Reply{}, errors.New("unexpected task state before cutover")
 		}
 		if n.source {
@@ -258,6 +263,11 @@ func (n *node) handle(r Request) (Reply, error) {
 			}
 			if time.Since(t) > 500*time.Millisecond {
 				return Reply{}, errors.New("source backlogged after pre-copy")
+			}
+		}
+		if !n.source && n.project != nil {
+			if err := n.eachDisk((*node).prepareDevice); err != nil {
+				return Reply{}, err
 			}
 		}
 		n.admitted = true
@@ -299,11 +309,14 @@ func (n *node) checkStopped() (*instance, error) {
 	if i != nil && !i.stopped() && i.State.Status != "created" {
 		return nil, errors.New("cold-start requires an exited owner")
 	}
-	if n.w.Volume != nil {
-		info, err := os.Lstat(n.image())
-		if err != nil || !info.Mode().IsRegular() || info.Size() != n.w.diskBytes() {
-			return nil, errors.New("original volume missing, refusing to initialize a replacement")
+	if err := n.eachDisk(func(d *node) error {
+		info, err := os.Lstat(d.image())
+		if err != nil || !info.Mode().IsRegular() || info.Size() != d.w.diskBytes() {
+			return errors.New("original volume missing, refusing to initialize a replacement")
 		}
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 	return i, nil
 }
@@ -330,7 +343,7 @@ func (n *node) restart() error {
 	if err := n.removeContainers(false); err != nil {
 		return err
 	}
-	if err := n.mount(); err != nil {
+	if err := n.mountAll(); err != nil {
 		return err
 	}
 	if err := n.containers(false); err != nil {
@@ -363,10 +376,10 @@ func (n *node) receiver(r Request) error {
 		if err := n.reserve(); err != nil {
 			return err
 		}
-		if err := n.allocate(true); err != nil {
+		if err := n.eachDisk(func(d *node) error { return d.allocate(true) }); err != nil {
 			return err
 		}
-		if err := n.mount(); err != nil {
+		if err := n.mountAll(); err != nil {
 			return err
 		}
 		if err := n.containers(false); err != nil {
@@ -380,7 +393,7 @@ func (n *node) receiver(r Request) error {
 		if err := n.reserve(); err != nil {
 			return err
 		}
-		if err := n.allocate(false); err != nil {
+		if err := n.eachDisk(func(d *node) error { return d.allocate(false) }); err != nil {
 			return err
 		}
 		return n.containers(true)
@@ -388,10 +401,8 @@ func (n *node) receiver(r Request) error {
 		if !n.reserved || !n.memoryReady || (n.w.Volume != nil && !n.diskReady) {
 			return errors.New("transfer not verified")
 		}
-		if n.w.Volume != nil {
-			if ok, err := n.mounted(); err != nil || !ok {
-				return errors.New("staged target volume missing or unverified")
-			}
+		if err := n.verifyMounts(true); err != nil {
+			return err
 		}
 		if err := n.launch(); err != nil {
 			return err
@@ -423,8 +434,11 @@ func (n *node) receiver(r Request) error {
 		if err := n.finishPages(true); err != nil {
 			return err
 		}
-		if err := n.removeDisk(false); err != nil {
+		if err := n.eachDisk(func(d *node) error { return d.removeDisk(false) }); err != nil {
 			return err
+		}
+		if r.DeferRelease && n.project != nil {
+			return nil
 		}
 		return n.release()
 	}
@@ -469,10 +483,10 @@ func (n *node) shutdown(signal string) error {
 			return fmt.Errorf("could not confirm exit of %s", kind)
 		}
 	}
-	if err := n.unmount(); err != nil {
+	if err := n.unmountAll(); err != nil {
 		return err
 	}
-	if err := n.unmapDisk(); err != nil {
+	if err := n.eachDisk((*node).unmapDisk); err != nil {
 		return err
 	}
 	return n.fenced()
@@ -516,7 +530,10 @@ func (n *node) checkpoint(round int, final bool) error {
 		return err
 	}
 	if !final {
-		return nil
+		// The pre-dump itself can exhaust the space reserved for the final
+		// pass. Stop here before relaying an unusable layer. The controller
+		// waits for every member's result before starting the memory stream.
+		return n.capacity(false)
 	}
 	if err = save(filepath.Join(n.slot, "frozen"), n.h.ID); err != nil {
 		return err
@@ -527,7 +544,7 @@ func (n *node) checkpoint(round int, final bool) error {
 			return err
 		}
 		if app.stopped() {
-			return n.unmount()
+			return n.unmountAll()
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -545,14 +562,7 @@ func (n *node) confirmFence(allowRetired bool) error {
 	if !(n.reserved && app.stopped()) && !(allowRetired && app == nil) {
 		return errors.New("source exit not confirmed")
 	}
-	ok, err := n.mounted()
-	if err != nil {
-		return err
-	}
-	if ok {
-		return errors.New("source disk remains mounted")
-	}
-	return nil
+	return n.verifyMounts(false)
 }
 
 func (n *node) sender(r Request) error {
@@ -570,7 +580,7 @@ func (n *node) sender(r Request) error {
 		if err := n.removeContainers(false); err != nil {
 			return err
 		}
-		if err := n.removeDisk(true); err != nil {
+		if err := n.eachDisk(func(d *node) error { return d.removeDisk(true) }); err != nil {
 			return err
 		}
 		return n.release()
@@ -601,14 +611,29 @@ func (n *node) resume() error {
 		return errors.New("no confirmed source checkpoint, refusing a cold restart")
 	}
 	// CRIU locked the old network namespace. Restore into a fresh holder.
+	if err := n.excludeOldFlows(); err != nil {
+		return err
+	}
 	if err := n.removeContainers(false); err != nil {
 		return err
 	}
-	if err := n.mount(); err != nil {
+	// Only a confirmed absent source can abandon a previous failed
+	// restore. A live source above keeps its handler until release.
+	if n.member != nil {
+		if err := n.resetRollbackPages(); err != nil {
+			return err
+		}
+	}
+	if err := n.mountAll(); err != nil {
 		return err
 	}
 	if err := n.containers(true); err != nil {
 		return err
+	}
+	if n.member != nil {
+		if err := n.startPages(); err != nil {
+			return err
+		}
 	}
 	return n.launch()
 }
@@ -621,11 +646,11 @@ func (n *node) allowStream(r Request) error {
 		return errors.New("unexpected transfer round")
 	}
 	if r.Layer == "disk" {
-		if n.w.Volume == nil || n.diskReady || r.Round != n.diskRound || r.Final && n.disk.sums == nil {
+		if r.Mount != n.diskIndex || r.Mount >= len(n.disks()) || n.diskReady || r.Round != n.diskRound || r.Final && n.disks()[r.Mount].disk.sums == nil {
 			return errors.New("unexpected disk pass")
 		}
 	} else if r.Layer == "memory" {
-		if n.w.Volume != nil && (n.diskRound != r.Round+1 || n.diskReady != r.Final) {
+		if r.Mount != 0 || n.w.Volume != nil && (n.diskRound != r.Round+1 || n.diskReady != r.Final) {
 			return errors.New("unexpected memory pass")
 		}
 		if !r.Final && !n.source {
@@ -642,31 +667,44 @@ func (n *node) allowStream(r Request) error {
 func (n *node) stream(r Request, in *bufio.Reader, out io.Writer) error {
 	var err error
 	if r.Layer == "disk" {
+		disks := n.disks()
+		d := disks[r.Mount]
 		if n.source {
 			if trackingMode() != "full" {
-				if err := n.trackPass(); err != nil {
+				if err := d.trackPass(); err != nil {
 					return err
 				}
 			}
-			err = n.disk.send(r.Final, out)
+			err = d.disk.send(r.Final, out)
+		} else if r.Final && n.project != nil && d.disk.selective {
+			err = d.receiveFinalDevice(in)
 		} else {
-			err = n.disk.receive(r.Final, in)
+			err = d.disk.receive(r.Final, in)
 		}
-		n.diskReady = err == nil && r.Final
 		if err == nil {
-			n.diskRound++
+			n.diskIndex++
+			if n.diskIndex == len(disks) {
+				n.diskReady = r.Final
+				n.diskRound++
+				n.diskIndex = 0
+			}
 		}
 		return err
 	}
 	dir := n.memoryDir(r.Round, r.Final)
 	switch {
 	case n.source:
+		if r.Final {
+			if err := n.excludeOldFlows(); err != nil {
+				return err
+			}
+		}
 		err = sendImages(dir, out)
 	case r.Final:
 		if n.w.Volume != nil && !n.diskReady {
 			return errors.New("cannot stage an unverified volume")
 		}
-		err = stageRestore(n.mount, func() error {
+		err = stageRestore(n.mountAll, func() error {
 			if err := n.receiveImages(dir, r.Round, in); err != nil {
 				return err
 			}

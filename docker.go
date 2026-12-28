@@ -73,7 +73,8 @@ type instance struct {
 		Memory                     int64
 		MemorySwap                 int64
 	}
-	Mounts []struct{ Type, Source, Destination string }
+	Mounts          []dockerMount
+	NetworkSettings struct{ Networks map[string]endpointSettings }
 }
 
 func (i *instance) live() bool {
@@ -82,7 +83,7 @@ func (i *instance) live() bool {
 func (i *instance) stopped() bool {
 	return i != nil && i.State.Status == "exited" && !i.State.Running && i.State.Pid == 0
 }
-func (n *node) name(kind string) string { return "c4m-" + kind + "-" + n.h.Name }
+func (n *node) name(kind string) string { return "c4m-" + kind + "-" + n.memberKey() }
 
 const label = "au.blueteam.c4-migrate."
 
@@ -94,6 +95,9 @@ func (n *node) find(kind string) (*instance, error) {
 		return nil, err
 	}
 	labs := i.Config.Labels
+	if n.member != nil && (labs[label+"service"] != n.h.Service || kind == "app" && (labs[composeLabel+"service"] != n.h.Service || labs[composeLabel+"project"] != n.h.Name)) {
+		return nil, errors.New("wrong Compose service identity")
+	}
 	if labs[label+"generation"] != n.owner.Generation || labs[label+"fingerprint"] != n.owner.Fingerprint || labs[label+"kind"] != kind || labs[label+"workload"] != n.h.Name {
 		return nil, fmt.Errorf("refusing to touch unrelated container %s", n.name(kind))
 	}
@@ -104,9 +108,13 @@ func (n *node) find(kind string) (*instance, error) {
 	return i, nil
 }
 func (n *node) labels(kind string) []string {
-	return []string{"--name", n.name(kind), "--label", label + "workload=" + n.h.Name,
+	args := []string{"--name", n.name(kind), "--label", label + "workload=" + n.h.Name,
 		"--label", label + "generation=" + n.owner.Generation, "--label", label + "fingerprint=" + n.owner.Fingerprint,
 		"--label", label + "kind=" + kind, "--read-only", "--restart=no", "--no-healthcheck", "--security-opt=no-new-privileges"}
+	if n.member != nil {
+		args = append(args, "--label", label+"service="+n.h.Service)
+	}
+	return args
 }
 func (n *node) containers(restore bool) error {
 	net, err := n.find("net")
@@ -115,7 +123,8 @@ func (n *node) containers(restore bool) error {
 	}
 	if net == nil {
 		args := append([]string{"run", "-d"}, n.labels("net")...)
-		args = append(args, "--cap-drop=ALL", "-p", fmt.Sprintf("%s:%d:%d", n.ip, n.w.Port, n.w.Port), helperImage, "sleep", "infinity")
+		args = append(args, n.networkArgs()...)
+		args = append(args, "--cap-drop=ALL", helperImage, "sleep", "infinity")
 		if _, err = docker(args...); err != nil {
 			return err
 		}
@@ -132,19 +141,22 @@ func (n *node) containers(restore bool) error {
 	}
 	if app == nil {
 		args := append([]string{"create"}, n.labels("app")...)
+		args = append(args, n.serviceArgs()...)
 		limit := strconv.Itoa(n.w.MemoryMiB) + "m"
 		args = append(args, "--network", "container:"+net.ID, "--memory", limit, "--memory-swap", limit)
 		if restore {
 			// CRIU provides the running process. If the daemon silently uses
 			// an ordinary runtime, fail instead of booting a fresh writer.
-			args = append(args, "--runtime", "c4-restore", "--entrypoint", restoreOnly)
-			if n.h.StageStopped && !n.source {
-				args = append(args, "--annotation", "org.criu.config="+n.work("runc.conf"))
-			}
+			args = append(args, "--runtime", n.runtime(), "--entrypoint", restoreOnly)
 		}
-		if v := n.w.Volume; v != nil {
-			args = append(args, "--mount", "type=bind,src="+n.mountDir()+",dst="+v.Target)
+		if n.member != nil || restore && n.h.StageStopped && !n.source {
+			args = append(args, "--annotation", "org.criu.config="+n.work("runc.conf"))
 		}
+		mounts, err := n.mountArgs()
+		if err != nil {
+			return err
+		}
+		args = append(args, mounts...)
 		args = append(args, n.w.Image)
 		if !restore {
 			args = append(args, n.w.Command...)
@@ -159,7 +171,7 @@ func (n *node) containers(restore bool) error {
 	if err = n.validateApp(app, net); err != nil {
 		return err
 	}
-	if (app.HostConfig.Runtime == "c4-restore") != restore {
+	if (app.HostConfig.Runtime == n.runtime()) != restore {
 		return errors.New("wrong Docker runtime")
 	}
 	return nil
@@ -170,24 +182,14 @@ func (n *node) validateApp(app, net *instance) error {
 		app.HostConfig.MemorySwap != app.HostConfig.Memory {
 		return errors.New("unexpected container topology, image or memory limit")
 	}
-	if n.h.StageStopped && !n.source && app.HostConfig.Runtime == "c4-restore" &&
+	if (n.member != nil || n.h.StageStopped && !n.source && app.HostConfig.Runtime == n.runtime()) &&
 		app.HostConfig.Annotations["org.criu.config"] != n.work("runc.conf") {
 		return errors.New("Docker omitted the stopped restore annotation")
 	}
-	wants := 0
-	if n.w.Volume != nil {
-		wants = 1
+	if _, _, err := n.serviceAddress(net); err != nil {
+		return err
 	}
-	if len(app.Mounts) != wants {
-		return errors.New("unexpected volume, including anonymous image volumes")
-	}
-	if wants == 1 {
-		m := app.Mounts[0]
-		if m.Type != "bind" || m.Source != n.mountDir() || m.Destination != n.w.Volume.Target {
-			return errors.New("wrong data mount")
-		}
-	}
-	return nil
+	return n.validateMounts(app.Mounts)
 }
 func (n *node) removeContainers(force bool) error {
 	for _, kind := range []string{"app", "net"} {
@@ -232,14 +234,15 @@ func (n *node) health() error {
 	if err = n.validateApp(app, net); err != nil {
 		return err
 	}
-	if n.w.Volume != nil {
-		ok, err := n.mounted()
-		if err != nil {
+	// Reject an unsupported process tree during check, before sending
+	// the baseline. Repeat at admission because the workload can fork.
+	if n.source && n.h.StageStopped {
+		if err := n.singleProcess(app); err != nil {
 			return err
 		}
-		if !ok {
-			return errors.New("owner volume not mounted")
-		}
+	}
+	if err := n.verifyMounts(true); err != nil {
+		return err
 	}
 	_, err = n.probe()
 	return err
@@ -252,7 +255,10 @@ func (n *node) launch() error {
 	if i.live() {
 		return nil
 	}
-	if i == nil || i.State.Status != "created" {
+	// Only a retry of an uncommitted bootstrap may start an exited
+	// regular task. Never substitute a fresh process for a checkpoint.
+	retry := n.reserved && !n.h.Cold && n.h.Source.Node == "" && i.stopped() && i.HostConfig.Runtime == "runc"
+	if i == nil || i.State.Status != "created" && !retry {
 		return errors.New("expected prepared task")
 	}
 	return startContainer(engine, i.ID)
@@ -274,12 +280,35 @@ func (n *node) probe() (string, error) {
 	timeout := 3 * time.Second
 	if n.h.Source.Node == "" || n.coldBoot {
 		timeout = 25 * time.Second
+		if n.member != nil {
+			timeout = 5 * time.Minute
+		}
 	}
 	client := http.Client{Timeout: 800 * time.Millisecond, Transport: &http.Transport{DisableKeepAlives: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	endpoint := fmt.Sprintf("http://%s:%d%s", n.ip, n.w.Port, n.w.HealthPath)
+	ip, port := n.ip, n.w.Port
+	if n.member != nil {
+		holder, err := n.find("net")
+		if err != nil {
+			return "", err
+		}
+		ip, port, err = n.serviceAddress(holder)
+		if err != nil {
+			return "", err
+		}
+	}
+	endpoint := fmt.Sprintf("http://%s:%d%s", ip, port, n.w.HealthPath)
 	for until := time.Now().Add(timeout); time.Now().Before(until); time.Sleep(75 * time.Millisecond) {
 		resp, err := client.Get(endpoint)
 		if err != nil {
+			if n.member != nil && timeout > 3*time.Second {
+				current, e := n.find("app")
+				if e != nil {
+					return "", e
+				}
+				if !current.live() || current.ID != app.ID {
+					return "", errors.New("service exited during startup")
+				}
+			}
 			continue
 		}
 		b, err := io.ReadAll(io.LimitReader(resp.Body, 16385))
@@ -320,8 +349,13 @@ func (n *node) compatibility() (string, error) {
 				return "", err
 			}
 			if n.source {
-				if ok, err := n.mapped(); err != nil || !ok {
-					return "", errors.New("stop and cold-start to enable the change tracker")
+				if err := n.eachDisk(func(d *node) error {
+					if ok, err := d.mapped(); err != nil || !ok {
+						return errors.New("stop and cold-start to enable the change tracker")
+					}
+					return nil
+				}); err != nil {
+					return "", err
 				}
 			}
 		}
@@ -389,7 +423,7 @@ func (n *node) compatibility() (string, error) {
 	if err != nil || !privateStaging(mount) {
 		return "", errors.New("use the private noswap staging tmpfs from the NixOS module")
 	}
-	settings, err := docker("info", "--format", "{{.ExperimentalBuild}} {{if index .Runtimes \"c4-restore\"}}yes{{end}} {{.CgroupVersion}} {{.CgroupDriver}} {{.DefaultRuntime}}")
+	settings, err := docker("info", "--format", "{{.ExperimentalBuild}} {{if index .Runtimes \""+n.runtime()+"\"}}yes{{end}} {{.CgroupVersion}} {{.CgroupDriver}} {{.DefaultRuntime}}")
 	if err != nil || settings != "true yes 2 systemd runc" {
 		return "", errors.New("configure experimental rootful Docker with c4-restore, runc and systemd cgroup v2")
 	}
@@ -402,7 +436,11 @@ func (n *node) compatibility() (string, error) {
 		return "", errors.New("could not inspect image volumes")
 	}
 	for path := range declared {
-		if n.w.Volume == nil || path != n.w.Volume.Target {
+		found := false
+		for _, d := range n.disks() {
+			found = found || d.w.Volume.Target == path
+		}
+		if !found {
 			return "", errors.New("all image volumes must match the managed data mount")
 		}
 	}

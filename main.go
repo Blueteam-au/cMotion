@@ -54,7 +54,7 @@ func runHook(ctx context.Context, c Config, j Job, event, node string) error {
 	if err := checkHook(c.Hook); err != nil {
 		return err
 	}
-	request := handoff{version, j.ID, j.Name, event, j.From.Node, j.To.Node, node, c.Nodes[node].Address, c.Workloads[j.Name].Port}
+	request := handoff{version, j.ID, j.Name, event, j.From.Node, j.To.Node, node, c.Nodes[node].Address, c.Workloads[j.Name].ingressPort()}
 	data, err := json.Marshal(request)
 	if err != nil {
 		return err
@@ -107,7 +107,7 @@ func (c *controller) attempt(ctx context.Context, path string, j Job, dry bool) 
 	}
 }
 
-const usage = `c4-migrate [--config PATH] [--target-delta-ms N] [--max-pause-ms N] COMMAND
+const usage = `c4-migrate [--config PATH] [--target-delta-ms N] [--max-pause-ms N] [--disk-verification readback|stream] COMMAND
   validate                  validate configuration without touching Docker
   status                    read durable controller state
   bootstrap WORKLOAD NODE   create a new managed service and activate it
@@ -118,7 +118,8 @@ const usage = `c4-migrate [--config PATH] [--target-delta-ms N] [--max-pause-ms 
   health WORKLOAD           inspect the recorded owner and check HTTP readiness
   route WORKLOAD            reapply ingress for a verified owner after a proxy restart
   check WORKLOAD NODE       check moving the current service to NODE
-  move WORKLOAD NODE        move the running service to NODE
+  compose FILE              render and validate a Compose file as a workloads map
+  move WORKLOAD NODE        move the running service or project to NODE
   recover                   reconcile the unfinished transaction
   recover-cold ID           allow loss of RAM on the stopped owner of an interrupted job
   worker                    serve one trusted controller over standard I/O`
@@ -128,12 +129,21 @@ func cli(args []string, out io.Writer) error {
 	path := f.String("config", "/etc/c4-migrate/config.json", "configuration file")
 	delta := f.Int64("target-delta-ms", 0, "tighter transfer time target for this move")
 	pause := f.Int64("max-pause-ms", 0, "tighter estimated pause limit for this move")
+	verification := f.String("disk-verification", "", "readback (default) or stream (skip post-write disk reread) for one move")
 	f.Usage = func() { fmt.Fprintln(f.Output(), usage) }
 	if err := f.Parse(args); err != nil {
 		return err
 	}
 	cmd := f.Arg(0)
+	if *verification != "" && cmd != "move" {
+		return errors.New("--disk-verification applies only to move")
+	}
 	switch cmd {
+	case "compose":
+		if f.NArg() != 2 || *delta != 0 || *pause != 0 {
+			return errors.New(usage)
+		}
+		return renderCompose(f.Arg(1), out)
 	case "stop":
 		if (f.NArg() != 2 && f.NArg() != 3) || !validStopSignal(f.Arg(2)) {
 			return errors.New(usage)
@@ -156,6 +166,12 @@ func cli(args []string, out io.Writer) error {
 	cfg, err := loadConfig(*path)
 	if err != nil {
 		return err
+	}
+	if *verification != "" {
+		cfg.Migration.DiskVerification = *verification
+		if err := cfg.Migration.validate(); err != nil {
+			return err
+		}
 	}
 	if *delta != 0 || *pause != 0 {
 		p := cfg.Migration.defaults()

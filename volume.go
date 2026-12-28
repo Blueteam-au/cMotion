@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"errors"
 	"fmt"
 	"os"
@@ -11,10 +12,61 @@ import (
 	"time"
 )
 
+// Prepare loop devices and dm-era while the old generation is still live.
+// No filesystem is mounted here. Once mapped, write and verify the last
+// blocks via the mapped device to keep the kernel's block cache coherent.
+func (n *node) prepareDevice() error {
+	if !n.disk.selective {
+		return nil
+	}
+	if n.source || n.disk.verified == nil {
+		return errors.New("cannot prepare an unverified destination")
+	}
+	if mounted, err := n.mounted(); err != nil || mounted {
+		return errors.New("destination already mounted or unverified")
+	}
+	if err := n.mapDisk(); err != nil {
+		return err
+	}
+	info, err := os.Stat(n.device())
+	if err != nil || info.Mode()&os.ModeType != os.ModeDevice {
+		return errors.New("expected a mapped block device")
+	}
+	n.preparedDevice = info
+	return nil
+}
+
+func (n *node) receiveFinalDevice(in *bufio.Reader) error {
+	if n.preparedDevice == nil || n.source {
+		return errors.New("missing prepared device")
+	}
+	if ok, err := n.mapped(); err != nil || !ok {
+		return errors.New("staged device mapping changed")
+	}
+	if mounted, err := n.mounted(); err != nil || mounted {
+		return errors.New("destination mounted before transfer")
+	}
+	f, err := os.OpenFile(n.device(), os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !os.SameFile(info, n.preparedDevice) {
+		return errors.New("staged device was replaced")
+	}
+	return n.disk.receiveOn(true, in, f)
+}
+
 var loopDevice = regexp.MustCompile(`^/dev/loop[0-9]+$`)
 
-func (n *node) mountDir() string { return filepath.Join(n.data, "mount") }
-func (n *node) image() string    { return filepath.Join(n.data, n.owner.Generation+".raw") }
+func (n *node) mountDir() string {
+	if n.mountSpec != nil && n.mountSpec.kind == "bind" {
+		return n.mountSpec.source
+	}
+	return filepath.Join(n.data, "mount")
+}
+func (n *node) image() string { return filepath.Join(n.data, n.owner.Generation+".raw") }
 
 func freeBytes(dir string) (int64, error) {
 	var st syscall.Statfs_t
@@ -29,6 +81,12 @@ func freeBytes(dir string) (int64, error) {
 func (n *node) allocate(fresh bool) error {
 	if n.w.Volume == nil {
 		return nil
+	}
+	if err := checkDirectory(n.mountDir(), false); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(n.data, 0700); err != nil {
+		return err
 	}
 	if err := os.MkdirAll(n.mountDir(), 0700); err != nil {
 		return err
@@ -66,6 +124,9 @@ func (n *node) allocate(fresh bool) error {
 func (n *node) mounted() (bool, error) {
 	if n.w.Volume == nil {
 		return false, nil
+	}
+	if err := checkDirectory(n.mountDir(), false); err != nil {
+		return false, err
 	}
 	// findmnt --target returns the enclosing mount if the directory itself is
 	// unmounted. A missing or different loop backing file must never be detached.
@@ -108,6 +169,9 @@ func (n *node) mount() error {
 	}
 	ok, err := n.mounted()
 	if err != nil || ok {
+		return err
+	}
+	if err := checkDirectory(n.mountDir(), true); err != nil {
 		return err
 	}
 	info, err := os.Lstat(n.image())
@@ -155,6 +219,9 @@ func (n *node) removeDisk(retire bool) error {
 	if n.w.Volume == nil {
 		return nil
 	}
+	if err := n.dropNamed(); err != nil {
+		return err
+	}
 	if err := n.unmount(); err != nil {
 		return err
 	}
@@ -171,5 +238,8 @@ func (n *node) removeDisk(retire bool) error {
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	return syncDir(n.data)
+	if err = syncDir(n.data); os.IsNotExist(err) && !retire {
+		return nil
+	}
+	return err
 }

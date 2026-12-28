@@ -31,7 +31,7 @@ func trackingMode() string {
 	}
 }
 
-func (n *node) dmName() string { return "c4m-" + n.h.Name + "-" + n.owner.Generation }
+func (n *node) dmName() string { return "c4m-" + filepath.Base(n.data) + "-" + n.owner.Generation }
 func (n *node) device() string { return filepath.Join("/dev/mapper", n.dmName()) }
 func (n *node) meta() string {
 	return filepath.Join(filepath.Dir(n.slot), "tracking", n.dmName()+".meta")

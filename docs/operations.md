@@ -6,7 +6,7 @@ Use an isolated pair and a maintenance window for first qualification. The contr
 
 - Both hosts run the same pinned NixOS generation of the migration stack on compatible x86-64 CPUs. Match kernel, CPU features, Docker, containerd, runc, CRIU, image IDs, storage driver and cgroup settings. Pin package versions from `flake.lock`. Boot the selected kernel before testing.
 - Use rootful Docker, runc, systemd cgroup v2 and the dedicated `c4-restore` runtime. The module enables Docker experimental features and adds CRIU to Docker's PATH. Installing Docker or an image alone never transfers process state.
-- The service has one private TCP port, a side-effect-free HTTP readiness endpoint, a read-only root filesystem and at most one private ext4 volume. The root of a newly formatted volume belongs to root. Arrange any required data ownership during application initialization. The volume is mounted `nodev,nosuid,noexec`. Pin every image by digest. Warm the images on both hosts before moves.
+- The single-service definition has one private TCP port, a side-effect-free HTTP readiness endpoint, a read-only root filesystem and at most one private ext4 volume. [Compose projects](compose.md) can use multiple services, named volumes and bind mounts with one ingress. The root of a newly formatted volume belongs to root. Arrange any required data ownership during application initialization. The volume is mounted `nodev,nosuid,noexec`. Pin every image by digest. Warm the images on both hosts before moves.
 - The service must be able to drain all external I/O. Close backend sessions, outbound database connections and in-flight requests before the final checkpoint. Do not depend on an IP address, external file locks, a controlling terminal, shared mounts or devices. A stable client connection can terminate at an independent proxy. A socket directly connected to the container is outside this contract.
 - The candidate briefly runs before activation for readiness checks. The ingress gate must control **all** writes and the application must not cause external side effects before activation. Work queues, schedulers and applications with independent writers need application-specific fencing first.
 - Do not use a restart policy, external scheduler or systemd unit that can restart either app independently. Use only C4-Migrate to manage the service. A host reboot is a cold recovery and loses in-memory state.
@@ -14,6 +14,8 @@ Use an isolated pair and a maintenance window for first qualification. The contr
 - Restrict both backend ports to the handoff system and the local worker. Verify Docker's actual port publishing and firewall behavior from an independent machine. The module deliberately opens no application ports. The permissive lab firewall is for isolated guests with external network filtering.
 
 ## Install
+
+**Upgrading from the single-service release** requires updating both peers together to worker protocol 3. Finish any active transaction with its original binaries and configuration first. Check `c4-migrate status` for an empty `active` field, preserve the existing owner state, then update the two hosts. Validate both nodes and check the owner and destination before moving traffic. Plan a maintenance window if the new Docker configuration requires a daemon restart.
 
 1. Pin this private repository at a reviewed commit in the host flake using authenticated Git access. Use the repository's locked nixpkgs for both machines, for example by making the host's `nixpkgs` input follow `c4-migrate/nixpkgs`. Keep the host's hardware configuration, SSH service and network policy in the host flake.
 2. On the controller generate a dedicated Ed25519 key at `/var/lib/c4-migrate/ssh/worker`. Restrict the directory to 0700 and private file to 0600. Obtain B's verified Ed25519 host public key through the provisioning system. The example's `controllerPublicKey` is A's dedicated **public** key and `workerHostKey` is B's SSH host **public** key. Never put the private key in the flake.
@@ -56,6 +58,8 @@ The single staging tmpfs holds all live image layers and one final layer. Size i
 
 The 2 GiB test uses a 2,304 MiB container limit, 4,608 MiB of staging and 16 GiB guest RAM. With the baseline already staged the target still needs 4,992 MiB available for the process, a possible full final dump and a margin. Some 8 GiB guests failed this check. The check runs again before traffic is held.
 
+For a project, add up all service limits and allow 128 MiB per service for each staging pass. Include **all** mounts when sizing persistent storage. The [large Compose test](compose-validation.md) used 152 GiB of staging, five restore slots and 256 GiB of host RAM on each side. RAM headroom inside each container also matters for startup writes and file cache. A [large incremental pre-dump](compose-validation.md#staging-limits-under-frequent-writes) can exhaust the final reserve. The source rechecks free space after each pre-dump and refuses the transfer if there is insufficient room.
+
 ### Opt-in performance settings
 
 Enable only on a compatible, tested pair. Apply the same settings to both machines. The accelerated lab uses `lazyRestore = true` with the pinned CRIU patch and `volumeTracking = "era"`. First use `"verify"` to compare the tracker against actual changes under representative write load. Enabling tracking for an existing owner requires a maintenance stop and cold start. Changing between `"verify"` and `"era"` retains the same dm-era mapping. Stop services before switching Docker runtime configuration.
@@ -63,6 +67,8 @@ Enable only on a compatible, tested pair. Apply the same settings to both machin
 The [design notes](design.md) cover the data integrity assumptions and vMotion-style timing policy. Never mix releases or change the ingress hook partway through a job. The default timing policy admits estimates up to four seconds. Shorter service objectives require measuring the reserve and setting `migration.overheadMs` and `migration.maxPauseMs` appropriately. A low transfer target alone cannot guarantee a short outage.
 
 Set `migration.stageStopped` in the controller JSON for an extra stop-and-verify step. In the Nix pair example set `migration.stageStopped = true;`. Use only for single-process services. Multiple threads are supported within that process. Qualify the exact runtime with the lab before enabling this mode. Include its additional checks in `overheadMs`. The controller sends `SIGCONT` itself. Never signal a staged receiver manually.
+
+Disk readback defaults to enabled. For one migration, `c4-migrate --disk-verification stream move demo b` retains the transfer checksums and synchronization but omits an independent read of the destination. Use `--disk-verification readback` to explicitly restore that check for a move. The [verification guide](compose.md#disk-verification) explains the two settings, receipt counters and residual risks for both project and single-service moves.
 
 ## Handoff contract
 
@@ -100,7 +106,7 @@ Run all commands except validation on the configured controller as root. Any tim
 | `recover` | Reconcile the active job from the durable decision |
 | `recover-cold ID` | Authorize loss of RAM for the stopped recorded owner during a blocked recovery |
 
-The runtime stores `state.json` and receipts in `/var/lib/c4-migrate/controller`. `/var/lib/c4-migrate/worker/active.json` protects the worker reservation. RAM staging lives at `/run/c4-migrate/slot`. Never remove a lock, receipt, mount or checkpoint as a recovery shortcut. Archive receipts off-host under the same access controls as the controller.
+The runtime stores `state.json` and receipts in `/var/lib/c4-migrate/controller`. The leader's reservation lives at `/var/lib/c4-migrate/worker/active.json` and additional project reservations live under `worker/member-<index>/`. RAM staging lives at `/run/c4-migrate/slot` for single services and `/run/c4-migrate/slot-<index>` for project services in lexical order starting at zero. Never remove a lock, receipt, mount or checkpoint as a recovery shortcut. Archive receipts off-host under the same access controls as the controller.
 
 ## Backup and maintenance
 
@@ -137,4 +143,4 @@ First read `c4-migrate status` and inspect both workers and the actual ingress s
 
 Before commitment the controller attempts automatic rollback. If either host cannot be fenced, recovery must remain blocked. If a reboot destroyed a required checkpoint, first try normal recovery. Only after confirming the owner is stopped and its disk is intact, authorize RAM loss by typing `c4-migrate recover-cold <active-id>` using the exact ID from `status`. The command follows the durable owner and cannot select a different node. Without an active job use `cold-start` for a stopped owner. A stale or missing controller journal requires offline incident response and reconciliation with both workers. Never bootstrap over it.
 
-Inspect `journalctl -u docker.service`, the worker's stderr, and the `c4-migrate-pages-<id>.service` unit when local paging is enabled. Check disk and tmpfs capacity. Treat logs and memory images as sensitive. After recovery confirm the application is healthy, exactly one owner is serving, the active job is absent and the application data matches independent records.
+Inspect `journalctl -u docker.service`, the worker's stderr, and the `c4-migrate-pages-<id>.service` unit when local paging is enabled. Compose uses `c4-migrate-pages-<id>-<index>.service` for each member, including source restores during rollback. Preserve the page handler and staging on the serving host until release completes. Check disk and tmpfs capacity. Treat logs and memory images as sensitive. After recovery confirm the application is healthy, exactly one owner is serving, the active job is absent and the application data matches independent records.

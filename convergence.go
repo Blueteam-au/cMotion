@@ -16,16 +16,20 @@ const maxBaselineRate = 65536
 // Policy changes do not change service identity. The active job records the
 // exact thresholds used for admission, including the resolved defaults.
 type Policy struct {
-	BaselineDiskMiBPS int64 `json:"baselineDiskMiBps,omitempty"`
-	StageStopped      bool  `json:"stageStopped,omitempty"`
-	TargetDeltaMS     int64 `json:"targetDeltaMs,omitempty"`
-	MaxPauseMS        int64 `json:"maxPauseMs,omitempty"`
-	OverheadMS        int64 `json:"overheadMs,omitempty"`
-	MaxRounds         int   `json:"maxRounds,omitempty"`
-	MaxSeconds        int   `json:"maxSeconds,omitempty"`
+	DiskVerification  string `json:"diskVerification,omitempty"`
+	BaselineDiskMiBPS int64  `json:"baselineDiskMiBps,omitempty"`
+	StageStopped      bool   `json:"stageStopped,omitempty"`
+	TargetDeltaMS     int64  `json:"targetDeltaMs,omitempty"`
+	MaxPauseMS        int64  `json:"maxPauseMs,omitempty"`
+	OverheadMS        int64  `json:"overheadMs,omitempty"`
+	MaxRounds         int    `json:"maxRounds,omitempty"`
+	MaxSeconds        int    `json:"maxSeconds,omitempty"`
 }
 
 func (p Policy) defaults() Policy {
+	if p.DiskVerification == "" {
+		p.DiskVerification = "readback"
+	}
 	if p.TargetDeltaMS == 0 {
 		p.TargetDeltaMS = 50
 	}
@@ -45,6 +49,9 @@ func (p Policy) defaults() Policy {
 }
 func (p Policy) validate() error {
 	p = p.defaults()
+	if p.DiskVerification != "readback" && p.DiskVerification != "stream" {
+		return errors.New("diskVerification must be readback or stream")
+	}
 	if p.BaselineDiskMiBPS < 0 || p.BaselineDiskMiBPS > maxBaselineRate {
 		return errors.New("baselineDiskMiBps must be zero (unlimited) or 1..65536")
 	}
@@ -56,6 +63,7 @@ func (p Policy) validate() error {
 }
 
 type Sample struct {
+	ServiceFloorMS   int64  `json:"serviceFloorMs,omitempty"`
 	Round            int    `json:"round"`
 	MemoryBytes      int64  `json:"memoryBytes"`
 	DiskBytes        int64  `json:"diskBytes"`
@@ -68,6 +76,25 @@ type Sample struct {
 
 func ms(d time.Duration) int64 { return int64((d + time.Millisecond - 1) / time.Millisecond) }
 
+// A fast member must not hide a slow one when small frames fit in SSH
+// buffers. Compare each stream with its own baseline. Disk payload time
+// excludes scans and rereads, which the full transfer budget covers.
+func (j *Job) serviceFloor(layer string, latest map[string]memberStats) int64 {
+	var floor int64
+	for name, s := range latest {
+		base := j.Members[layer+"-0"][name]
+		if base.Bytes <= 0 {
+			continue
+		}
+		elapsed := base.PayloadMS
+		if layer == "memory" {
+			elapsed = base.ElapsedMS
+		}
+		floor = max(floor, int64(math.Ceil(float64(s.Bytes)*float64(elapsed)/float64(base.Bytes))))
+	}
+	return floor
+}
+
 // Time the whole memory transfer and the actual relay of changed disk blocks.
 // Include hash scans, fsync and disk re-verification in the full pause budget.
 // For small bursts, SSH buffering can make payload time look deceptively low.
@@ -75,7 +102,8 @@ func ms(d time.Duration) int64 { return int64((d + time.Millisecond - 1) / time.
 func (p Policy) sample(history []Sample, memory, disk stats, elapsed time.Duration) Sample {
 	s := Sample{Round: len(history), MemoryBytes: memory.Bytes, DiskBytes: disk.Bytes,
 		PayloadMS: ms(memory.Elapsed + disk.Payload), TransferMS: ms(memory.Elapsed + disk.Elapsed)}
-	s.DeltaMS = s.PayloadMS
+	s.ServiceFloorMS = memory.floorMS + disk.floorMS
+	s.DeltaMS = max(s.PayloadMS, s.ServiceFloorMS)
 	if len(history) > 0 {
 		base := history[0]
 		total := base.MemoryBytes + base.DiskBytes
@@ -134,7 +162,7 @@ func (c *controller) preCopy(e endpoints) error {
 	for i := 0; i < p.MaxRounds; i++ {
 		var disk stats
 		var err error
-		if c.cfg.Workloads[j.Name].Volume != nil {
+		if c.cfg.Workloads[j.Name].hasDisks() {
 			disk, err = j.transfer(e, "disk", i, false)
 			if err != nil {
 				return err

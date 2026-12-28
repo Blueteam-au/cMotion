@@ -13,6 +13,8 @@ import (
 )
 
 type hello struct {
+	SkipReadback      bool   `json:"skipReadback,omitempty"`
+	Service           string `json:"service,omitempty"`
 	BaselineDiskMiBPS int64  `json:"baselineDiskMiBps,omitempty"`
 	Cold              bool   `json:"coldStart,omitempty"`
 	StageStopped      bool   `json:"stageStopped,omitempty"`
@@ -32,15 +34,28 @@ type cluster struct {
 	clients        map[string]*client
 	source, target string
 	spec           Workload
+	mounts         []projectMount
 }
 
 func dial(ctx context.Context, c Config, configFile string, j Job) (endpoints, error) {
-	e := &cluster{clients: map[string]*client{}, source: j.From.Node, target: j.To.Node, spec: c.Workloads[j.Name]}
 	h := hello{Cold: j.Cold || j.Stop, StageStopped: j.Policy != nil && j.Policy.StageStopped,
 		Version: workerProtocol, ID: j.ID, Name: j.Name, Source: j.From, Target: j.To}
 	if j.Policy != nil {
 		h.BaselineDiskMiBPS = j.Policy.BaselineDiskMiBPS
+		h.SkipReadback = j.Policy.DiskVerification == "stream"
 	}
+	w := c.Workloads[j.Name]
+	if w.project == nil {
+		return connectMember(ctx, c, configFile, h, member{spec: w})
+	}
+	return connectProject(w.project, func(m member) (endpoints, error) {
+		return connectMember(ctx, c, configFile, h, m)
+	})
+}
+
+func connectMember(ctx context.Context, c Config, configFile string, h hello, m member) (endpoints, error) {
+	h.Service = m.name
+	e := &cluster{clients: map[string]*client{}, source: h.Source.Node, target: h.Target.Node, spec: m.spec, mounts: m.mounts}
 	nodes := []string{e.target}
 	if e.source != "" {
 		nodes = append(nodes, e.source)
@@ -153,6 +168,8 @@ func (e *cluster) copy(r Request) (stats, error) {
 	limit := e.spec.diskBytes()
 	if r.Layer == "memory" {
 		limit = int64(e.spec.MemoryMiB+128) * mib
+	} else if len(e.mounts) > 0 {
+		limit = int64(e.mounts[r.Mount].volume.SizeMiB) * mib
 	}
 	s, err := relay(src.in, dst.out, limit)
 	if err != nil {
@@ -161,9 +178,12 @@ func (e *cluster) copy(r Request) (stats, error) {
 	if _, err := src.response(); err != nil {
 		return s, err
 	}
-	if _, err := dst.response(); err != nil {
+	rep, err := dst.response()
+	if err != nil {
 		return s, err
 	}
+	s.ReadbackBytes = rep.ReadbackBytes
+	s.ReadbackMS = rep.ReadbackMS
 	s.Elapsed = time.Since(start)
 	return s, nil
 }
@@ -204,6 +224,11 @@ func serve(cfg Config, base string, input io.Reader, out io.Writer) error {
 					_ = writeLine(out, Reply{Error: err.Error()})
 				}
 				return fmt.Errorf("%s %s: %w", r.Op, r.Layer, err)
+			}
+			if r.Op == "receive" && r.Layer == "disk" {
+				d := n.disks()[r.Mount]
+				reply.ReadbackBytes = d.disk.readbackBytes
+				reply.ReadbackMS = ms(d.disk.readbackTime)
 			}
 		} else {
 			reply, err = n.handle(r)

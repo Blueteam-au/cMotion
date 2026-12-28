@@ -1,0 +1,48 @@
+# A small, read-only demo for rendering and installation on a fresh pair.
+name: catalog
+x-c4-migrate:
+  web:
+    healthPath: /
+    matchBody: true
+  files:
+    healthPath: /
+    matchBody: true
+    sizeMiB:
+      /data: 1024
+      /archive: 1024
+
+services:
+  web:
+    image: python@sha256:3ed2b2d6f92e4b4fce1ae0ea0e6759f05799626387ec288962e947565ab7d3dc
+    read_only: true
+    mem_limit: 128m
+    depends_on: [files]
+    ports: ["8080:8000"]
+    command:
+      - python
+      - -B
+      - -c
+      - |
+        from http.server import HTTPServer, BaseHTTPRequestHandler
+        from urllib.request import urlopen
+        class Catalog(BaseHTTPRequestHandler):
+            def do_GET(self):
+                with urlopen("http://files:8000/", timeout=.5) as backend:
+                    response = backend.read()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(response)))
+                self.end_headers()
+                self.wfile.write(response)
+        HTTPServer(("0.0.0.0", 8000), Catalog).serve_forever()
+  files:
+    image: python@sha256:3ed2b2d6f92e4b4fce1ae0ea0e6759f05799626387ec288962e947565ab7d3dc
+    read_only: true
+    mem_limit: 128m
+    command: [python, -B, -m, http.server, "8000", --directory, /data]
+    expose: ["8000"]
+    volumes:
+      - content:/data
+      - /srv/c4-migrate/catalog/archive:/archive
+
+volumes:
+  content: {}
