@@ -46,6 +46,8 @@ A separate [higher write rate test](docs/compose-validation.md#staging-limits-un
 
 ## Performance options
 
+See the [local performance measurements](docs/performance.md) for benchmark commands, workloads and the limits of the results.
+
 The NixOS module defaults to full volume scans and ordinary restore. Two opt-in options reduce time on the stopped path.
 
 - `volumeTracking = "verify"` compares Linux dm-era change tracking with full scans. After validation, `"era"` transfers and verifies only dirty 64 KiB blocks following the verified baseline.
