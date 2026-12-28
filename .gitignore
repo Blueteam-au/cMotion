@@ -1,0 +1,14 @@
+/c4-migrate
+/result
+/result-*
+/coverage.out
+/.env
+/.direnv/
+/.local/
+__pycache__/
+*.py[cod]
+*.raw
+*.img
+*.key
+*.pem
+*.log

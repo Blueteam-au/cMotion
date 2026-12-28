@@ -1,0 +1,209 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"sort"
+	"time"
+)
+
+type hello struct {
+	Version int    `json:"version"`
+	ID      string `json:"id"`
+	Name    string `json:"workload"`
+	Source  Owner  `json:"source"`
+	Target  Owner  `json:"target"`
+}
+
+type client struct {
+	cmd *exec.Cmd
+	in  *bufio.Reader
+	out io.WriteCloser
+}
+type cluster struct {
+	clients        map[string]*client
+	source, target string
+	spec           Workload
+}
+
+func dial(ctx context.Context, c Config, configFile string, j Job) (endpoints, error) {
+	e := &cluster{clients: map[string]*client{}, source: j.From.Node, target: j.To.Node, spec: c.Workloads[j.Name]}
+	h := hello{version, j.ID, j.Name, j.From, j.To}
+	nodes := []string{e.target}
+	if e.source != "" {
+		nodes = append(nodes, e.source)
+	}
+	sort.Strings(nodes)
+	for _, name := range nodes {
+		client, err := openClient(ctx, c, configFile, name)
+		if err != nil {
+			e.close()
+			return nil, err
+		}
+		e.clients[name] = client
+		rep, err := client.request(h)
+		if err != nil || rep.Identity != name {
+			e.close()
+			if err == nil {
+				err = errors.New("wrong worker identity")
+			}
+			return nil, fmt.Errorf("handshake with %s: %w", name, err)
+		}
+	}
+	return e, nil
+}
+func openClient(ctx context.Context, c Config, path, name string) (*client, error) {
+	var cmd *exec.Cmd
+	if name == c.Node {
+		exe, err := os.Executable()
+		if err != nil {
+			return nil, err
+		}
+		cmd = exec.CommandContext(ctx, exe, "--config", path, "worker")
+	} else {
+		alias := c.Nodes[name].SSH
+		if !safeSSH.MatchString(alias) {
+			return nil, errors.New("unconfigured SSH peer")
+		}
+		cmd = exec.CommandContext(ctx, "ssh", "-T", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes",
+			"-oConnectTimeout=8", "-oControlPath=none", "-oClearAllForwardings=yes", "-oForwardAgent=no",
+			"-oServerAliveInterval=5", "-oServerAliveCountMax=3", "--", alias, "c4-migrate", "worker")
+	}
+	cmd.Stderr = os.Stderr
+	out, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	in, err := cmd.StdoutPipe()
+	if err != nil {
+		out.Close()
+		return nil, err
+	}
+	if err = cmd.Start(); err != nil {
+		return nil, err
+	}
+	return &client{cmd, bufio.NewReaderSize(in, maxMessage), out}, nil
+}
+func (c *client) response() (Reply, error) {
+	var reply Reply
+	if err := line(c.in, &reply); err != nil {
+		return Reply{}, fmt.Errorf("worker disconnected: %w", err)
+	}
+	if reply.Error != "" {
+		return Reply{}, errors.New(reply.Error)
+	}
+	return reply, nil
+}
+func (c *client) request(r any) (Reply, error) {
+	if err := writeLine(c.out, r); err != nil {
+		return Reply{}, err
+	}
+	return c.response()
+}
+func (e *cluster) close() {
+	for _, c := range e.clients {
+		c.out.Close()
+	}
+	for _, c := range e.clients {
+		// Closing stdin also tells a blocked receiver to abandon its partial image.
+		done := make(chan struct{})
+		go func() { _ = c.cmd.Wait(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			_ = c.cmd.Process.Kill()
+			<-done
+		}
+	}
+}
+func (e *cluster) call(node string, r Request) (Reply, error) {
+	c := e.clients[node]
+	if c == nil {
+		return Reply{}, errors.New("unknown endpoint")
+	}
+	rep, err := c.request(r)
+	if err != nil {
+		return Reply{}, fmt.Errorf("%s %s: %w", node, r.Op, err)
+	}
+	return rep, nil
+}
+func (e *cluster) copy(r Request) (int64, error) {
+	dst, src := e.clients[e.target], e.clients[e.source]
+	r.Op = "receive"
+	if _, err := e.call(e.target, r); err != nil {
+		return 0, err
+	}
+	r.Op = "send"
+	if _, err := e.call(e.source, r); err != nil {
+		return 0, err
+	}
+	limit := e.spec.diskBytes()
+	if r.Layer == "memory" {
+		limit = int64(e.spec.MemoryMiB+128) * mib
+	}
+	stats, err := relay(src.in, dst.out, limit)
+	if err != nil {
+		return stats.Bytes, fmt.Errorf("%s stream interrupted: %w", r.Layer, err)
+	}
+	if _, err := src.response(); err != nil {
+		return stats.Bytes, err
+	}
+	if _, err := dst.response(); err != nil {
+		return stats.Bytes, err
+	}
+	return stats.Bytes, nil
+}
+
+func serve(cfg Config, base string, input io.Reader, out io.Writer) error {
+	in := bufio.NewReaderSize(input, maxMessage)
+	var h hello
+	if err := line(in, &h); err != nil {
+		return err
+	}
+	n, err := newNode(cfg, base, h)
+	if err != nil {
+		return writeLine(out, Reply{Error: err.Error()})
+	}
+	defer n.lock.Close()
+	if err := writeLine(out, Reply{Identity: cfg.Node}); err != nil {
+		return err
+	}
+	for {
+		var r Request
+		if err := line(in, &r); err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return err
+		}
+		var reply Reply
+		if r.Op == "send" || r.Op == "receive" {
+			if err = n.allowStream(r); err != nil {
+				return writeLine(out, Reply{Error: err.Error()})
+			}
+			if err = writeLine(out, Reply{}); err != nil {
+				return err
+			}
+			if err = n.stream(r, in, out); err != nil {
+				// Once framing is uncertain the connection must never accept another command.
+				if r.Op == "receive" {
+					_ = writeLine(out, Reply{Error: err.Error()})
+				}
+				return fmt.Errorf("%s %s: %w", r.Op, r.Layer, err)
+			}
+		} else {
+			reply, err = n.handle(r)
+			if err != nil {
+				return writeLine(out, Reply{Error: err.Error()})
+			}
+		}
+		if err = writeLine(out, reply); err != nil {
+			return err
+		}
+	}
+}

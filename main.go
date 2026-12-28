@@ -1,0 +1,183 @@
+// c4-migrate runs one planned handoff at a time. It has no network listener.
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+	"time"
+)
+
+const base = "/var/lib/c4-migrate"
+
+type handoff struct {
+	Version  int    `json:"version"`
+	ID       string `json:"id"`
+	Workload string `json:"workload"`
+	Event    string `json:"event"`
+	Source   string `json:"source"`
+	Target   string `json:"target"`
+	Node     string `json:"node"`
+	Address  string `json:"address"`
+	Port     int    `json:"port"`
+}
+type ack struct {
+	Version int    `json:"version"`
+	ID      string `json:"id"`
+	Event   string `json:"event"`
+	Node    string `json:"node"`
+	OK      bool   `json:"ok"`
+}
+
+func runHook(ctx context.Context, c Config, j Job, event, node string) error {
+	request := handoff{version, j.ID, j.Name, event, j.From.Node, j.To.Node, node, c.Nodes[node].Address, c.Workloads[j.Name].Port}
+	data, err := json.Marshal(request)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, c.Hook)
+	cmd.Stdin = bytes.NewReader(append(data, '\n'))
+	cmd.Stderr = os.Stderr
+	cmd.WaitDelay = time.Second
+	out, err := cmd.Output()
+	if err != nil {
+		return fmt.Errorf("%s hook: %w", event, err)
+	}
+	var response ack
+	if len(out) > 4096 || strict(out, &response) != nil || response != (ack{version, j.ID, event, node, true}) {
+		return fmt.Errorf("missing or invalid %s acknowledgement from hook", event)
+	}
+	return nil
+}
+func (c *controller) setup(ctx context.Context, path string) {
+	c.connect = func(j Job) (endpoints, error) { return dial(ctx, c.cfg, path, j) }
+	c.hook = func(j Job, event, node string) error { return runHook(ctx, c.cfg, j, event, node) }
+}
+func (c *controller) attempt(ctx context.Context, path string, j Job, dry bool) error {
+	c.setup(ctx, path)
+	err := c.begin(j, dry)
+	if err == nil || dry {
+		return err
+	}
+	// A save can fail after rename. Re-read the decision rather than guessing
+	// which side owns the service from an in-memory phase or a failed RPC.
+	if reload := c.load(); reload != nil {
+		return errors.Join(err, reload)
+	}
+	if c.state.Active == nil {
+		return err
+	}
+	switch c.state.Active.Phase {
+	case "preparing", "holding", "stopping", "stopped", "restoring":
+		recovery, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		defer cancel()
+		c.setup(recovery, path)
+		if rollback := c.recover(); rollback != nil {
+			return fmt.Errorf("%w; automatic rollback blocked: %v; run recover", err, rollback)
+		}
+		return fmt.Errorf("%w; rolled back to %s", err, j.From.Node)
+	default:
+		return fmt.Errorf("%w; durable decision pending, run recover", err)
+	}
+}
+
+const usage = `c4-migrate [--config PATH] COMMAND
+  validate                  validate configuration without touching Docker
+  status                    read durable controller state
+  bootstrap WORKLOAD NODE   create a new managed service and activate it
+  check WORKLOAD NODE       check moving the current service to NODE
+  move WORKLOAD NODE        move the running service to NODE
+  recover                   reconcile the unfinished transaction
+  worker                    serve one trusted controller over standard I/O`
+
+func cli(args []string, out io.Writer) error {
+	f := flag.NewFlagSet("c4-migrate", flag.ContinueOnError)
+	path := f.String("config", "/etc/c4-migrate/config.json", "configuration file")
+	f.Usage = func() { fmt.Fprintln(f.Output(), usage) }
+	if err := f.Parse(args); err != nil {
+		return err
+	}
+	cmd := f.Arg(0)
+	switch cmd {
+	case "bootstrap", "check", "move":
+		if f.NArg() != 3 {
+			return errors.New(usage)
+		}
+	case "validate", "status", "recover", "worker":
+		if f.NArg() != 1 {
+			return errors.New(usage)
+		}
+	default:
+		return errors.New(usage)
+	}
+	cfg, err := loadConfig(*path)
+	if err != nil {
+		return err
+	}
+	if cmd == "validate" {
+		return json.NewEncoder(out).Encode(map[string]any{"valid": true, "version": version})
+	}
+	if os.Geteuid() != 0 {
+		return errors.New("requires root on the managed NixOS host")
+	}
+	syscall.Umask(0077)
+	if cmd == "worker" {
+		return serve(cfg, base, os.Stdin, out)
+	}
+	if cfg.Node != cfg.Controller {
+		return errors.New("run on the configured controller")
+	}
+	c := &controller{cfg: cfg, dir: filepath.Join(base, "controller"), log: os.Stderr}
+	if cmd != "status" {
+		file, err := lock(c.dir)
+		if err != nil {
+			return err
+		}
+		defer file.Close()
+	}
+	if err = c.load(); err != nil {
+		return err
+	}
+	if cmd == "status" {
+		return json.NewEncoder(out).Encode(c.state)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+	defer stop()
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
+	defer cancel()
+	if cmd == "recover" {
+		c.setup(ctx, *path)
+		if err = c.recover(); err != nil {
+			return err
+		}
+	} else {
+		j, err := c.plan(f.Arg(1), f.Arg(2), cmd == "bootstrap")
+		if err != nil {
+			return err
+		}
+		if err = c.attempt(ctx, *path, j, cmd == "check"); err != nil {
+			return err
+		}
+		if cmd == "check" {
+			return json.NewEncoder(out).Encode(map[string]any{"ready": true, "source": j.From.Node, "target": j.To.Node, "workload": j.Name})
+		}
+	}
+	return json.NewEncoder(out).Encode(c.state)
+}
+func main() {
+	if err := cli(os.Args[1:], os.Stdout); err != nil && !errors.Is(err, flag.ErrHelp) {
+		_ = json.NewEncoder(os.Stderr).Encode(map[string]string{"error": err.Error()})
+		os.Exit(1)
+	}
+}

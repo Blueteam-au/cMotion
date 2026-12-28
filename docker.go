@@ -1,0 +1,292 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+func run(timeout time.Duration, program string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, program, args...)
+	cmd.WaitDelay = 2 * time.Second
+	out, err := cmd.Output()
+	if err != nil {
+		if ctx.Err() != nil {
+			return "", fmt.Errorf("%s: %w", program, ctx.Err())
+		}
+		// Never include argv, container configuration, or full diagnostic dumps.
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			msg := strings.TrimSpace(string(exit.Stderr))
+			if len(msg) > 700 {
+				msg = msg[:700]
+			}
+			if msg != "" {
+				return "", fmt.Errorf("%s: %s", program, msg)
+			}
+		}
+		return "", fmt.Errorf("%s: %w", program, err)
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+func docker(args ...string) (string, error) { return run(45*time.Second, "docker", args...) }
+
+type instance struct {
+	ID    string `json:"Id"`
+	Image string
+	State struct {
+		Status                      string
+		Running, Paused, Restarting bool
+		Pid                         int
+	}
+	Config struct {
+		Labels map[string]string
+		Image  string
+	}
+	HostConfig struct {
+		NetworkMode                string
+		ReadonlyRootfs, Privileged bool
+		RestartPolicy              struct{ Name string }
+		Runtime                    string
+		Memory                     int64
+	}
+	Mounts []struct{ Type, Source, Destination string }
+}
+
+func (i *instance) live() bool {
+	return i != nil && i.State.Status == "running" && i.State.Running && !i.State.Paused && !i.State.Restarting && i.State.Pid > 0
+}
+func (i *instance) stopped() bool {
+	return i != nil && i.State.Status == "exited" && !i.State.Running && i.State.Pid == 0
+}
+func (n *node) name(kind string) string { return "c4m-" + kind + "-" + n.h.Name }
+
+const label = "au.blueteam.c4-migrate."
+
+var containerID = regexp.MustCompile(`^[a-f0-9]{64}$`)
+
+func (n *node) find(kind string) (*instance, error) {
+	id, err := docker("container", "ls", "-aq", "--no-trunc", "--filter", "name=^/"+n.name(kind)+"$")
+	if err != nil || id == "" {
+		return nil, err
+	}
+	if !containerID.MatchString(id) {
+		return nil, errors.New("ambiguous Docker ownership")
+	}
+	raw, err := docker("container", "inspect", "--format", "{{json .}}", id)
+	if err != nil {
+		return nil, err
+	}
+	var i instance
+	if err = json.Unmarshal([]byte(raw), &i); err != nil {
+		return nil, err
+	}
+	labs := i.Config.Labels
+	if i.ID != id || labs[label+"generation"] != n.owner.Generation || labs[label+"fingerprint"] != n.owner.Fingerprint || labs[label+"kind"] != kind || labs[label+"workload"] != n.h.Name {
+		return nil, fmt.Errorf("refusing to touch unrelated container %s", n.name(kind))
+	}
+	if i.HostConfig.RestartPolicy.Name != "no" || i.HostConfig.Privileged || !i.HostConfig.ReadonlyRootfs {
+		return nil, fmt.Errorf("unexpected runtime policy for %s", kind)
+	}
+	return &i, nil
+}
+func (n *node) labels(kind string) []string {
+	return []string{"--name", n.name(kind), "--label", label + "workload=" + n.h.Name,
+		"--label", label + "generation=" + n.owner.Generation, "--label", label + "fingerprint=" + n.owner.Fingerprint,
+		"--label", label + "kind=" + kind, "--read-only", "--restart=no", "--no-healthcheck", "--security-opt=no-new-privileges"}
+}
+func (n *node) containers(restore bool) error {
+	net, err := n.find("net")
+	if err != nil {
+		return err
+	}
+	if net == nil {
+		args := append([]string{"run", "-d"}, n.labels("net")...)
+		args = append(args, "--cap-drop=ALL", "-p", fmt.Sprintf("%s:%d:%d", n.ip, n.w.Port, n.w.Port), helperImage, "sleep", "infinity")
+		if _, err = docker(args...); err != nil {
+			return err
+		}
+		if net, err = n.find("net"); err != nil {
+			return err
+		}
+	}
+	if !net.live() {
+		return errors.New("network holder not running")
+	}
+	app, err := n.find("app")
+	if err != nil {
+		return err
+	}
+	if app == nil {
+		args := append([]string{"create"}, n.labels("app")...)
+		limit := strconv.Itoa(n.w.MemoryMiB) + "m"
+		args = append(args, "--network", "container:"+net.ID, "--memory", limit, "--memory-swap", limit)
+		if restore {
+			args = append(args, "--runtime", "c4-restore")
+		}
+		if v := n.w.Volume; v != nil {
+			args = append(args, "--mount", "type=bind,src="+n.mountDir()+",dst="+v.Target)
+		}
+		args = append(args, n.w.Image)
+		args = append(args, n.w.Command...)
+		if _, err = docker(args...); err != nil {
+			return err
+		}
+		if app, err = n.find("app"); err != nil {
+			return err
+		}
+	}
+	if err = n.validateApp(app, net); err != nil {
+		return err
+	}
+	if (app.HostConfig.Runtime == "c4-restore") != restore {
+		return errors.New("wrong Docker runtime")
+	}
+	return nil
+}
+func (n *node) validateApp(app, net *instance) error {
+	if app == nil || !net.live() || app.HostConfig.NetworkMode != "container:"+net.ID ||
+		app.Config.Image != n.w.Image || net.Config.Image != helperImage || app.HostConfig.Memory != int64(n.w.MemoryMiB)*mib {
+		return errors.New("unexpected container topology, image or memory limit")
+	}
+	wants := 0
+	if n.w.Volume != nil {
+		wants = 1
+	}
+	if len(app.Mounts) != wants {
+		return errors.New("unexpected volume, including anonymous image volumes")
+	}
+	if wants == 1 {
+		m := app.Mounts[0]
+		if m.Type != "bind" || m.Source != n.mountDir() || m.Destination != n.w.Volume.Target {
+			return errors.New("wrong data mount")
+		}
+	}
+	return nil
+}
+func (n *node) removeContainers(force bool) error {
+	for _, kind := range []string{"app", "net"} {
+		i, err := n.find(kind)
+		if err != nil {
+			return err
+		}
+		if i == nil {
+			continue
+		}
+		flags := []string{"rm", "-v"}
+		if kind == "net" || force {
+			flags = append(flags, "-f")
+		} else if !i.stopped() && i.State.Status != "created" {
+			return errors.New("refusing to remove active source")
+		}
+		if _, err = docker(append(flags, i.ID)...); err != nil {
+			return err
+		}
+		check, err := n.find(kind)
+		if err != nil {
+			return err
+		}
+		if check != nil {
+			return fmt.Errorf("failed to remove %s", kind)
+		}
+	}
+	return nil
+}
+func (n *node) launch() error {
+	i, err := n.find("app")
+	if err != nil {
+		return err
+	}
+	if i.live() {
+		return nil
+	}
+	if i == nil || i.State.Status != "created" {
+		return errors.New("expected prepared task")
+	}
+	_, err = docker("start", i.ID)
+	return err
+}
+func (n *node) probe() (string, error) {
+	app, err := n.find("app")
+	if err != nil {
+		return "", err
+	}
+	if !app.live() {
+		return "", errors.New("Docker task is not running")
+	}
+	timeout := 3 * time.Second
+	if n.h.Source.Node == "" {
+		timeout = 25 * time.Second
+	}
+	client := http.Client{Timeout: 800 * time.Millisecond, Transport: &http.Transport{DisableKeepAlives: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	endpoint := fmt.Sprintf("http://%s:%d%s", n.ip, n.w.Port, n.w.HealthPath)
+	for until := time.Now().Add(timeout); time.Now().Before(until); time.Sleep(75 * time.Millisecond) {
+		resp, err := client.Get(endpoint)
+		if err != nil {
+			continue
+		}
+		b, err := io.ReadAll(io.LimitReader(resp.Body, 16385))
+		resp.Body.Close()
+		if err == nil && resp.StatusCode == 200 && len(b) <= 16384 {
+			return fmt.Sprintf("%x", sha256.Sum256(b)), nil
+		}
+	}
+	return "", errors.New("HTTP readiness probe failed")
+}
+
+func (n *node) compatibility() (string, error) {
+	info, err := os.ReadFile("/proc/cpuinfo")
+	if err != nil {
+		return "", err
+	}
+	var details []string
+	for _, ln := range strings.SplitN(string(info), "\n\n", 2)[0:1] {
+		for _, line := range strings.Split(ln, "\n") {
+			k, v, _ := strings.Cut(line, ":")
+			switch strings.TrimSpace(k) {
+			case "vendor_id", "model name", "cpu family", "model", "stepping", "flags":
+				details = append(details, strings.TrimSpace(v))
+			}
+		}
+	}
+	if len(details) < 5 {
+		return "", errors.New("unsupported CPU, expected x86-64")
+	}
+	for _, cmd := range [][]string{
+		{"uname", "-mr"}, {"criu", "--version"}, {"runc", "--version"},
+		{"docker", "version", "--format", "{{.Server.Version}} {{range .Server.Components}}{{.Name}}={{.Version}} {{end}}"},
+		{"docker", "info", "--format", "{{.CgroupVersion}} {{.CgroupDriver}} {{.Driver}}"},
+		{"docker", "image", "inspect", "--format", "{{.Id}}", n.w.Image, helperImage},
+	} {
+		out, err := run(15*time.Second, cmd[0], cmd[1:]...)
+		if err != nil {
+			return "", err
+		}
+		details = append(details, out)
+	}
+	for _, cmd := range [][]string{{"criu", "check"}, {"criu", "check", "--feature", "mem_dirty_track"}, {"mountpoint", "-q", filepath.Dir(n.slot)}} {
+		if _, err := run(20*time.Second, cmd[0], cmd[1:]...); err != nil {
+			return "", err
+		}
+	}
+	settings, err := docker("info", "--format", "{{.ExperimentalBuild}} {{if index .Runtimes \"c4-restore\"}}yes{{end}} {{.DockerRootDir}}")
+	if err != nil || !strings.HasPrefix(settings, "true yes ") {
+		return "", errors.New("configure experimental Docker with the c4-restore runtime")
+	}
+	sort.Strings(details)
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(details, "\x00")))), nil
+}
