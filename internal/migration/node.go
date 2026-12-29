@@ -19,6 +19,7 @@ type node struct {
 	project             *projectPlan
 	member              *member
 	mountSpec           *projectMount
+	mountLabel          string
 	preparedDevice      os.FileInfo
 	index, diskIndex    int
 	more                []*node
@@ -156,7 +157,7 @@ func (n *node) capacity(initial bool) error {
 }
 func (n *node) checkTopology() error {
 	if n.source {
-		return n.health()
+		return n.health(true)
 	}
 	app, err := n.find("app")
 	if err != nil {
@@ -202,15 +203,27 @@ func (n *node) reserve() error {
 	if err := os.Mkdir(n.work(""), 0700); err != nil {
 		return err
 	}
+	return n.writeRuntimeConfig(nil)
+}
+
+func (n *node) writeRuntimeConfig(restore *instance) error {
 	// Previously restored tasks can be sources. Do not apply leave-stopped
 	// during rollback. Read-mode pre-dumps shorten large process freezes.
-	var conf []byte
+	var conf string
 	if n.h.StageStopped && !n.source {
-		conf = []byte("leave-stopped\n")
+		conf = "leave-stopped\n"
 	} else if n.source && n.member != nil {
-		conf = []byte("pre-dump-mode read\n")
+		conf = "pre-dump-mode read\n"
 	}
-	return os.WriteFile(n.work("runc.conf"), conf, 0600)
+	if restore != nil {
+		if err := checkSELinuxLabels(restore.ProcessLabel, restore.MountLabel); err != nil {
+			return err
+		}
+		if restore.ProcessLabel != "" {
+			conf += "lsm-profile selinux:" + restore.ProcessLabel + "\nlsm-mount-context " + restore.MountLabel + "\n"
+		}
+	}
+	return os.WriteFile(n.work("runc.conf"), []byte(conf), 0600)
 }
 func (n *node) release() error {
 	if !n.reserved {
@@ -289,7 +302,7 @@ func (n *node) handle(r Request) (Reply, error) {
 		return Reply{}, n.restart()
 	}
 	if r.Op == "health" {
-		return Reply{}, n.health()
+		return Reply{}, n.health(false)
 	}
 	if r.Op == "check" {
 		rep, err := n.check()
@@ -353,7 +366,7 @@ func (n *node) restart() error {
 			return err
 		}
 		if app.live() {
-			return n.health()
+			return n.health(false)
 		}
 	}
 	if _, err := n.checkStopped(); err != nil {
@@ -368,13 +381,24 @@ func (n *node) restart() error {
 	if err := n.removeContainers(false); err != nil {
 		return err
 	}
-	if err := n.mountAll(); err != nil {
-		return err
-	}
-	if err := n.containers(false); err != nil {
+	if err := n.prepareReplacement(false); err != nil {
 		return err
 	}
 	return n.launch()
+}
+
+// Only called after the previous task has been removed. A failed start can
+// leave the right disk mounted with the previous task's private categories.
+func (n *node) prepareReplacement(restore bool) error {
+	if err := n.containers(restore); err != nil {
+		return err
+	}
+	if n.mountLabel != "" {
+		if err := n.unmountAll(); err != nil {
+			return err
+		}
+	}
+	return n.mountAll()
 }
 
 func (n *node) receiver(r Request) error {
@@ -404,10 +428,10 @@ func (n *node) receiver(r Request) error {
 		if err := n.eachDisk(func(d *node) error { return d.allocate(true) }); err != nil {
 			return err
 		}
-		if err := n.mountAll(); err != nil {
+		if err := n.containers(false); err != nil {
 			return err
 		}
-		if err := n.containers(false); err != nil {
+		if err := n.mountAll(); err != nil {
 			return err
 		}
 		return n.launch()
@@ -489,10 +513,11 @@ func (n *node) shutdown(signal string) error {
 			return err
 		}
 		if i.live() {
-			args := []string{"stop", "--timeout", "-1"}
+			// Docker 26 calls this --time and newer versions use --timeout.
+			args := []string{"stop", "-t", "-1"}
 			if kind == "net" {
 				// The idle holder contains only sleep, which may ignore SIGTERM as PID 1.
-				args = []string{"stop", "--timeout", "1"}
+				args = []string{"stop", "-t", "1"}
 			} else if signal != "" {
 				args = append(args, "--signal", signal)
 			}
@@ -664,10 +689,7 @@ func (n *node) resume() error {
 			return err
 		}
 	}
-	if err := n.mountAll(); err != nil {
-		return err
-	}
-	if err := n.containers(true); err != nil {
+	if err := n.prepareReplacement(true); err != nil {
 		return err
 	}
 	if n.member != nil {

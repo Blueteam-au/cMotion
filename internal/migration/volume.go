@@ -179,10 +179,39 @@ func (n *node) mounted() (bool, error) {
 	}
 	return true, nil
 }
-func (n *node) mount() error {
+
+// Accept only matching private Docker MCS categories. The mount label is
+// quoted inside a comma-delimited option, and both labels enter CRIU's config.
+var privateMCS = regexp.MustCompile(`^system_u:system_r:container_t:(s0:c[0-9]+,c[0-9]+)$`)
+
+func checkSELinuxLabels(process, mount string) error {
+	if process == "" && mount == "" {
+		return nil
+	}
+	m := privateMCS.FindStringSubmatch(process)
+	if m == nil || mount != "system_u:object_r:container_file_t:"+m[1] {
+		return errors.New("expected matching private SELinux process and mount labels from Docker")
+	}
+	return nil
+}
+
+func (n *node) mount(mountLabel string) error {
 	if n.w.Volume == nil {
 		return nil
 	}
+	if err := n.mountDisk(mountLabel); err != nil {
+		return err
+	}
+	if mountLabel != "" {
+		got, err := run(5*time.Second, "stat", "-c", "%C", "--", n.mountDir())
+		if err != nil || got != mountLabel {
+			return errors.New("volume does not have the Docker SELinux mount label")
+		}
+	}
+	return nil
+}
+
+func (n *node) mountDisk(mountLabel string) error {
 	ok, err := n.mounted()
 	if err != nil || ok {
 		return err
@@ -195,6 +224,9 @@ func (n *node) mount() error {
 		return errors.New("missing or invalid volume")
 	}
 	options, device := "nodev,nosuid,noexec,noatime,nodiscard", n.image()
+	if mountLabel != "" {
+		options += `,context="` + mountLabel + `"`
+	}
 	if trackingMode() != "full" {
 		if err = n.mapDisk(); err != nil {
 			return err

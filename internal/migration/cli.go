@@ -293,7 +293,7 @@ func Run(args []string, out io.Writer) error {
 		return json.NewEncoder(out).Encode(map[string]any{"valid": true, "version": version, "workerProtocol": workerProtocol})
 	}
 	if os.Geteuid() != 0 {
-		return errors.New("requires root on the managed NixOS host")
+		return errors.New("requires root on the managed Linux host")
 	}
 	syscall.Umask(0077)
 	if cmd == "worker" {

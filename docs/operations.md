@@ -4,20 +4,21 @@ Use an isolated pair and a maintenance window for first qualification. The contr
 
 ## Eligibility
 
-- Both hosts run the same pinned NixOS generation of the migration stack on compatible x86-64 CPUs. Match kernel, CPU features, Docker, containerd, runc, CRIU, image IDs, storage driver and cgroup settings. Use the same [pinned package versions](https://github.com/Blueteam-au/cMotion-testing/blob/main/flake.lock) on both hosts. Boot the selected kernel before testing.
-- Use rootful Docker, runc, systemd cgroup v2 and the dedicated `c4-restore` runtime. The module enables Docker’s [experimental checkpoint and restore support](https://docs.docker.com/reference/cli/docker/checkpoint/) and adds CRIU to Docker’s PATH.
+- Use two x86-64 Linux hosts with matching kernel releases, CPU features, Docker, containerd, runc, CRIU, image IDs, storage driver and cgroup settings. Pin the same builds on both hosts. Boot the selected kernel before testing.
+- Use rootful Docker with [experimental checkpoint support](https://docs.docker.com/reference/cli/docker/checkpoint/), Engine API v1.45, runc, systemd cgroup v2 and the dedicated `c4-restore` runtime. Make CRIU available to both the CLI and Docker. Preflight rejects runc 1.1 after a [restore into the wrong cgroup](https://github.com/Blueteam-au/cMotion-testing/blob/main/docs/linux-validation.md#debian-recovery) in the lab.
+- Use ordinary TCP listeners. On kernels with Multipath TCP, install `nsenter` and an `ss` build supporting `-M`. See [Go servers and Multipath TCP](linux.md#go-servers-and-multipath-tcp) if a service fails this check.
 - The single-service definition has one private TCP port, a side-effect-free HTTP readiness endpoint, a read-only root filesystem and at most one private ext4 volume. [Compose projects](compose.md) can use multiple services, named volumes and bind mounts with one ingress. The root of a newly formatted volume belongs to root. Arrange any required data ownership during application initialization. The volume is mounted `nodev,nosuid,noexec`. Pin every image by digest. Warm the images on both hosts before moves.
 - The service must be able to drain all external I/O. Close backend sessions, outbound database connections and in-flight requests before the final checkpoint. Do not depend on an IP address, external file locks, a controlling terminal, shared mounts or devices. A stable client connection can terminate at an independent proxy. A socket directly connected to the container is outside this contract.
 - The candidate briefly runs before activation for readiness checks. The ingress gate must control **all** writes and the application must not cause external side effects before activation. Work queues, schedulers and applications with independent writers need application-specific fencing first.
 - Do not use a restart policy, external scheduler or systemd unit that can restart either app independently. Use only cMotion to manage the service. A host reboot is a cold recovery and loses in-memory state.
 - Use private IPv4 addresses, a trusted management network, host key verification, encrypted persistent storage, protected backups and swap-free staging. Treat workers, controller keys, the Docker API, hooks and checkpoint images as root-equivalent. Keep secrets out of JSON, command arguments, Nix expressions and the Nix store. The worker key is restricted to one command but a trusted controller can submit a restore image.
-- Restrict both backend ports to the handoff system and the local worker. Verify Docker's actual port publishing and firewall behavior from an independent machine. The module deliberately opens no application ports. The permissive lab firewall is for isolated guests with external network filtering.
+- Restrict both backend ports to the handoff system and the local worker. Verify Docker's actual port publishing and firewall behavior from an independent machine. The NixOS module deliberately opens no application ports. The permissive lab firewall is for isolated guests with external network filtering.
 
 ## Install
 
 Install the same cMotion build on both hosts. The CLI reads `/etc/c4-migrate/config.json` by default.
 
-1. Follow the [NixOS installation guide](https://github.com/Blueteam-au/cMotion-testing/blob/main/docs/nixos.md) for the package, module and pair configuration.
+1. Follow the [Linux setup guide](linux.md) or the [NixOS installation guide](https://github.com/Blueteam-au/cMotion-testing/blob/main/docs/nixos.md) for the runtime, staging mount and pair configuration.
 2. Configure the restricted SSH worker, pin the host key, install the [traffic hook](#handoff-contract) and pre-pull both the network holder and application images. The holder image is pinned in [`config.go`](../internal/migration/config.go).
 3. Check `docker info`, `criu check`, `criu check --feature mem_dirty_track` and `cmotion validate` on both machines.
 
@@ -48,7 +49,7 @@ For a project, add up all service limits and allow 128 MiB per service for each 
 
 ### Opt-in performance settings
 
-Enable only on a compatible, tested pair. Apply the same settings to both machines. The accelerated lab uses `lazyRestore = true` with the pinned CRIU patch and `volumeTracking = "era"`. First use `"verify"` to compare the tracker against actual changes under representative write load. Enabling tracking for an existing owner requires a maintenance stop and cold start. Changing between `"verify"` and `"era"` retains the same dm-era mapping. Stop services before switching Docker runtime configuration.
+Apply the same settings to both machines. The [Linux paging experiment](https://github.com/Blueteam-au/cMotion-testing/blob/main/tests/live/linux.md#optional-local-paging) uses a patched CRIU build with full disk scanning. The NixOS lab can also enable `lazyRestore = true` with `volumeTracking = "era"`. First use `"verify"` to compare the tracker against actual changes under representative write load. Enabling tracking for an existing owner requires a maintenance stop and cold start. Changing between `"verify"` and `"era"` retains the same dm-era mapping. Stop services before switching Docker runtime configuration.
 
 The [design notes](design.md) cover the data integrity assumptions and [vMotion-inspired timing policy](https://github.com/Blueteam-au/cMotion-testing/blob/main/docs/vmotion.md). Never mix releases or change the ingress hook partway through a job. The default policy prefers 500 ms from the start of the hold through activation acknowledgement and refuses estimates above 999 ms. Check `last.durationMs.holdToActivate` and the client trace for actual interruptions. Measure `drainMs` and `overheadMs` under realistic load before relying on these settings. Preserve time for the journal and activation. An admission estimate cannot guarantee the result.
 
@@ -59,6 +60,8 @@ Set `migration.stageStopped` in the controller JSON for an extra stop-and-verify
 Disk readback defaults to enabled. For one migration, `cmotion --disk-verification stream move demo b` retains the transfer checksums and synchronization but omits an independent read of the destination. Use `--disk-verification readback` to explicitly restore that check for a move. The [verification guide](compose.md#disk-verification) explains the two settings, receipt counters and residual risks for both project and single-service moves.
 
 ### Migration tuning
+
+If requests slow down during the first disk copy, measure storage pressure alongside client latency. Set `"baselineDiskMiBps": 64` in `migration` to try the [Fedora experiment](https://github.com/Blueteam-au/cMotion-testing/blob/main/docs/linux-validation.md#disk-pressure). The [limiter](design.md#convergence) paces nonzero bytes on the first disk pass. Memory and later passes run at full speed. Zero or an omitted value leaves the baseline unrestricted. Allow enough time for the longer first pass.
 
 On a bandwidth-limited link, try `"compressFinalMemory": true` in `migration` on both hosts. Compare `bytes.memory-final-wire` to `bytes.memory-final`, and compare the actual `durationMs.transfer-final` and client gaps in both directions. [Final memory compression](design.md#final-memory-compression) is disabled by default. It costs CPU and temporary memory during the hold. On a fast link or with incompressible data it can slow the move. Recheck the link and the actual workload before enabling it routinely.
 
@@ -164,7 +167,7 @@ The runtime stores `state.json` and receipts in `/var/lib/c4-migrate/controller`
 
 ### Offline application update
 
-The disk-backed service must be intentionally stopped. A crash or an unplanned exit does not authorize a definition change. Before switching NixOS configurations, render the next complete **controller** JSON to a separate file and prepare the corresponding worker configurations. Keep the original versions. Pin and pre-pull the new image on every host and qualify any data-format changes separately.
+The disk-backed service must be intentionally stopped. A crash or an unplanned exit does not authorize a definition change. Before switching configurations, render the next complete **controller** JSON to a separate file and prepare the corresponding worker configurations. Keep the original versions. Pin and pre-pull the new image on every host and qualify any data-format changes separately.
 
 1. Use the old configuration to stop the service. Make and verify an offline backup as above.
 2. Run `cmotion update demo /root/next.json` with the old configuration still active. The replacement may change the image, command, memory limit and readiness settings. It must preserve the controller, nodes, ingress hook, port, volume path and capacity. Update one managed service at a time.

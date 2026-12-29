@@ -142,7 +142,9 @@ func (n *node) eachDisk(fn func(*node) error) error {
 	})
 }
 
-func (n *node) mountAll() error   { return n.eachDisk((*node).mount) }
+func (n *node) mountAll() error {
+	return n.eachDisk(func(d *node) error { return d.mount(n.mountLabel) })
+}
 func (n *node) unmountAll() error { return n.eachDisk((*node).unmount) }
 
 func (n *node) verifyMounts(want bool) error {

@@ -24,7 +24,7 @@ func startGuard(path, id string) error {
 	}
 	args := []string{"--quiet", "--collect", "--service-type=notify", "--unit=c4-migrate-guard-" + id,
 		"--property=TimeoutStartSec=7s", "--property=UMask=0077", "--property=LimitCORE=0"}
-	// Re-enter the same wrapped binary with its Nix runtime dependencies.
+	// Re-enter the same binary with the controller's runtime settings.
 	for _, name := range []string{"PATH", "C4_MIGRATE_TRACKING", "C4_MIGRATE_LOCAL_PAGING"} {
 		if value, ok := os.LookupEnv(name); ok {
 			args = append(args, "--setenv="+name+"="+value)

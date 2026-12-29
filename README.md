@@ -1,8 +1,8 @@
 # cMotion
 
-**Live migration for Docker containers and Compose projects on NixOS.**
+**Live migration for Docker containers and Compose projects on Linux.**
 
-Inspired by [vMotion](https://github.com/Blueteam-au/cMotion-testing/blob/main/docs/vmotion.md), cMotion moves a running application to another host for maintenance, preserving its memory, open files and managed volumes. The [demo service](https://github.com/Blueteam-au/cMotion-testing/blob/main/tests/live/service.py) can write one record on host `a` and the next on `b` without reopening its ledger.
+Inspired by [vMotion](https://github.com/Blueteam-au/cMotion-testing/blob/main/docs/vmotion.md), cMotion moves a running application to another host for maintenance, preserving its memory, open files and managed volumes. In a [Docker Registry test](https://github.com/Blueteam-au/cMotion-testing/blob/main/docs/linux-validation.md#docker-registry), one upload continued from host `a` to `b` and back on the same client connection. The downloaded blob matched byte for byte.
 
 ## How it works
 
@@ -12,7 +12,7 @@ Inspired by [vMotion](https://github.com/Blueteam-au/cMotion-testing/blob/main/d
 
 ## What clients experience
 
-On [two EC2 hosts in one availability zone](https://github.com/Blueteam-au/cMotion-testing/blob/main/docs/subsecond-validation.md), **60 of 65 moves completed** across single containers and five-service Compose projects. Five attempts ended before cMotion held traffic. All 52,296 writes passed verification.
+On [two NixOS hosts in one EC2 availability zone](https://github.com/Blueteam-au/cMotion-testing/blob/main/docs/subsecond-validation.md), **60 of 65 moves completed** across single containers and five-service Compose projects. Five attempts ended before cMotion held traffic. All 52,296 writes passed verification.
 
 | Across completed moves | Median | Longest |
 | --- | ---: | ---: |
@@ -24,7 +24,9 @@ The default [pause budget](docs/design.md#convergence) targets 500 ms and reject
 
 ## Workload requirements
 
-This release candidate needs two [compatible x86-64 NixOS hosts](docs/operations.md#eligibility) with rootful Docker, CRIU and SSH. Both must be online. There’s no automatic failover.
+This release candidate needs two [compatible x86-64 Linux hosts](docs/operations.md#eligibility) with rootful Docker, CRIU and SSH. Both must be online. There’s no automatic failover.
+
+We also tested [Ubuntu 24.04, Debian 13 and Fedora 44](https://github.com/Blueteam-au/cMotion-testing/blob/main/docs/linux-validation.md) in matched pairs. Check the [runtime requirements](docs/linux.md) first. Debian's packaged runc 1.1 restored into the wrong cgroup. On a cold disk, pre-copy alone delayed requests by over five seconds.
 
 - cMotion manages the service or [Compose project](docs/compose.md) as a unit. Existing deployments require a separate import.
 - Each volume needs a single writer. cMotion copies [private ext4 images](docs/design.md#disk-consistency) between hosts, so shared storage is unnecessary.
@@ -53,6 +55,6 @@ make check build
 ./bin/cmotion --help
 ```
 
-[NixOS setup](https://github.com/Blueteam-au/cMotion-testing/blob/main/docs/nixos.md) · [Operator guide](docs/operations.md) · [Design](docs/design.md) · [Tests and benchmarks](https://github.com/Blueteam-au/cMotion-testing)
+[Linux setup](docs/linux.md) · [NixOS setup](https://github.com/Blueteam-au/cMotion-testing/blob/main/docs/nixos.md) · [Operator guide](docs/operations.md) · [Design](docs/design.md) · [Tests and benchmarks](https://github.com/Blueteam-au/cMotion-testing)
 
 [Apache-2.0](LICENSE) · [NOTICE](NOTICE) · © 2026 Blueteam.au

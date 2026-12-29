@@ -50,10 +50,11 @@ func run(timeout time.Duration, program string, args ...string) (string, error) 
 func docker(args ...string) (string, error) { return run(45*time.Second, "docker", args...) }
 
 type instance struct {
-	Name  string
-	ID    string `json:"Id"`
-	Image string
-	State struct {
+	Name                     string
+	ID                       string `json:"Id"`
+	Image                    string
+	ProcessLabel, MountLabel string
+	State                    struct {
 		Status                      string
 		Running, Paused, Restarting bool
 		Pid                         int
@@ -119,6 +120,13 @@ func (n *node) labels(kind string) []string {
 	}
 	return args
 }
+
+// The network holder tells us whether Docker assigns SELinux labels before
+// we create the task. Compose also reads this config during pre-dumps.
+func (n *node) needsRuntimeConfig(restore bool, task *instance) bool {
+	return n.member != nil || restore && (n.h.StageStopped && !n.source || task.ProcessLabel != "")
+}
+
 func (n *node) containers(restore bool) error {
 	net, err := n.find("net")
 	if err != nil {
@@ -152,7 +160,7 @@ func (n *node) containers(restore bool) error {
 			// an ordinary runtime, fail instead of booting a fresh writer.
 			args = append(args, "--runtime", n.runtime(), "--entrypoint", restoreOnly)
 		}
-		if n.member != nil || restore && n.h.StageStopped && !n.source {
+		if n.needsRuntimeConfig(restore, net) {
 			args = append(args, "--annotation", "org.criu.config="+n.work("runc.conf"))
 		}
 		mounts, err := n.mountArgs()
@@ -177,6 +185,12 @@ func (n *node) containers(restore bool) error {
 	if (app.HostConfig.Runtime == n.runtime()) != restore {
 		return errors.New("wrong Docker runtime")
 	}
+	// Docker allocates a new private category pair on create. Mount after
+	// creation, before start, including on a rollback to the source.
+	n.mountLabel = app.MountLabel
+	if restore && app.ProcessLabel != "" {
+		return n.writeRuntimeConfig(app)
+	}
 	return nil
 }
 func (n *node) validateApp(app, net *instance) error {
@@ -185,9 +199,15 @@ func (n *node) validateApp(app, net *instance) error {
 		app.HostConfig.MemorySwap != app.HostConfig.Memory {
 		return errors.New("unexpected container topology, image or memory limit")
 	}
-	if (n.member != nil || n.h.StageStopped && !n.source && app.HostConfig.Runtime == n.runtime()) &&
+	if (app.ProcessLabel == "") != (net.ProcessLabel == "") {
+		return errors.New("inconsistent SELinux policy on Docker tasks")
+	}
+	if err := checkSELinuxLabels(app.ProcessLabel, app.MountLabel); err != nil {
+		return err
+	}
+	if n.needsRuntimeConfig(app.HostConfig.Runtime == n.runtime(), app) &&
 		app.HostConfig.Annotations["org.criu.config"] != n.work("runc.conf") {
-		return errors.New("Docker omitted the stopped restore annotation")
+		return errors.New("Docker omitted the CRIU configuration annotation")
 	}
 	if _, _, err := n.serviceAddress(net); err != nil {
 		return err
@@ -223,7 +243,56 @@ func (n *node) removeContainers(force bool) error {
 
 const restoreOnly = "/proc/self/c4-migrate-requires-criu"
 
-func (n *node) health() error {
+// CRIU rejects IPPROTO_MPTCP at the final checkpoint. Go servers can
+// create these listeners even when every client speaks ordinary TCP.
+// Inspect only the managed network namespace and only before a move.
+func checkMPTCP(pid int) error {
+	if _, err := os.Stat("/proc/sys/net/mptcp/enabled"); os.IsNotExist(err) {
+		return nil // Kernel built without MPTCP.
+	}
+	ns := fmt.Sprintf("--net=/proc/%d/ns/net", pid)
+	listeners, err := run(5*time.Second, "nsenter", ns, "--", "ss", "-H", "-l", "-n", "-M", "-e")
+	if err != nil {
+		return fmt.Errorf("check MPTCP listeners with util-linux and iproute2: %w", err)
+	}
+	return checkListenerFDs(fmt.Sprintf("/proc/%d/fd", pid), listeners)
+}
+
+// Docker's embedded DNS server can have its own MPTCP listener inside
+// this namespace. Only descriptors held by the application enter its dump.
+func checkListenerFDs(dir, listeners string) error {
+	if listeners == "" {
+		return nil
+	}
+	sockets := make(map[string]bool)
+	for _, field := range strings.Fields(listeners) {
+		if ino, ok := strings.CutPrefix(field, "ino:"); ok && ino != "" {
+			sockets["socket:["+ino+"]"] = true
+		}
+	}
+	if len(sockets) == 0 {
+		return errors.New("missing socket inodes in MPTCP listener report")
+	}
+	fds, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, fd := range fds {
+		target, err := os.Readlink(filepath.Join(dir, fd.Name()))
+		if os.IsNotExist(err) {
+			continue // A connection closed during inspection.
+		}
+		if err != nil {
+			return err
+		}
+		if sockets[target] {
+			return errors.New("CRIU cannot checkpoint Multipath TCP listeners, use ordinary TCP (for Go servers try GODEBUG=multipathtcp=0)")
+		}
+	}
+	return nil
+}
+
+func (n *node) health(preflight bool) error {
 	app, err := n.find("app")
 	if err != nil {
 		return err
@@ -234,6 +303,11 @@ func (n *node) health() error {
 	}
 	if err = n.validateApp(app, net); err != nil {
 		return err
+	}
+	if preflight && app.live() {
+		if err := checkMPTCP(app.State.Pid); err != nil {
+			return err
+		}
 	}
 	// Reject an unsupported process tree during check, before sending
 	// the baseline. Repeat at admission because the workload can fork.
@@ -261,6 +335,9 @@ func (n *node) launch() error {
 	retry := n.reserved && !n.h.Cold && n.h.Source.Node == "" && i.stopped() && i.HostConfig.Runtime == "runc"
 	if i == nil || i.State.Status != "created" && !retry {
 		return errors.New("expected prepared task")
+	}
+	if i.MountLabel != n.mountLabel {
+		return errors.New("Docker mount label changed before start")
 	}
 	return startContainer(engine, i.ID)
 }
@@ -334,6 +411,24 @@ func (n *node) verifyLimit(app *instance) error {
 	if err != nil || strings.TrimSpace(string(limit)) != strconv.FormatInt(int64(n.w.MemoryMiB)*mib, 10) {
 		return errors.New("effective memory limit differs from workload")
 	}
+	if app.ProcessLabel != "" {
+		label, err := os.ReadFile(fmt.Sprintf("/proc/%d/attr/current", app.State.Pid))
+		if err != nil || strings.TrimRight(string(label), "\x00\n") != app.ProcessLabel {
+			return errors.New("task is not running under its Docker SELinux label")
+		}
+	}
+	return nil
+}
+
+// runc 1.1.15 restored a task into its old scope with unlimited memory on
+// cgroup v2. Check the 1.1 series before a hold. Keep verifyLimit on every
+// restore because a version alone cannot prove the task's effective limits.
+func checkRuncVersion(output string) error {
+	line, _, _ := strings.Cut(output, "\n")
+	version := strings.TrimPrefix(strings.TrimPrefix(line, "runc version "), "v")
+	if strings.HasPrefix(version, "1.1.") {
+		return errors.New("runc 1.1 can restore into the wrong cgroup, upgrade runc for Docker and cMotion on both hosts")
+	}
 	return nil
 }
 
@@ -381,7 +476,7 @@ func (n *node) compatibility() (string, error) {
 		return "", errors.New("unsupported CPU, expected x86-64")
 	}
 	// Two patched packages can advertise the same upstream version. Compare
-	// the binaries actually selected by the Nix wrapper before holding traffic.
+	// the binaries actually selected on each host before holding traffic.
 	self, err := os.Executable()
 	if err != nil {
 		return "", err
@@ -410,6 +505,11 @@ func (n *node) compatibility() (string, error) {
 		if err != nil {
 			return "", err
 		}
+		if cmd[0] == "runc" {
+			if err := checkRuncVersion(out); err != nil {
+				return "", err
+			}
+		}
 		details = append(details, out)
 	}
 	for _, cmd := range [][]string{{"criu", "check"}, {"criu", "check", "--feature", "mem_dirty_track"}} {
@@ -419,7 +519,7 @@ func (n *node) compatibility() (string, error) {
 	}
 	mount, err := run(5*time.Second, "findmnt", "-r", "-n", "-o", "FSTYPE,OPTIONS", "--mountpoint", filepath.Dir(n.slot))
 	if err != nil || !privateStaging(mount) {
-		return "", errors.New("use the private noswap staging tmpfs from the NixOS module")
+		return "", errors.New("mount a private tmpfs at /run/c4-migrate with noswap,mode=0700,nodev,noexec,nosuid")
 	}
 	dockerDetails, err := n.dockerCompatibility(engine)
 	if err != nil {

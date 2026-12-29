@@ -25,7 +25,9 @@ var engine = &http.Client{
 	},
 }
 
-const engineURL = "http://docker/v1.52/"
+// Docker 26 and 29 both expose v1.45. Use the same inspection and lifecycle
+// contract on both, including the service aliases used by Compose.
+const engineURL = "http://docker/v1.45/"
 
 var errDockerNotFound = errors.New("Docker object not found")
 
@@ -97,6 +99,7 @@ func (n *node) dockerCompatibility(client *http.Client) ([]string, error) {
 		ExperimentalBuild                                   bool
 		CgroupVersion, CgroupDriver, Driver, DefaultRuntime string
 		Runtimes                                            map[string]*struct{}
+		SecurityOptions                                     []string
 	}
 	if err := engineGet(client, "version", &server); err != nil {
 		return nil, err
@@ -109,7 +112,17 @@ func (n *node) dockerCompatibility(client *http.Client) ([]string, error) {
 	}
 	versions := []string{server.Version}
 	for _, component := range server.Components {
+		if component.Name == "runc" {
+			if err := checkRuncVersion(component.Version); err != nil {
+				return nil, err
+			}
+		}
 		versions = append(versions, component.Name+"="+component.Version)
+	}
+	for _, option := range info.SecurityOptions {
+		if option == "name=selinux" {
+			versions = append(versions, option)
+		}
 	}
 	type image struct {
 		ID     string

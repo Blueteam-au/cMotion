@@ -4,7 +4,7 @@ cMotion manages one generation of a complete [Compose project](https://docs.dock
 
 ## Check the fit first
 
-Use this path for a new managed deployment on compatible, trusted NixOS hosts. cMotion creates Docker resources from the rendered model and owns start, stop, recovery and migration. An existing `docker compose up` deployment, a populated Docker volume or a directory containing user files needs an application-specific offline import. Never point the migrator at existing live writers. Keep independent backups.
+Use this path for a new managed deployment on compatible, trusted Linux hosts. cMotion creates Docker resources from the rendered model and owns start, stop, recovery and migration. An existing `docker compose up` deployment, a populated Docker volume or a directory containing user files needs an application-specific offline import. Never point the migrator at existing live writers. Keep independent backups.
 
 - Use one to eight services. Give each one a digest-pinned image, an explicit `mem_limit` in whole MiB, `read_only: true` and one process. Threads in that process are allowed. Use an image entrypoint, an optional command and explicit environment values. Keep secrets out of Compose models, command arguments and the Nix store.
 - Use the default project bridge. Publish one fixed ingress TCP port on one service. On each other service expose one private TCP port. The private port can be the same across services. cMotion binds the published port to the host's configured private address. Protect it so all client traffic uses the handoff endpoint.
@@ -26,7 +26,7 @@ make build
 
 The command runs [`docker compose config --format json`](https://docs.docker.com/reference/cli/docker/compose/config/), validates the resolved project and prints a `workloads` mapping. Only use trusted inputs. Compose resolves paths, variables and includes on the rendering machine. For several files, render their combined model first and pass the resulting Compose JSON to `cmotion compose`. Changing the project definition changes its fingerprint.
 
-Use the same rendered `workloads` on both hosts. Enable `migration.stageStopped`, and provision at least one restore slot per service in the largest project. See the [NixOS Compose example](https://github.com/Blueteam-au/cMotion-testing/blob/main/docs/nixos.md#compose-projects). The controller serializes projects.
+Use the same rendered `workloads` on both hosts. Enable `migration.stageStopped`, and provision at least one restore slot per service in the largest project. See the [Docker runtime settings](linux.md#configure-docker) or the [NixOS Compose example](https://github.com/Blueteam-au/cMotion-testing/blob/main/docs/nixos.md#compose-projects). The controller serializes projects.
 
 Follow the [operator guide](operations.md) to configure the worker key, host trust, ingress contract, images, backups and operating limits. Install the same cMotion build and runtime settings on both peers before bootstrap. Size staging for all pre-copies, plus one more full memory pass with 128 MiB per-service margin. Also budget physical RAM on the receiver for the processes themselves, disk indexes, file cache, Docker and other applications. Check free disk space for the sum of all capacities and a retained prior generation. cMotion checks aggregate capacity at preflight and before holding traffic.
 

@@ -1,0 +1,13 @@
+{
+  "experimental": true,
+  "runtimes": {
+    "c4-restore": {
+      "runtimeType": "io.containerd.runc.v2",
+      "options": {
+        "Root": "/run/docker/runtime-runc",
+        "SystemdCgroup": true,
+        "CriuImagePath": "/run/c4-migrate/slot/fin"
+      }
+    }
+  }
+}
