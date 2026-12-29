@@ -4,7 +4,7 @@ Use an isolated pair and a maintenance window for first qualification. The contr
 
 ## Eligibility
 
-- Both hosts run the same pinned NixOS generation of the migration stack on compatible x86-64 CPUs. Match kernel, CPU features, Docker, containerd, runc, CRIU, image IDs, storage driver and cgroup settings. Pin package versions from `flake.lock`. Boot the selected kernel before testing.
+- Both hosts run the same pinned NixOS generation of the migration stack on compatible x86-64 CPUs. Match kernel, CPU features, Docker, containerd, runc, CRIU, image IDs, storage driver and cgroup settings. Use the same [pinned package versions](https://github.com/Blueteam-au/cMotion-testing/blob/main/flake.lock) on both hosts. Boot the selected kernel before testing.
 - Use rootful Docker, runc, systemd cgroup v2 and the dedicated `c4-restore` runtime. The module enables Docker experimental features and adds CRIU to Docker's PATH. Installing Docker or an image alone never transfers process state.
 - The single-service definition has one private TCP port, a side-effect-free HTTP readiness endpoint, a read-only root filesystem and at most one private ext4 volume. [Compose projects](compose.md) can use multiple services, named volumes and bind mounts with one ingress. The root of a newly formatted volume belongs to root. Arrange any required data ownership during application initialization. The volume is mounted `nodev,nosuid,noexec`. Pin every image by digest. Warm the images on both hosts before moves.
 - The service must be able to drain all external I/O. Close backend sessions, outbound database connections and in-flight requests before the final checkpoint. Do not depend on an IP address, external file locks, a controlling terminal, shared mounts or devices. A stable client connection can terminate at an independent proxy. A socket directly connected to the container is outside this contract.
@@ -15,7 +15,7 @@ Use an isolated pair and a maintenance window for first qualification. The contr
 
 ## Upgrading from C4-Migrate
 
-The repository is now [Blueteam-au/cMotion](https://github.com/Blueteam-au/cMotion). Update the repository URL in your flake input. The local input name can stay the same.
+The CLI is now [Blueteam-au/cMotion](https://github.com/Blueteam-au/cMotion). The NixOS flake moved to [Blueteam-au/cMotion-testing](https://github.com/Blueteam-au/cMotion-testing). [Update the host flake input](https://github.com/Blueteam-au/cMotion-testing/blob/main/docs/nixos.md#existing-installations) before the next upgrade.
 
 - Use `cmotion` for the CLI. Local builds put the executable in `bin/cmotion`. Both the Makefile and Nix package provide the aliases `cMotion` and `c4-migrate` alongside it.
 - Use `services.cmotion` for new NixOS deployments. Existing `services.c4-migrate` options still work. The module invokes `cmotion worker` for the restricted SSH command.
@@ -26,38 +26,10 @@ The repository is now [Blueteam-au/cMotion](https://github.com/Blueteam-au/cMoti
 
 **Upgrade both peers together to worker protocol 4.** Finish any active transaction with its original binaries and configuration first. Check `cmotion status` for an empty `active` field, preserve the existing owner state, then update the two hosts. Validate both nodes and check the owner and destination before moving traffic. Plan a maintenance window if the new Docker configuration requires a daemon restart. Existing workload fingerprints are unchanged. Older binaries reject the new receipt fields, so preserve the matching binary and journal together.
 
-1. Pin this private repository at a reviewed commit in the host flake using authenticated Git access. Use the repository's locked nixpkgs for both machines, for example by making the host's `nixpkgs` input follow `cmotion/nixpkgs`. Keep the host's hardware configuration, SSH service and network policy in the host flake.
-2. On the controller generate a dedicated Ed25519 key at `/var/lib/c4-migrate/ssh/worker`. Restrict the directory to 0700 and private file to 0600. Obtain B's verified Ed25519 host public key through the provisioning system. The example's `controllerPublicKey` is A's dedicated **public** key and `workerHostKey` is B's SSH host **public** key. Never put the private key in the flake.
-3. Import the module and the example below for each node. Substitute the correct addresses and key files. The example workload is synthetic and intended for qualification. Provide a real handoff executable on A at the configured absolute path.
-
-```nix
-# In the host's nixosSystem modules list, with cmotion bound to the flake input
-[
-  cmotion.nixosModules.default
-  (import (cmotion + "/examples/pair.nix") {
-    node = "a"; # use "b" on the second node
-    controllerAddress = "10.42.0.11";
-    workerAddress = "10.42.0.12";
-    controllerPublicKey = builtins.head (builtins.split "\n" (builtins.readFile ./controller.pub));
-    workerHostKey = builtins.head (builtins.split "\n" (builtins.readFile ./worker-host.pub));
-    hook = "/etc/c4-migrate/handoff";
-    workloads = import (cmotion + "/examples/lab-workload.nix");
-    stagingMiB = 4608;
-    lazyRestore = false;
-    volumeTracking = "full";
-  })
-]
-```
-
-4. Switch both systems with `nixos-rebuild switch` using the host flake. Docker runtime configuration changes may restart the daemon. Drain any existing workloads before changing it. Confirm `docker info` shows the runtime and `criu check` plus `criu check --feature mem_dirty_track` succeed. Enable key-only SSH for B via the host's configuration. The example uses `HostKeyAlias c4-b`, a dedicated identity, a forced command and a source-address restriction. Check the address B actually sees when using a tunnel or NAT.
-5. Pre-pull the configured application and network holder images on **both** machines. The holder runs only `sleep infinity` with all capabilities dropped. It is pinned in [`config.go`](../internal/migration/config.go).
-
-```sh
-docker pull python@sha256:3ed2b2d6f92e4b4fce1ae0ea0e6759f05799626387ec288962e947565ab7d3dc
-cmotion validate
-```
-
-6. Run `cmotion bootstrap demo a` only when intentionally creating the new service. Run `cmotion health demo` and `cmotion check demo b` before the first move. A move repeats the admission checks. Adding a workload with a unique name and unused port is supported. Use the offline procedure below for a new image or command. Changing a service's storage layout, port, peer map or controller requires a separate migration plan.
+1. Install the same cMotion build and compatible runtime stack on both hosts. Follow the [NixOS installation guide](https://github.com/Blueteam-au/cMotion-testing/blob/main/docs/nixos.md) for the package, module and pair configuration.
+2. Configure the restricted SSH worker, pin the host key, install the traffic hook and pre-pull both the network holder and application images. The holder image is pinned in [`config.go`](../internal/migration/config.go).
+3. Check `docker info`, `criu check`, `criu check --feature mem_dirty_track` and `cmotion validate` on both machines.
+4. Run `cmotion bootstrap demo a` only when intentionally creating the new service. Run `cmotion health demo` and `cmotion check demo b` before the first move. A move repeats the admission checks. Adding a workload with a unique name and unused port is supported. Use the offline procedure below for a new image or command. Changing a service's storage layout, port, peer map or controller requires a separate migration plan.
 
 ### Sizing
 
@@ -67,7 +39,7 @@ The single staging tmpfs holds all live image layers and one final layer. Size i
 
 The 2 GiB test uses a 2,304 MiB container limit, 4,608 MiB of staging and 16 GiB guest RAM. With the baseline already staged the target still needs 4,992 MiB available for the process, a possible full final dump and a margin. Some 8 GiB guests failed this check. The check runs again before traffic is held.
 
-For a project, add up all service limits and allow 128 MiB per service for each staging pass. Include **all** mounts when sizing persistent storage. The [large Compose test](compose-validation.md) used 152 GiB of staging, five restore slots and 256 GiB of host RAM on each side. RAM headroom inside each container also matters for startup writes and file cache. A [large incremental pre-dump](compose-validation.md#staging-limits-under-frequent-writes) can exhaust the final reserve. The source rechecks free space after each pre-dump and refuses the transfer if there is insufficient room.
+For a project, add up all service limits and allow 128 MiB per service for each staging pass. Include **all** mounts when sizing persistent storage. The [large Compose test](https://github.com/Blueteam-au/cMotion-testing/blob/main/docs/compose-validation.md) used 152 GiB of staging, five restore slots and 256 GiB of host RAM on each side. RAM headroom inside each container also matters for startup writes and file cache. A [large incremental pre-dump](https://github.com/Blueteam-au/cMotion-testing/blob/main/docs/compose-validation.md#staging-limits-under-frequent-writes) can exhaust the final reserve. The source rechecks free space after each pre-dump and refuses the transfer if there is insufficient room.
 
 ### Opt-in performance settings
 
@@ -77,7 +49,7 @@ The [design notes](design.md) cover the data integrity assumptions and vMotion-s
 
 For an upgrade, finish outstanding jobs on the existing release first. Replace old limits at or above 1,000 ms in the configuration on both hosts. The new code can reconcile older active journal entries. Migration policy is outside the workload fingerprint. Select a [timing profile](design.md#convergence) in configuration or run `cmotion --profile balanced move demo b`. Use `ultra-low-latency` when an estimate over 500 ms must be refused.
 
-Set `migration.stageStopped` in the controller JSON for an extra stop-and-verify step. In the Nix pair example set `migration.stageStopped = true;`. Use only for single-process services. Multiple threads are supported within that process. Qualify the exact runtime with the lab before enabling this mode. Include its additional checks in `overheadMs`. The controller sends `SIGCONT` itself. Never signal a staged receiver manually.
+Set `migration.stageStopped` in the controller JSON for an extra stop-and-verify step. Use only for single-process services. Multiple threads are supported within that process. Qualify the exact runtime with the lab before enabling this mode. Include its additional checks in `overheadMs`. The controller sends `SIGCONT` itself. Never signal a staged receiver manually.
 
 Disk readback defaults to enabled. For one migration, `cmotion --disk-verification stream move demo b` retains the transfer checksums and synchronization but omits an independent read of the destination. Use `--disk-verification readback` to explicitly restore that check for a move. The [verification guide](compose.md#disk-verification) explains the two settings, receipt counters and residual risks for both project and single-service moves.
 
@@ -85,13 +57,13 @@ Disk readback defaults to enabled. For one migration, `cmotion --disk-verificati
 
 On a bandwidth-limited link, try `"compressFinalMemory": true` in `migration` on both hosts. Compare `bytes.memory-final-wire` to `bytes.memory-final`, and compare the actual `durationMs.transfer-final` and client gaps in both directions. [Final memory compression](design.md#final-memory-compression) is disabled by default. It costs CPU and temporary memory during the hold. On a fast link or with incompressible data it can slow the move. Recheck the link and the actual workload before enabling it routinely.
 
-For a disposable, one-way WAN pilot see the [two-region lab](../tests/live/wan.md). The experimental `migration.wanPipeline` option defaults to false. It requires a single container on the controller host and ordinary restore. Disable it before a return move. A remote source has different fencing and drain costs. Configure both workers from the same build. With `compressFinalMemory` enabled, the pipeline also compresses eligible non-baseline live memory images and records their payloads as `bytes.memory-N-wire`. The other transfer modes are unchanged.
+For a disposable, one-way WAN pilot see the [two-region lab](https://github.com/Blueteam-au/cMotion-testing/blob/main/tests/live/wan.md). The experimental `migration.wanPipeline` option defaults to false. It requires a single container on the controller host and ordinary restore. Disable it before a return move. A remote source has different fencing and drain costs. Configure both workers from the same build. With `compressFinalMemory` enabled, the pipeline also compresses eligible non-baseline live memory images and records their payloads as `bytes.memory-N-wire`. The other transfer modes are unchanged.
 
 The receiver processes the disk, memory, restore and probe requests in order. The controller can send the next request while replies are in flight. It waits for all verification replies before live admission or commit. Disk send timing ends before receiver verification. Live memory timing includes the remaining wait for both streams. On the final pass, `durationMs.receiverTail` is the remaining wait for receiver acknowledgements after the restore and probe requests are queued. It is included once in `transfer-final`. Use the full hold and client traces to judge the result.
 
-For a measured example, the [850 Mbit/s write-heavy trials](subsecond-validation.md#convergence-at-850-mbits) used the controls below without huge-page selection, plus `"profile": "maintenance"`, `"targetDeltaMs": 300`, `"overheadMs": 475` and `"compressFinalMemory": true`. The total ceiling stayed at 999 ms. The two moves spent more than five minutes copying live data, beyond the progressive default of 300 seconds. Set `maxSeconds` to cover the live passes your link can support. It is independent of `maxPauseMs`. During pacing this sequential writer's throughput fell by about 80%. Check whether the application can tolerate that reduction before using this setting.
+For a measured example, the [850 Mbit/s write-heavy trials](https://github.com/Blueteam-au/cMotion-testing/blob/main/docs/subsecond-validation.md#convergence-at-850-mbits) used the controls below without huge-page selection, plus `"profile": "maintenance"`, `"targetDeltaMs": 300`, `"overheadMs": 475` and `"compressFinalMemory": true`. The total ceiling stayed at 999 ms. The two moves spent more than five minutes copying live data, beyond the progressive default of 300 seconds. Set `maxSeconds` to cover the live passes your link can support. It is independent of `maxPauseMs`. During pacing this sequential writer's throughput fell by about 80%. Check whether the application can tolerate that reduction before using this setting.
 
-The optional controls below are disabled by default. Add the applicable fields inside the existing `migration` object. This example targets the [huge Compose lab](../tests/live/compose.md#combined-migration-policy). Its values are starting points for measurement. Only the named services receive memory advice. Forecast enforcement, pacing and the guard apply to all live moves under this controller policy.
+The optional controls below are disabled by default. Add the applicable fields inside the existing `migration` object. This example targets the [huge Compose lab](https://github.com/Blueteam-au/cMotion-testing/blob/main/tests/live/compose.md#combined-migration-policy). Its values are starting points for measurement. Only the named services receive memory advice. Forecast enforcement, pacing and the guard apply to all live moves under this controller policy.
 
 ```json
 {
@@ -149,7 +121,7 @@ A root-owned, executable local hook on the controller receives one JSON line on 
 - `pace` adds `delayMs` and `leaseMs`. Delay new writes on the source only while the lease is live. Expiry must work independently of cMotion. Recheck the current route after waiting. `unpace` clears the delay for that job, including for requests already waiting. Otherwise a client can pay the entire write delay plus the cutover. The lab proxy rechecks every 10 ms and never extends a request's original deadline. A move needs a confirmed release before holding traffic. Recovery can repeat `unpace`.
 - In single-pass mode, use the usual acknowledgement. In progressive mode both calls also carry a positive `round`. Echo that number in both acknowledgements and the installed `delayMs` in the `pace` acknowledgement. A later round replaces the old lease. Reject stale or conflicting updates. Retries for the same job and round must never extend expiry or revive a released lease. If a replacement reply is lost, release for that round must also clear any earlier lease for the same job.
 - Each call must be safe to repeat with the same transaction, event and node. The proxy may have acted even if its acknowledgement was lost. Serialize effects and reject stale requests so that a delayed hook cannot undo a newer decision. On proxy restart start closed and reconcile through the controller.
-- Never acknowledge based solely on accepting an asynchronous request. Verify the actual route or gate first. For a runnable development example see [the HAProxy lab](../tests/live/README.md). The project does not implement a production ingress or change NetBird.
+- Never acknowledge based solely on accepting an asynchronous request. Verify the actual route or gate first. For a runnable development example see [the HAProxy lab](https://github.com/Blueteam-au/cMotion-testing/blob/main/tests/live/README.md). The project does not implement a production ingress or change NetBird.
 
 ## Daily use
 

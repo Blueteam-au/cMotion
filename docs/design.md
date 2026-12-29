@@ -106,7 +106,7 @@ The optional feedback hook runs before opening worker sessions (`preflightFeedba
 
 ### One-way WAN pipeline
 
-The [WAN lab](../tests/live/wan.md) uses a local source and one remote receiver. With `wanPipeline` enabled, the controller sends framed data without waiting for each receive acknowledgement. The receiver validates direction, round, capacity and the previous layer before reading the next stream. It exits on any error. Live memory completion drains both replies per stream before admission. Final restore and probe are queued only after all source sends have succeeded, fencing has been confirmed and the restoring decision has been synced. No restore can run ahead of receiver verification. The controller checks all replies and the configured health fingerprint before committing.
+The [WAN lab](https://github.com/Blueteam-au/cMotion-testing/blob/main/tests/live/wan.md) uses a local source and one remote receiver. With `wanPipeline` enabled, the controller sends framed data without waiting for each receive acknowledgement. The receiver validates direction, round, capacity and the previous layer before reading the next stream. It exits on any error. Live memory completion drains both replies per stream before admission. Final restore and probe are queued only after all source sends have succeeded, fencing has been confirmed and the restoring decision has been synced. No restore can run ahead of receiver verification. The controller checks all replies and the configured health fingerprint before committing.
 
 If the budget fails while the live controller still knows it never issued stop, it records `unholding` before reopening the source. Receiver cleanup follows activation. A retry of that phase probes the live owner and repeats activation and cleanup without replaying an old checkpoint. Recovery from an ambiguous `stopping` phase still discards the target before resuming the source.
 
@@ -154,11 +154,11 @@ Once every source is stopped and unmounted, each worker snapshots the change tra
 
 ## Freezer and local paging
 
-The [freezer timing patch](../nix/criu-freezer-poll.patch) checks a still-freezing cgroup v2 once after 1 ms before falling back to the regular polling interval. CRIU still requires the kernel to confirm that the cgroup is frozen.
+The [freezer timing patch](https://github.com/Blueteam-au/cMotion-testing/blob/main/nix/criu-freezer-poll.patch) checks a still-freezing cgroup v2 once after 1 ms before falling back to the regular polling interval. CRIU still requires the kernel to confirm that the cgroup is frozen.
 
 Ordinary restore eagerly fills the destination process's address space. The optional path uses `userfaultfd` and a local `criu lazy-pages` service, with no remote page server. The worker verifies all image streams in RAM before launching the receiver. Traffic can be activated after readiness while the target fills untouched memory from its own staged files.
 
-The [CRIU patch](../nix/criu-lazy-parents.patch) is pinned to 4.3.1. It carries CRIU's existing lazy eligibility decision into a parent reference, leaves eager-only mappings and stack pages alone, and completes an urgent local parent read once all fragments have been assembled. The Nix module scopes this build to the migration package and the named restore runtime. It does not replace the distribution's general-purpose CRIU.
+The [CRIU patch](https://github.com/Blueteam-au/cMotion-testing/blob/main/nix/criu-lazy-parents.patch) is pinned to 4.3.1. It carries CRIU's existing lazy eligibility decision into a parent reference, leaves eager-only mappings and stack pages alone, and completes an urgent local parent read once all fragments have been assembled. The Nix module scopes this build to the migration package and the named restore runtime. It does not replace the distribution's general-purpose CRIU.
 
 The handler keeps mapping lengths in an unsigned machine word. Its transfer buffer is capped at CRIU's 4 MiB maximum background request, even for a contiguous 2 GiB mapping. Individual faults request one page. The handler checks the request length before reading.
 

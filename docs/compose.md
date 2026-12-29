@@ -28,25 +28,7 @@ make build
 
 The command runs [`docker compose config --format json`](https://docs.docker.com/reference/cli/docker/compose/config/), validates the resolved project and prints a `workloads` mapping. Only use trusted inputs. Compose resolves paths, variables and includes on the rendering machine. For several files, render their combined model first and pass the resulting Compose JSON to `cmotion compose`. Changing the project definition changes its fingerprint.
 
-With the [pair module](../examples/pair.nix), add these arguments on both hosts. Choose timings from your own measured load. Provision at least one restore slot per service in the largest project. The controller serializes different projects.
-
-```nix
-workloads = builtins.fromJSON (builtins.readFile ./workloads.json);
-composeSlots = 2;
-lazyRestore = true;
-volumeTracking = "era";
-stagingMiB = 4608;
-migration = {
-  stageStopped = true;
-  profile = "availability";
-  preferredPauseMs = 500;
-  maxPauseMs = 999;
-  drainMs = 50;
-  overheadMs = 500;
-  maxSeconds = 1200;
-  diskVerification = "readback";
-};
-```
+Use the same rendered `workloads` on both hosts. Enable `migration.stageStopped`, and provision at least one restore slot per service in the largest project. See the [NixOS Compose example](https://github.com/Blueteam-au/cMotion-testing/blob/main/docs/nixos.md#compose-projects). The controller serializes projects.
 
 Follow the [operator guide](operations.md) to configure the worker key, host trust, ingress contract, images, backups and operating limits. Install the same cMotion build and runtime settings on both peers before bootstrap. Size staging for all pre-copies, plus one more full memory pass with 128 MiB per-service margin. Also budget physical RAM on the receiver for the processes themselves, disk indexes, file cache, Docker and other applications. Check free disk space for the sum of all capacities and a retained prior generation. cMotion checks aggregate capacity at preflight and before holding traffic.
 
