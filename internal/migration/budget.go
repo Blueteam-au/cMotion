@@ -7,6 +7,8 @@ import (
 
 const maxPauseMS = 999
 
+var errPauseBudget = errors.New("require preferredPauseMs within maxPauseMs, maxPauseMs within the profile ceiling (at most 999 ms), and room for transfer after drainMs and overheadMs")
+
 // Profiles select a residual transfer target and a total admission ceiling.
 // A move can always tighten the ceiling. No profile admits a full second.
 func (p Policy) profile() (delta, limit int64) {
@@ -54,7 +56,7 @@ func (p Policy) validateBudget() error {
 	}
 	if p.MaxPauseMS > limit || p.PreferredPauseMS < 1 || p.PreferredPauseMS > p.MaxPauseMS ||
 		p.DrainMS <= 0 || p.DrainMS >= p.MaxPauseMS-p.OverheadMS {
-		return errors.New("require preferredPauseMs within maxPauseMs, maxPauseMs within the profile ceiling (at most 999 ms), and room for transfer after drainMs and overheadMs")
+		return errPauseBudget
 	}
 	return nil
 }

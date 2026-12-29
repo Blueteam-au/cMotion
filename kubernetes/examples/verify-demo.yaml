@@ -1,0 +1,78 @@
+# Read-only client for cMotion-testing's demo ledger and HAProxy fixture.
+# Start before a move with kubectl create. Each run gets a fresh name.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: verify-demo-
+  namespace: cmotion-system
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 360
+  ttlSecondsAfterFinished: 3600
+  template:
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: verify
+          image: python@sha256:3ed2b2d6f92e4b4fce1ae0ea0e6759f05799626387ec288962e947565ab7d3dc
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 96Mi}
+          command: ["python", "-IBu", "-c"]
+          args:
+            - |
+              import http.client, json, time
+
+              client = http.client.HTTPConnection("demo.cmotion-system.svc", 80, timeout=15)
+              client.connect()
+              connection = client.sock
+              deadline = time.monotonic() + 300
+              probes = 0
+              target = None
+              max_gap = 0
+              while time.monotonic() < deadline:
+                  client.request("GET", "/state")
+                  response = client.getresponse()
+                  node = response.getheader("X-Backend")
+                  if response.status != 200 or not node:
+                      raise SystemExit("expected a healthy response with X-Backend")
+                  boot, seq, digest, offset = response.read().decode().split()
+                  now = time.monotonic()
+                  if client.sock is not connection:
+                      raise SystemExit("proxy connection closed or replaced")
+                  seq = int(seq)
+                  if int(offset) != seq * 4096:
+                      raise SystemExit("unexpected ledger offset")
+                  if not probes:
+                      source, identity = node, boot
+                      print("Ready on", source, "at sequence", seq)
+                  else:
+                      max_gap = max(max_gap, now - previous_time)
+                      if boot != identity or seq < previous_seq or (seq == previous_seq and digest != previous_digest):
+                          raise SystemExit("process identity or ledger state changed unexpectedly")
+                  probes += 1
+                  previous_time, previous_seq, previous_digest = now, seq, digest
+                  if target is None and node != source:
+                      target, switched = node, probes
+                  if target is not None:
+                      if node != target:
+                          raise SystemExit("backend changed again during verification")
+                      if probes - switched >= 5:
+                          print(json.dumps(dict(source=source, target=target, probes=probes,
+                                                maxResponseGapMs=round(1000 * max_gap))))
+                          break
+                  time.sleep(0.1)
+              else:
+                  raise SystemExit("no verified backend change in five minutes")

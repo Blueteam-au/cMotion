@@ -206,8 +206,11 @@ func (c *controller) attempt(ctx context.Context, path string, j Job, dry bool) 
 }
 
 const usage = `cmotion [--config PATH] [--profile NAME] [--target-delta-ms N] [--max-pause-ms N] [--disk-verification readback|stream] COMMAND
+  --if-owner NODE/GENERATION   require the observed source for check or move
+  --transaction-id ID          correlate a guarded move with a fresh 32-hex ID
   validate                  validate configuration without touching Docker
   status                    read durable controller state
+  receipt ID                read one transaction receipt (null if absent)
   bootstrap WORKLOAD NODE   create a new managed service and activate it
   stop WORKLOAD [SIGNAL]    shut down for maintenance using the image default, SIGTERM or SIGINT
   update WORKLOAD NEW_JSON  adopt a revised workload on its stopped, unchanged private disk
@@ -228,13 +231,28 @@ func Run(args []string, out io.Writer) error {
 	path := f.String("config", "/etc/c4-migrate/config.json", "configuration file")
 	profile := f.String("profile", "", "cutover preset for move or check (ultra-low-latency, balanced, availability, maintenance)")
 	delta := f.Int64("target-delta-ms", 0, "tighter transfer time target for this move")
-	pause := f.Int64("max-pause-ms", 0, "tighter estimated pause limit for this move")
+	pause := f.Int64("max-pause-ms", 0, "tighter estimated pause limit for move or check")
 	verification := f.String("disk-verification", "", "readback (default) or stream (skip post-write disk reread) for one move")
+	var request moveRequest
+	f.StringVar(&request.owner, "if-owner", "", "expected NODE/GENERATION for check or move")
+	f.StringVar(&request.id, "transaction-id", "", "fresh 32-hex ID for a guarded move")
 	f.Usage = func() { fmt.Fprintln(f.Output(), usage) }
 	if err := f.Parse(args); err != nil {
 		return err
 	}
+	var emptyGuard string
+	f.Visit(func(opt *flag.Flag) {
+		if (opt.Name == "if-owner" || opt.Name == "transaction-id") && opt.Value.String() == "" {
+			emptyGuard = opt.Name
+		}
+	})
+	if emptyGuard != "" {
+		return fmt.Errorf("--%s cannot be empty", emptyGuard)
+	}
 	cmd := f.Arg(0)
+	if err := request.validate(cmd); err != nil {
+		return err
+	}
 	if *profile != "" && cmd != "move" && cmd != "check" {
 		return errors.New("--profile applies only to move or check")
 	}
@@ -255,7 +273,7 @@ func Run(args []string, out io.Writer) error {
 		if (f.NArg() != 2 && f.NArg() != 3) || !validStopSignal(f.Arg(2)) {
 			return errors.New(usage)
 		}
-	case "cold-start", "recover-cold", "cancel-start", "health", "route":
+	case "cold-start", "recover-cold", "cancel-start", "health", "route", "receipt":
 		if f.NArg() != 2 {
 			return errors.New(usage)
 		}
@@ -280,13 +298,16 @@ func Run(args []string, out io.Writer) error {
 			return err
 		}
 	}
-	if (*delta != 0 || *pause != 0) && cmd != "move" {
-		return errors.New("timing flags apply only to move")
+	if *delta != 0 && cmd != "move" {
+		return errors.New("--target-delta-ms applies only to move")
+	}
+	if *pause != 0 && cmd != "move" && cmd != "check" {
+		return errors.New("--max-pause-ms applies only to move or check")
 	}
 	if *profile != "" || *delta != 0 || *pause != 0 {
 		cfg.Migration, err = cfg.Migration.forMove(*profile, *delta, *pause)
 		if err != nil {
-			return err
+			return request.failure(out, err)
 		}
 	}
 	if cmd == "validate" {
@@ -303,7 +324,7 @@ func Run(args []string, out io.Writer) error {
 		return errors.New("run on the configured controller")
 	}
 	c := &controller{cfg: cfg, dir: filepath.Join(base, "controller"), log: os.Stderr}
-	if cmd != "status" {
+	if cmd != "status" && cmd != "receipt" {
 		flags := syscall.LOCK_EX | syscall.LOCK_NB
 		if cmd == "guard" {
 			if !cfg.Migration.AutoRecover {
@@ -332,6 +353,13 @@ func Run(args []string, out io.Writer) error {
 	}
 	if cmd == "status" {
 		return json.NewEncoder(out).Encode(c.state)
+	}
+	if cmd == "receipt" {
+		job, err := c.receipt(f.Arg(1))
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(out).Encode(job)
 	}
 	if cmd != "health" && cmd != "recover" {
 		if err := checkHook(cfg.Hook); err != nil {
@@ -407,8 +435,13 @@ func Run(args []string, out io.Writer) error {
 		if err != nil {
 			return err
 		}
+		if request.owner != "" {
+			if err = c.bindRequest(&j, request); err != nil {
+				return err
+			}
+		}
 		if err = c.attempt(ctx, *path, j, cmd == "check"); err != nil {
-			return err
+			return request.failure(out, err)
 		}
 		if cmd == "check" {
 			return json.NewEncoder(out).Encode(map[string]any{"ready": true, "source": j.From.Node, "target": j.To.Node, "workload": j.Name})

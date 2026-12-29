@@ -46,6 +46,22 @@ cmotion status
 
 After a successful move, `X-Backend` changes from `a` to `b`. **The startup ID stays the same.** This random value lives in memory and appears first in the response body.
 
+## Request moves from Kubernetes
+
+The optional [Kubernetes operator and kubectl plugin](kubernetes/README.md) let a team check, move and evacuate registered Docker services and Compose projects from a namespace. The existing cMotion controller still owns the application and its journal. This alpha integration leaves Kubernetes Pods, volumes and node scheduling alone. See the [live Kubernetes test results](kubernetes/validation.md).
+
+After installing the operator and registering `demo`, preview the move or submit a check.
+
+```sh
+kubectl cmotion move demo --to b --dry-run
+kubectl cmotion check demo --to b
+kubectl get migrations -n cmotion-system
+```
+
+## Experimental native Pod migration
+
+A separate [two-worker K3s lab](kubernetes/native/README.md) moves a synthetic process between Kubernetes-managed Pods and can replicate an append-only ledger and SQLite database between two dedicated local PVCs. It requires a purpose-built supervisor and elevated privileges. Existing applications and arbitrary claims are outside this experiment. See the [runtime decision](kubernetes/native/architecture.md) and [native measurements](kubernetes/native/validation.md).
+
 ## Build the CLI
 
 Requires Go 1.25 or newer and Make.

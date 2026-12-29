@@ -1,0 +1,219 @@
+// Package native is the isolated single-process Kubernetes lab protocol.
+package native
+
+import (
+	"bytes"
+	"compress/flate"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+)
+
+type Witness struct {
+	Persistent bool
+	ID         string
+	Count      uint64
+	Digest     string
+	FD         int
+	Offset     int64
+}
+
+func (w Witness) Valid() bool {
+	id, e := hex.DecodeString(w.ID)
+	d, f := hex.DecodeString(w.Digest)
+	stride := int64(1)
+	if w.Persistent {
+		stride = 65
+	}
+	return w.Count < 1<<40 && e == nil && f == nil && len(id) == 32 && len(d) == 32 && w.FD >= 3 && w.Offset == int64(w.Count)*stride && w.Offset >= 0
+}
+func Nonce() string {
+	var b [32]byte
+	rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+func Hash(data []byte) string { return fmt.Sprintf("%x", sha256.Sum256(data)) }
+
+type Route struct{ UID, Address, Key string }
+type Disk struct {
+	Size   int
+	Digest string
+	Data   []byte
+}
+type Message struct {
+	Database           []byte
+	DatabaseDigest     string
+	Disk               Disk
+	Op, UID, Tx, Error string
+	Route              Route
+	State              Witness
+	Stopped, Ready     bool
+	Build              string
+	Image              *Image
+	Bytes              int64
+}
+
+const maxFrame = 56 << 20
+
+func Send(w io.Writer, m Message) error {
+	b, err := json.Marshal(m)
+	if err != nil {
+		return err
+	}
+	if len(b) > maxFrame {
+		return errors.New("frame exceeds lab limit")
+	}
+	var flag uint32
+	if len(b) >= 64<<10 {
+		var buf bytes.Buffer
+		z, err := flate.NewWriter(&buf, flate.BestSpeed)
+		if err != nil {
+			return err
+		}
+		if _, err = z.Write(b); err != nil {
+			return err
+		}
+		if err = z.Close(); err != nil {
+			return err
+		}
+		if buf.Len() < len(b)*7/8 {
+			b = buf.Bytes()
+			flag = 1 << 31
+		}
+	}
+	if err = binary.Write(w, binary.BigEndian, flag|uint32(len(b))); err != nil {
+		return err
+	}
+	_, err = w.Write(b)
+	return err
+}
+func Receive(r io.Reader) (m Message, err error) {
+	var n uint32
+	if err = binary.Read(r, binary.BigEndian, &n); err != nil {
+		return
+	}
+	compressed := n>>31 != 0
+	n &^= 1 << 31
+	if n > maxFrame {
+		return m, errors.New("oversized frame")
+	}
+	b := make([]byte, n)
+	if _, err = io.ReadFull(r, b); err != nil {
+		return
+	}
+	if compressed {
+		src := bytes.NewReader(b)
+		z := flate.NewReader(src)
+		b, err = io.ReadAll(io.LimitReader(z, maxFrame+1))
+		if closeErr := z.Close(); err != nil || closeErr != nil || src.Len() != 0 || len(b) > maxFrame {
+			return m, errors.New("invalid compressed frame")
+		}
+	}
+	err = json.Unmarshal(b, &m)
+	return
+}
+
+// Each layer describes a full CRIU image. Only blocks absent from the
+// receiver's previous verified layer need to cross the API connection.
+type File struct {
+	Name, Digest string
+	Parts        []string
+}
+type Image struct {
+	Files  []File
+	Blocks map[string][]byte
+}
+
+const chunk = 16384
+const maxImage = 24 << 20
+
+var imageName = regexp.MustCompile(`^[a-zA-Z0-9_.-]+\.img$`)
+
+func Capture(dir string, previous map[string][]byte) (*Image, map[string][]byte, int64, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	im := &Image{Blocks: map[string][]byte{}}
+	next := map[string][]byte{}
+	var total, sent int64
+	for _, e := range entries {
+		if !imageName.MatchString(e.Name()) {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil || !info.Mode().IsRegular() || info.Size() > maxImage-total {
+			return nil, nil, 0, errors.New("invalid or oversized CRIU file")
+		}
+		total += info.Size()
+		b, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			return nil, nil, 0, err
+		}
+		f := File{Name: e.Name(), Digest: Hash(b)}
+		for len(b) > 0 {
+			part := b[:min(chunk, len(b))]
+			b = b[len(part):]
+			h := Hash(part)
+			f.Parts = append(f.Parts, h)
+			if previous[h] == nil && next[h] == nil {
+				im.Blocks[h] = part
+				sent += int64(len(part))
+			}
+			next[h] = part
+		}
+		im.Files = append(im.Files, f)
+	}
+	return im, next, sent, nil
+}
+
+func (im *Image) Install(dir string, previous map[string][]byte) (map[string][]byte, error) {
+	if im == nil || len(im.Files) > 512 {
+		return nil, errors.New("invalid image")
+	}
+	next := map[string][]byte{}
+	seen := map[string]bool{}
+	total := 0
+	for _, f := range im.Files {
+		if seen[f.Name] || !imageName.MatchString(f.Name) {
+			return nil, errors.New("invalid CRIU filename")
+		}
+		seen[f.Name] = true
+		var data []byte
+		for _, h := range f.Parts {
+			part := im.Blocks[h]
+			if part == nil {
+				part = previous[h]
+			}
+			total += len(part)
+			if len(part) == 0 || len(part) > chunk || total > maxImage || Hash(part) != h {
+				return nil, errors.New("invalid CRIU block")
+			}
+			next[h] = part
+			data = append(data, part...)
+		}
+		if Hash(data) != f.Digest {
+			return nil, errors.New("invalid CRIU file digest")
+		}
+		path := filepath.Join(dir, f.Name)
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			return nil, err
+		}
+		verify, err := os.ReadFile(path)
+		if err != nil || Hash(verify) != f.Digest {
+			return nil, errors.New("checkpoint readback failed")
+		}
+	}
+	if !seen["inventory.img"] || !seen["pstree.img"] {
+		return nil, errors.New("incomplete checkpoint")
+	}
+	return next, nil
+}

@@ -1,0 +1,43 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: cmotion-lab
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: motion
+  namespace: cmotion-lab
+spec:
+  selector:
+    app: motion-gateway
+  ports:
+    - port: 8080
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: motion-gateway
+  namespace: cmotion-lab
+  labels:
+    app: motion-gateway
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  containers:
+    - name: gateway
+      image: docker.io/library/cmotion-lab:v1
+      imagePullPolicy: Never
+      args: ["gateway"]
+      env:
+        - name: POD_UID
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.uid
+      securityContext:
+        runAsUser: 65532
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+        seccompProfile:
+          type: RuntimeDefault

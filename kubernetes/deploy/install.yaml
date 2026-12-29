@@ -1,0 +1,210 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: cmotion-system
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: motionworkloads.cmotion.blueteam.au
+spec:
+  group: cmotion.blueteam.au
+  scope: Namespaced
+  names:
+    kind: MotionWorkload
+    plural: motionworkloads
+    singular: motionworkload
+    shortNames: [cmw]
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      subresources:
+        status: {}
+      additionalPrinterColumns:
+        - {name: Owner, type: string, jsonPath: .status.owner}
+        - {name: Phase, type: string, jsonPath: .status.phase}
+        - {name: Generation, type: string, jsonPath: .status.ownerGeneration, priority: 1}
+      schema:
+        openAPIV3Schema:
+          type: object
+          description: Registers an existing cMotion service or Compose project by name.
+          required: [spec]
+          x-kubernetes-validations:
+            - rule: "self.metadata.name.matches('^[a-z][a-z0-9-]{0,39}$')"
+              message: Use the managed cMotion workload name.
+          properties:
+            spec:
+              type: object
+              required: [nodes]
+              properties:
+                nodes:
+                  type: array
+                  description: cMotion host names allowed as sources and destinations.
+                  minItems: 2
+                  maxItems: 64
+                  x-kubernetes-list-type: set
+                  items:
+                    type: string
+                    maxLength: 40
+                    pattern: '^[a-z][a-z0-9-]{0,39}$'
+            status:
+              type: object
+              required: [observedGeneration, phase]
+              properties:
+                observedGeneration: {type: integer, format: int64}
+                phase:
+                  type: string
+                  enum: [Owned, Busy, Stopped, Disabled, Unmanaged, OutsidePolicy]
+                owner: {type: string}
+                ownerGeneration: {type: string, pattern: '^[0-9a-f]{32}$'}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: migrations.cmotion.blueteam.au
+spec:
+  group: cmotion.blueteam.au
+  scope: Namespaced
+  names:
+    kind: Migration
+    plural: migrations
+    singular: migration
+    shortNames: [cmm]
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      subresources:
+        status: {}
+      additionalPrinterColumns:
+        - {name: Action, type: string, jsonPath: .spec.action}
+        - {name: Workload, type: string, jsonPath: .spec.workload}
+        - {name: Source, type: string, jsonPath: .spec.source}
+        - {name: Target, type: string, jsonPath: .spec.target}
+        - {name: Phase, type: string, jsonPath: .status.phase}
+        - {name: Reason, type: string, jsonPath: .status.reason}
+        - {name: Passes, type: integer, jsonPath: .status.rounds}
+        - {name: Estimate-ms, type: integer, jsonPath: .status.estimatedPauseMs}
+        - {name: Pause-ms, type: integer, jsonPath: .status.pauseMs}
+        - {name: Budget, type: string, jsonPath: .status.pauseOutcome}
+        - {name: Age, type: date, jsonPath: .metadata.creationTimestamp}
+        - {name: Limit-ms, type: integer, jsonPath: .status.pauseLimitMs, priority: 1}
+        - {name: Delta-ms, type: integer, jsonPath: .status.deltaMs, priority: 1}
+        - {name: Target-ms, type: integer, jsonPath: .status.targetDeltaMs, priority: 1}
+        - {name: Guard-phase, type: string, jsonPath: .status.guardPhase, priority: 1}
+        - {name: Transaction, type: string, jsonPath: .status.transactionID, priority: 1}
+      schema:
+        openAPIV3Schema:
+          type: object
+          description: One immutable check or live move of a registered host workload.
+          required: [spec]
+          properties:
+            spec:
+              type: object
+              required: [action, workload, source, sourceGeneration, target]
+              x-kubernetes-validations:
+                - rule: "self == oldSelf"
+                  message: Migration requests are immutable. Create a new request.
+                - rule: "self.source != self.target"
+                  message: Choose a different target.
+              properties:
+                action:
+                  type: string
+                  enum: [Check, Move]
+                workload:
+                  type: string
+                  maxLength: 40
+                  pattern: '^[a-z][a-z0-9-]{0,39}$'
+                source:
+                  type: string
+                  maxLength: 40
+                  pattern: '^[a-z][a-z0-9-]{0,39}$'
+                sourceGeneration:
+                  type: string
+                  description: Exact owner generation from the MotionWorkload status.
+                  maxLength: 32
+                  pattern: '^[0-9a-f]{32}$'
+                target:
+                  type: string
+                  maxLength: 40
+                  pattern: '^[a-z][a-z0-9-]{0,39}$'
+                profile:
+                  type: string
+                  enum: [ultra-low-latency, balanced, availability, maintenance]
+                maxPauseMs:
+                  type: integer
+                  minimum: 1
+                  maximum: 999
+                  description: Tightens the ceiling on the estimated pause for this check or move.
+            status:
+              type: object
+              required: [observedGeneration, phase, reason]
+              properties:
+                observedGeneration: {type: integer, format: int64}
+                phase:
+                  type: string
+                  enum: [Running, Succeeded, Failed, RecoveryRequired, Unknown]
+                reason: {type: string, maxLength: 64}
+                transactionID: {type: string, pattern: '^[0-9a-f]{32}$'}
+                rounds: {type: integer, minimum: 0}
+                deltaMs:
+                  type: integer
+                  format: int64
+                  minimum: 0
+                  description: Latest residual transfer estimate in milliseconds.
+                targetDeltaMs:
+                  type: integer
+                  format: int64
+                  minimum: 1
+                  description: Effective residual transfer target for admission.
+                estimatedPauseMs:
+                  type: integer
+                  format: int64
+                  minimum: 0
+                  description: Estimate from the latest observed pre-copy pass.
+                pauseMs:
+                  type: integer
+                  format: int64
+                  minimum: 0
+                  description: Measured hold-to-activation time from the controller receipt.
+                pauseLimitMs:
+                  type: integer
+                  format: int64
+                  minimum: 1
+                  maximum: 999
+                  description: Effective admission ceiling selected by the host controller.
+                pauseOutcome:
+                  type: string
+                  enum: [preferred, within-limit, over-limit, unknown]
+                  description: Controller assessment of the actual hold, independent of ownership.
+                guardPhase:
+                  type: string
+                  maxLength: 64
+                  description: Phase from which the local guard recovered the transaction.
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: cmotion-operator
+  namespace: cmotion-system
+rules:
+  - apiGroups: [cmotion.blueteam.au]
+    resources: [motionworkloads, migrations]
+    verbs: [get, list]
+  - apiGroups: [cmotion.blueteam.au]
+    resources: [motionworkloads/status, migrations/status]
+    verbs: [get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: cmotion-requester
+  namespace: cmotion-system
+rules:
+  - apiGroups: [cmotion.blueteam.au]
+    resources: [motionworkloads, migrations]
+    verbs: [get, list, watch]
+  - apiGroups: [cmotion.blueteam.au]
+    resources: [migrations]
+    verbs: [create]

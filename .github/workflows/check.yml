@@ -14,4 +14,4 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - run: make check build
+      - run: make check build kubernetes kubernetes-linux

@@ -1,0 +1,18 @@
+[Unit]
+Description=cMotion Kubernetes operator
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+UMask=0077
+LimitCORE=0
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=/usr/local/bin/cmotion-operator --kubeconfig /etc/c4-migrate/operator.kubeconfig --workloads demo
+Restart=on-failure
+RestartSec=10
+KillMode=mixed
+TimeoutStopSec=40min
+
+[Install]
+WantedBy=multi-user.target

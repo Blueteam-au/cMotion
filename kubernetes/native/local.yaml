@@ -1,0 +1,76 @@
+---
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: cmotion-worker-a
+spec:
+  capacity:
+    storage: 64Mi
+  volumeMode: Filesystem
+  accessModes: [ReadWriteOnce]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  local:
+    path: /var/lib/cmotion-lab/worker-a
+  claimRef:
+    namespace: cmotion-lab
+    name: cmotion-worker-a
+  nodeAffinity:
+    required:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - key: kubernetes.io/hostname
+              operator: In
+              values: [worker-a]
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: cmotion-worker-a
+  namespace: cmotion-lab
+spec:
+  accessModes: [ReadWriteOnce]
+  volumeMode: Filesystem
+  storageClassName: ""
+  volumeName: cmotion-worker-a
+  resources:
+    requests:
+      storage: 64Mi
+---
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: cmotion-worker-b
+spec:
+  capacity:
+    storage: 64Mi
+  volumeMode: Filesystem
+  accessModes: [ReadWriteOnce]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  local:
+    path: /var/lib/cmotion-lab/worker-b
+  claimRef:
+    namespace: cmotion-lab
+    name: cmotion-worker-b
+  nodeAffinity:
+    required:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - key: kubernetes.io/hostname
+              operator: In
+              values: [worker-b]
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: cmotion-worker-b
+  namespace: cmotion-lab
+spec:
+  accessModes: [ReadWriteOnce]
+  volumeMode: Filesystem
+  storageClassName: ""
+  volumeName: cmotion-worker-b
+  resources:
+    requests:
+      storage: 64Mi

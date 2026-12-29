@@ -1,0 +1,7 @@
+apiVersion: cmotion.blueteam.au/v1alpha1
+kind: MotionWorkload
+metadata:
+  name: demo
+  namespace: cmotion-system
+spec:
+  nodes: [a, b]

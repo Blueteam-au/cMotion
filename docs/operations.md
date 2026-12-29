@@ -133,12 +133,13 @@ A root-owned, executable local hook on the controller receives one JSON line on 
 
 ## Daily use
 
-Run all commands except validation on the configured controller as root. Timing flags precede `move`. A profile can also precede `check`. Only one operation can own the pair. `status` is a read-only journal query and may run concurrently.
+Run all commands except validation on the configured controller as root. Put flags before the command. Both `check` and `move` accept `--profile` and `--max-pause-ms`. Use the same values for both to preflight the requested budget. Only `move` accepts `--target-delta-ms` and `--disk-verification`. Only one operation can own the pair. The read-only queries `status` and `receipt` may run concurrently.
 
 | Command | Purpose |
 | --- | --- |
 | `validate` | Parse configuration without Docker or a network connection |
 | `status` | Read the recorded owners, intentionally stopped services, active job and last receipt |
+| `receipt ID` | Read a completed receipt by its 32-character transaction ID, or JSON `null` when absent. Active transactions return an error |
 | `health demo` | Check the recorded owner's labels, topology, volume, process, cgroup and readiness |
 | `route demo` | Reapply the ingress route for a verified owner after a proxy restart |
 | `check demo b` | Check compatibility, resources and admission to B while the source keeps serving |
@@ -157,6 +158,12 @@ cmotion status | jq '.last | {phase, policy, rounds, finalForecast, downtime, du
 ```
 
 The runtime stores `state.json` and receipts in `/var/lib/c4-migrate/controller`. The leader's reservation lives at `/var/lib/c4-migrate/worker/active.json` and additional project reservations live under `worker/member-<index>/`. RAM staging lives at `/run/c4-migrate/slot` for single services and `/run/c4-migrate/slot-<index>` for project services in lexical order starting at zero. Never remove a lock, receipt, mount or checkpoint as a recovery shortcut. Archive receipts off-host under the same access controls as the controller.
+
+### Queued requests
+
+The [Kubernetes operator](../kubernetes/README.md) uses two optional flags before the command. `--if-owner NODE/GENERATION` restricts `check` or `move` to an exact recorded source under the controller lock. A guarded `move` also accepts `--transaction-id ID` to correlate a request with its receipt. Supply a fresh 32-character lowercase hexadecimal ID. The controller rejects IDs already present as owners, the last decision or retained receipts. Keep the receipts available for reconciliation. After an uncertain result, inspect `status` and `receipt ID` before taking further action.
+
+An invalid pause budget on a guarded request returns a nonzero exit code and the JSON reason `PauseBudgetUnavailable` on standard output. Full diagnostics go to standard error. Check the host reserves and recent timing history before retrying.
 
 ## Backup and maintenance
 
