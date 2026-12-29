@@ -1,8 +1,48 @@
 # cMotion
 
-cMotion moves a running Docker service or Compose project between NixOS hosts during planned maintenance. It copies memory and volume changes over SSH while the application serves requests. At cutover, it holds new requests until CRIU restores the application and the destination passes its health checks.
+**Live migration for Docker containers and Compose projects on NixOS.**
 
-Across 60 completed moves in [two-host EC2 tests](https://github.com/Blueteam-au/cMotion-testing/blob/main/docs/subsecond-validation.md), the median gap between client responses was **535 ms** and the longest was **764 ms**. Five other attempts ended before cMotion paused traffic. Actual downtime can exceed the [configured budget](docs/design.md#convergence).
+Inspired by [vMotion](https://github.com/Blueteam-au/cMotion-testing/blob/main/docs/vmotion.md), cMotion moves a running application to another host for maintenance, preserving its memory, open files and managed volumes. The [demo service](https://github.com/Blueteam-au/cMotion-testing/blob/main/tests/live/service.py) can write one record on host `a` and the next on `b` without reopening its ledger.
+
+## How it works
+
+1. **Copy while serving.** cMotion copies memory and disk changes over SSH. It estimates the pause after each pass and can decline the move if writes outpace copying.
+2. **Checkpoint and restore.** Your proxy queues new requests and drains backend connections. cMotion uses CRIU to checkpoint and stop the application, then transfers the final changes and restores it on the destination.
+3. **Switch traffic.** After all restored services pass their health checks, the controller [records the new owner](docs/design.md#durable-decision) before releasing traffic. Recovery follows that decision to keep writes on one host.
+
+## What clients experience
+
+On [two EC2 hosts in one availability zone](https://github.com/Blueteam-au/cMotion-testing/blob/main/docs/subsecond-validation.md), **60 of 65 moves completed** across single containers and five-service Compose projects. Five attempts ended before cMotion held traffic. All 52,296 writes passed verification.
+
+| Across completed moves | Median | Longest |
+| --- | ---: | ---: |
+| Total migration time | 5.42 s | 5 min 56 s |
+| Application hold from pause request to activation | 498.5 ms | 783 ms |
+| Gap between the last source response and first destination response | **535 ms** | **764 ms** |
+
+The default [pause budget](docs/design.md#convergence) targets 500 ms and rejects estimates above 999 ms. Actual pauses can be longer. See the [Sydney–Frankfurt trials](https://github.com/Blueteam-au/cMotion-testing/blob/main/docs/freeze-validation.md) for experiments with delayed source exit.
+
+## Workload requirements
+
+This release candidate needs two [compatible x86-64 NixOS hosts](docs/operations.md#eligibility) with rootful Docker, CRIU and SSH. Both must be online. There’s no automatic failover.
+
+- cMotion manages the service or [Compose project](docs/compose.md) as a unit. Existing deployments require a separate import.
+- Each volume needs a single writer. cMotion copies [private ext4 images](docs/design.md#disk-consistency) between hosts, so shared storage is unnecessary.
+- Your application must drain external connections. A [traffic hook](docs/operations.md#handoff-contract) must control all incoming requests.
+
+## Try the demo
+
+In the [two-host lab](https://github.com/Blueteam-au/cMotion-testing/blob/main/tests/live/README.md), start `demo` on `a`. Run as root on the controller using the private IP of `a`.
+
+```sh
+url=http://10.42.0.11:18080/state
+curl -fsSi -w '\n' "$url"
+cmotion check demo b && cmotion move demo b
+curl -fsSi -w '\n' "$url"
+cmotion status
+```
+
+After a successful move, `X-Backend` changes from `a` to `b`. **The startup ID stays the same.** This random value lives in memory and appears first in the response body.
 
 ## Build the CLI
 
@@ -13,15 +53,6 @@ make check build
 ./bin/cmotion --help
 ```
 
-## Move a service
-
-This release candidate is for controlled pilots with [single-writer workloads](docs/operations.md#eligibility). [Configure both hosts](https://github.com/Blueteam-au/cMotion-testing/blob/main/docs/nixos.md) and [start the demo](docs/operations.md#start-the-demo) on `a`. To move it to `b`, run these commands as root on the controller.
-
-```sh
-cmotion check demo b && cmotion move demo b
-cmotion status
-```
-
-[Operator guide](docs/operations.md) · [Compose guide](docs/compose.md) · [How it works](docs/design.md) · [Tests and benchmarks](https://github.com/Blueteam-au/cMotion-testing)
+[NixOS setup](https://github.com/Blueteam-au/cMotion-testing/blob/main/docs/nixos.md) · [Operator guide](docs/operations.md) · [Design](docs/design.md) · [Tests and benchmarks](https://github.com/Blueteam-au/cMotion-testing)
 
 [Apache-2.0](LICENSE) · [NOTICE](NOTICE) · © 2026 Blueteam.au
