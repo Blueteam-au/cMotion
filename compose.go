@@ -28,11 +28,14 @@ type composeProject struct {
 		Name   string `json:"name"`
 		Driver string `json:"driver,omitempty"`
 	} `json:"volumes,omitempty"`
-	Settings map[string]struct {
-		HealthPath string         `json:"healthPath"`
-		MatchBody  bool           `json:"matchBody,omitempty"`
-		Sizes      map[string]int `json:"sizeMiB,omitempty"`
-	} `json:"x-c4-migrate"`
+	Settings       composeSettings `json:"x-cmotion,omitempty"`
+	LegacySettings composeSettings `json:"x-c4-migrate,omitempty"`
+}
+
+type composeSettings map[string]struct {
+	HealthPath string         `json:"healthPath"`
+	MatchBody  bool           `json:"matchBody,omitempty"`
+	Sizes      map[string]int `json:"sizeMiB,omitempty"`
 }
 
 type composeService struct {
@@ -107,8 +110,15 @@ var envName = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z_0-9]*$`)
 var volumeName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 
 func (p *composeProject) compile(name string) (*projectPlan, error) {
-	if !safeName.MatchString(name) || p.Name != name || len(p.Services) < 1 || len(p.Services) > maxServices || len(p.Settings) != len(p.Services) {
-		return nil, fmt.Errorf("expected matching project name, 1..%d services and one x-c4-migrate entry per service", maxServices)
+	entries := p.Settings
+	if p.LegacySettings != nil {
+		if entries != nil {
+			return nil, errors.New("choose one Compose extension, x-cmotion or x-c4-migrate")
+		}
+		entries = p.LegacySettings
+	}
+	if !safeName.MatchString(name) || p.Name != name || len(p.Services) < 1 || len(p.Services) > maxServices || len(entries) != len(p.Services) {
+		return nil, fmt.Errorf("expected matching project name, 1..%d services and one x-cmotion entry per service", maxServices)
 	}
 	if len(p.Networks) != 1 || p.Networks["default"].Name != name+"_default" {
 		return nil, errors.New("only the private project default network is supported")
@@ -117,7 +127,7 @@ func (p *composeProject) compile(name string) (*projectPlan, error) {
 	used := make(map[string]bool)
 	for _, id := range slices.Sorted(maps.Keys(p.Services)) {
 		s := p.Services[id]
-		settings := p.Settings[id]
+		settings := entries[id]
 		if !safeName.MatchString(id) || !s.ReadOnly || (s.Restart != "" && s.Restart != "no") ||
 			s.Entrypoint != nil || (s.Command != nil && len(s.Command) == 0) {
 			return nil, fmt.Errorf("%s: require a valid service name, read_only, default entrypoint and no automatic restart", id)

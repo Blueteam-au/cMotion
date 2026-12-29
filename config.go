@@ -174,6 +174,13 @@ func (c Config) validate() error {
 	return nil
 }
 func (c Config) fingerprint(name string) string {
-	data, _ := json.Marshal([]any{version, helperImage, c.Controller, c.Nodes, c.Workloads[name]})
+	w := c.Workloads[name]
+	if w.Compose != nil && w.Compose.Settings != nil {
+		// Existing owners were recorded using the original Compose field name.
+		p := *w.Compose
+		p.LegacySettings, p.Settings = p.Settings, nil
+		w.Compose = &p
+	}
+	data, _ := json.Marshal([]any{version, helperImage, c.Controller, c.Nodes, w})
 	return fmt.Sprintf("%x", sha256.Sum256(data))
 }

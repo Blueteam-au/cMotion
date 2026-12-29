@@ -1,3 +1,3 @@
-module github.com/Blueteam-au/C4-Migrate
+module github.com/Blueteam-au/cMotion
 
 go 1.25.0

@@ -1,4 +1,4 @@
-// c4-migrate runs one planned handoff at a time. It has no network listener.
+// cmotion runs one planned handoff at a time. It has no network listener.
 package main
 
 import (
@@ -205,7 +205,7 @@ func (c *controller) attempt(ctx context.Context, path string, j Job, dry bool) 
 	}
 }
 
-const usage = `c4-migrate [--config PATH] [--profile NAME] [--target-delta-ms N] [--max-pause-ms N] [--disk-verification readback|stream] COMMAND
+const usage = `cmotion [--config PATH] [--profile NAME] [--target-delta-ms N] [--max-pause-ms N] [--disk-verification readback|stream] COMMAND
   validate                  validate configuration without touching Docker
   status                    read durable controller state
   bootstrap WORKLOAD NODE   create a new managed service and activate it
@@ -223,7 +223,7 @@ const usage = `c4-migrate [--config PATH] [--profile NAME] [--target-delta-ms N]
   worker                    serve one trusted controller over standard I/O`
 
 func cli(args []string, out io.Writer) error {
-	f := flag.NewFlagSet("c4-migrate", flag.ContinueOnError)
+	f := flag.NewFlagSet("cmotion", flag.ContinueOnError)
 	path := f.String("config", "/etc/c4-migrate/config.json", "configuration file")
 	profile := f.String("profile", "", "cutover preset for move or check (ultra-low-latency, balanced, availability, maintenance)")
 	delta := f.Int64("target-delta-ms", 0, "tighter transfer time target for this move")

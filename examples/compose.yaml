@@ -1,6 +1,6 @@
 # A small, read-only demo for rendering and installation on a fresh pair.
 name: catalog
-x-c4-migrate:
+x-cmotion:
   web:
     healthPath: /
     matchBody: true

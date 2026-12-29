@@ -1,6 +1,8 @@
-# C4-Migrate
+# cMotion
 
-Move a running Docker service or a managed Compose project between compatible NixOS hosts. A single controller coordinates CRIU, Docker, ext4 and an external traffic handoff. Memory and disk changes move together until the predicted interruption fits the configured budget.
+Move a running Docker service or a managed Compose project between compatible NixOS hosts. Inspired by [vMotion](docs/vmotion.md), cMotion copies memory and disk changes while the application serves requests. A single controller coordinates CRIU, Docker, ext4 and the traffic handoff when the predicted interruption fits the configured budget.
+
+The command is `cmotion`. Upgrading from C4-Migrate? The [upgrade notes](docs/operations.md#upgrading-from-c4-migrate) cover the command aliases, NixOS options and existing workload state.
 
 **Scope** — planned maintenance of managed, single-writer services on trusted machines. The project is a release candidate for controlled pilots. Qualify the exact service, storage, host pair and ingress before scheduling a production move. Docker classifies [checkpoint and restore as experimental](https://docs.docker.com/reference/cli/docker/checkpoint/).
 
@@ -30,25 +32,25 @@ Read the [operator guide](docs/operations.md) for NixOS setup, traffic handoff, 
 After installation, run these commands as root on the controller. The first `bootstrap` creates a **new** service and a blank private ext4 image. Existing Docker volumes and containers require a separate, application-specific import.
 
 ```sh
-c4-migrate validate
-c4-migrate bootstrap demo a
-c4-migrate health demo
-c4-migrate check demo b
-c4-migrate move demo b
-c4-migrate status
+cmotion validate
+cmotion bootstrap demo a
+cmotion health demo
+cmotion check demo b
+cmotion move demo b
+cmotion status
 ```
 
-A successful `check` verifies admission prerequisites. Each move also checks live convergence. Follow JSON progress on stderr and read the final JSON on stdout. Use `c4-migrate status | jq '.last | {phase, policy, rounds, finalForecast, downtime, durationMs, bytes}'` to see why the last move switched or stopped.
+A successful `check` verifies admission prerequisites. Each move also checks live convergence. Follow JSON progress on stderr and read the final JSON on stdout. Use `cmotion status | jq '.last | {phase, policy, rounds, finalForecast, downtime, durationMs, bytes}'` to see why the last move switched or stopped.
 
 ## Compose projects
 
 See the [Compose guide](docs/compose.md) and [example](examples/compose.yaml) for supported declarations. Render the project once on a trusted workstation. Put the resulting mapping in `workloads` on both hosts, enable `migration.stageStopped` and provision one NixOS `composeSlots` entry per service.
 
 ```sh
-./c4-migrate compose examples/compose.yaml > workloads.json
+./cmotion compose examples/compose.yaml > workloads.json
 ```
 
-Use `c4-migrate bootstrap catalog a` for the first deployment and `c4-migrate move catalog b` to move the entire group. C4 supports a single ingress, private service discovery, dedicated Docker named volumes and host bind mounts. Every member must be ready before activation. Existing standalone Compose deployments need a separate import. See the [multi-service qualification](docs/compose-validation.md) for client timings, data checks and recovery tests.
+Use `cmotion bootstrap catalog a` for the first deployment and `cmotion move catalog b` to move the entire group. cMotion supports a single ingress, private service discovery, dedicated Docker named volumes and host bind mounts. Every member must be ready before activation. Existing standalone Compose deployments need a separate import. See the [multi-service qualification](docs/compose-validation.md) for client timings, data checks and recovery tests.
 
 Five optimized migrations of a five-service project with **64 GiB of application RAM and 80 GiB of files** had maximum gaps of **1.55–1.95 seconds** between successful client writes. The test used three named volumes and two bind mounts. All 17,213 writes were acknowledged. These are measurements from a same-zone pair with local paging and disk change tracking enabled.
 
@@ -65,7 +67,7 @@ The NixOS module defaults to full volume scans and ordinary restore. Two opt-in 
 - `volumeTracking = "verify"` compares Linux dm-era change tracking with full scans. After validation, `"era"` transfers and verifies only dirty 64 KiB blocks following the verified baseline.
 - `lazyRestore = true` uses a pinned CRIU patch and a local page handler. The target already has every page. It can resume before populating its entire address space.
 
-The controller defaults to `migration.diskVerification = "readback"`. To omit the second local disk read for a particular move, use `c4-migrate --disk-verification stream move catalog b`. The receiver always verifies stream checksums and the complete block manifest. Review the [storage trade-off](docs/compose.md#disk-verification) before opting out.
+The controller defaults to `migration.diskVerification = "readback"`. To omit the second local disk read for a particular move, use `cmotion --disk-verification stream move catalog b`. The receiver always verifies stream checksums and the complete block manifest. Review the [storage trade-off](docs/compose.md#disk-verification) before opting out.
 
 For a single-process container, the separate controller option `migration.stageStopped` asks CRIU to leave the restored process stopped. This provides an inspection point between restoration and execution. The controller continues immediately after verifying both sides. The [two-host witness](tests/live/README.md#observe-the-stopped-receiver) holds the process longer for observation.
 
@@ -96,6 +98,7 @@ The CLI needs Go 1.25 or newer and has no third-party Go dependencies. The lab a
 
 ```sh
 make check build
+./cmotion --help
 nix flake check --no-update-lock-file
 nix build --no-update-lock-file
 ```

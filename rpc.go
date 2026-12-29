@@ -104,7 +104,7 @@ func openClient(ctx context.Context, c Config, path, name string) (*client, erro
 		}
 		cmd = exec.CommandContext(ctx, "ssh", "-T", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes",
 			"-oConnectTimeout=8", "-oControlPath=none", "-oClearAllForwardings=yes", "-oForwardAgent=no",
-			"-oServerAliveInterval=5", "-oServerAliveCountMax=3", "--", alias, "c4-migrate", "worker")
+			"-oServerAliveInterval=5", "-oServerAliveCountMax=3", "--", alias, "cmotion", "worker")
 	}
 	cmd.Stderr = os.Stderr
 	out, err := cmd.StdinPipe()
