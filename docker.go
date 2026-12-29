@@ -89,7 +89,11 @@ const label = "au.blueteam.c4-migrate."
 var containerID = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
 func (n *node) find(kind string) (*instance, error) {
-	i, err := inspectContainer(engine, n.name(kind))
+	return n.findContext(context.Background(), kind)
+}
+
+func (n *node) findContext(ctx context.Context, kind string) (*instance, error) {
+	i, err := inspectContainerContext(ctx, engine, n.name(kind))
 	if err != nil || i == nil {
 		return nil, err
 	}

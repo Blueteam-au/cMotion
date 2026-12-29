@@ -15,7 +15,7 @@ Use an isolated pair and a maintenance window for first qualification. The contr
 
 ## Install
 
-**Upgrading from the single-service release** requires updating both peers together to worker protocol 3. Finish any active transaction with its original binaries and configuration first. Check `c4-migrate status` for an empty `active` field, preserve the existing owner state, then update the two hosts. Validate both nodes and check the owner and destination before moving traffic. Plan a maintenance window if the new Docker configuration requires a daemon restart.
+**Upgrade both peers together to worker protocol 4.** Finish any active transaction with its original binaries and configuration first. Check `c4-migrate status` for an empty `active` field, preserve the existing owner state, then update the two hosts. Validate both nodes and check the owner and destination before moving traffic. Plan a maintenance window if the new Docker configuration requires a daemon restart. Existing workload fingerprints are unchanged. Older binaries reject the new receipt fields, so preserve the matching binary and journal together.
 
 1. Pin this private repository at a reviewed commit in the host flake using authenticated Git access. Use the repository's locked nixpkgs for both machines, for example by making the host's `nixpkgs` input follow `c4-migrate/nixpkgs`. Keep the host's hardware configuration, SSH service and network policy in the host flake.
 2. On the controller generate a dedicated Ed25519 key at `/var/lib/c4-migrate/ssh/worker`. Restrict the directory to 0700 and private file to 0600. Obtain B's verified Ed25519 host public key through the provisioning system. The example's `controllerPublicKey` is A's dedicated **public** key and `workerHostKey` is B's SSH host **public** key. Never put the private key in the flake.
@@ -64,15 +64,63 @@ For a project, add up all service limits and allow 128 MiB per service for each 
 
 Enable only on a compatible, tested pair. Apply the same settings to both machines. The accelerated lab uses `lazyRestore = true` with the pinned CRIU patch and `volumeTracking = "era"`. First use `"verify"` to compare the tracker against actual changes under representative write load. Enabling tracking for an existing owner requires a maintenance stop and cold start. Changing between `"verify"` and `"era"` retains the same dm-era mapping. Stop services before switching Docker runtime configuration.
 
-The [design notes](design.md) cover the data integrity assumptions and vMotion-style timing policy. Never mix releases or change the ingress hook partway through a job. The default timing policy admits estimates up to four seconds. Shorter service objectives require measuring the reserve and setting `migration.overheadMs` and `migration.maxPauseMs` appropriately. A low transfer target alone cannot guarantee a short outage.
+The [design notes](design.md) cover the data integrity assumptions and vMotion-style timing policy. Never mix releases or change the ingress hook partway through a job. The default policy prefers 500 ms from the start of the hold through activation acknowledgement and refuses estimates above 999 ms. Check `last.durationMs.holdToActivate` and the client trace for actual interruptions. Measure `drainMs` and `overheadMs` under realistic load before relying on these settings. Preserve time for the journal and activation. An admission estimate cannot guarantee the result.
+
+For an upgrade, finish outstanding jobs on the existing release first. Replace old limits at or above 1,000 ms in the configuration on both hosts. The new code can reconcile older active journal entries. Migration policy is outside the workload fingerprint. Select a [timing profile](design.md#convergence) in configuration or run `c4-migrate --profile balanced move demo b`. Use `ultra-low-latency` when an estimate over 500 ms must be refused.
 
 Set `migration.stageStopped` in the controller JSON for an extra stop-and-verify step. In the Nix pair example set `migration.stageStopped = true;`. Use only for single-process services. Multiple threads are supported within that process. Qualify the exact runtime with the lab before enabling this mode. Include its additional checks in `overheadMs`. The controller sends `SIGCONT` itself. Never signal a staged receiver manually.
 
 Disk readback defaults to enabled. For one migration, `c4-migrate --disk-verification stream move demo b` retains the transfer checksums and synchronization but omits an independent read of the destination. Use `--disk-verification readback` to explicitly restore that check for a move. The [verification guide](compose.md#disk-verification) explains the two settings, receipt counters and residual risks for both project and single-service moves.
 
+### Migration tuning
+
+On a bandwidth-limited link, try `"compressFinalMemory": true` in `migration` on both hosts. Compare `bytes.memory-final-wire` to `bytes.memory-final`, and compare the actual `durationMs.transfer-final` and client gaps in both directions. [Final memory compression](design.md#final-memory-compression) is disabled by default. It costs CPU and temporary memory during the hold. On a fast link or with incompressible data it can slow the move. Recheck the link and the actual workload before enabling it routinely.
+
+For a measured example, the [850 Mbit/s write-heavy trials](subsecond-validation.md#convergence-at-850-mbits) used the controls below without huge-page selection, plus `"profile": "maintenance"`, `"targetDeltaMs": 300`, `"overheadMs": 475` and `"compressFinalMemory": true`. The total ceiling stayed at 999 ms. The two moves spent more than five minutes copying live data, beyond the progressive default of 300 seconds. Set `maxSeconds` to cover the live passes your link can support. It is independent of `maxPauseMs`. During pacing this sequential writer's throughput fell by about 80%. Check whether the application can tolerate that reduction before using this setting.
+
+The optional controls below are disabled by default. Add the applicable fields inside the existing `migration` object. This example targets the [huge Compose lab](../tests/live/compose.md#combined-migration-policy). Its values are starting points for measurement. Only the named services receive memory advice. Forecast enforcement, pacing and the guard apply to all live moves under this controller policy.
+
+```json
+{
+  "migration": {
+    "stageStopped": true,
+    "forecastLeadMs": 75,
+    "profile": "availability",
+    "maxRounds": 16,
+    "maxSeconds": 1200,
+    "paceDelayMs": 50,
+    "paceMaxDelayMs": 250,
+    "paceLeaseMs": 30000,
+    "maxLatencyMs": 350,
+    "maxInFlight": 32,
+    "autoRecover": true,
+    "hugePageMiB": {
+      "huge.alpha": 16384, "huge.bravo": 16384,
+      "huge.charlie": 16384, "huge.delta": 16384
+    }
+  }
+}
+```
+
+- **Forecasts.** Start with `forecastLeadMs` omitted or zero. Compare `last.finalForecast` with `last.bytes`, `last.durationMs` and client traces. Set 1–60,000 ms to allow for additional write time before the source stops and enforce the projected transfer and pause budgets. Start with measured drain and probe time. C4 recalculates after readiness and again using actual elapsed time after draining. See [forecast details](design.md#predicting-the-final-delta).
+- **Pacing.** Enable `paceDelayMs` only with a compatible [handoff hook](#handoff-contract). Choose 1–250 ms per incoming write. A single `paceDelayMs` enables one paced pass. Add `paceMaxDelayMs` at or above the initial delay to enable progressive pacing, up to 250 ms. The default lease is 5,000 ms. A custom `paceLeaseMs` must be 100–30,000 ms and at least the largest delay. C4 skips pacing unless the budget has room for both a paced round and a subsequent sample. Measure latency and throughput throughout the job. This control cannot solve an allocator dirtying untouched mappings, insufficient staging space or autonomous background writes.
+- **Application feedback.** Progressive pacing requires `observe`. Set either `maxLatencyMs` or `maxInFlight` to request the same health checks without progressive pacing. The other threshold defaults to 350 ms or 32 outstanding requests. The latency limit must exceed the largest delay and stay below 1,000 ms. In-flight limits range from 1 to 65,535. A delayed request still adds to client latency. Check that pacing actually reduces incoming writes for this application. Clients that submit on a fixed schedule can continue building a queue.
+- **Huge pages.** Set `hugePageMiB` on both hosts. Use a workload name for a single container or `project.service` for Compose. Each value specifies the exact size of **one** stable application mapping, in whole multiples of 2 MiB within the container limit. The application must opt that mapping into `MADV_HUGEPAGE` and keep its address range stable during preparation. C4 requires a fully resident, aligned, private anonymous mapping. A missing or ambiguous mapping fails preflight. Never select mutable allocator arenas. Verify the kernel and worker permissions for [process_madvise](https://man7.org/linux/man-pages/man2/process_madvise.2.html) and [MADV_COLLAPSE](https://man7.org/linux/man-pages/man2/madvise.2.html). The read-only `check` cannot guarantee successful promotion. Memory compaction can consume bandwidth and cause application latency. Any failed or incomplete preparation cancels before ingress hold. Previous promotions can remain in place.
+- **Recovery.** Set `autoRecover` only after validating the local systemd service, SSH access and hook behavior described below.
+
+### Controller recovery guard
+
+With `autoRecover = true`, a live move starts a transient systemd service on the same controller after successful checks. The move requires a readiness acknowledgement before reserving workers. The service waits for the controller lock. A paused or hung controller retains that lock. On normal completion the service exits without contacting either host.
+
+After controller process death or an unresolved exit, the guard acquires the lock, reloads the journal and checks the exact job, policy opt-in, hook path and workload identity. It follows the same durable decision as `recover`. It retries busy worker handshakes with bounded backoff under a three-minute recovery context. It never authorizes RAM loss, chooses a new owner or runs on a second host. A host reboot loses the transient service. Guard failure, a lost checkpoint or an unreachable peer may still require manual recovery.
+
+The guard runs as root under systemd with the packaged runtime paths. Configure SSH keys, known hosts and hooks for non-interactive operation without a login shell or agent. On a guarded job the hook inherits the controller lock on descriptor 3. Keep it open for the synchronous hook invocation and close it in any long-lived child. A leaked descriptor delays recovery. The hook must enforce its own timeout even if its parent dies.
+
+Inspect `c4-migrate status` and `journalctl -u c4-migrate-guard-<id>.service`. The receipt carries `guardPhase` and `durationMs.guardConnect` after successful guarded recovery. If the job remains active when the guard exits, follow [incident recovery](#incident-recovery). A CLI error alone does not establish the final owner.
+
 ## Handoff contract
 
-A root-owned, executable local hook on the controller receives one JSON line on stdin and writes one acknowledgement on stdout. Keep the hook and its parent directories under root control. The controller checks file ownership and rejects group or world write permission before invocation. The eight-second timeout bounds each invocation. Use a much shorter internal timeout appropriate to the service budget. Diagnostics go to stderr. The maximum acknowledgement is 4 KiB. Unrecognized fields or a mismatched acknowledgement cause failure.
+A root-owned, executable local hook on the controller receives one JSON line on stdin and writes one acknowledgement on stdout. Keep the hook and its parent directories under root control. The controller checks file ownership and rejects group or world write permission before invocation. The timeout is one second for observation and eight seconds for other hooks. Use a much shorter internal timeout appropriate to the service budget. Diagnostics go to stderr. The maximum acknowledgement is 4 KiB. Unrecognized fields or a mismatched acknowledgement cause failure.
 
 ```json
 {"version":1,"id":"0123456789abcdef0123456789abcdef","workload":"demo","event":"hold","source":"a","target":"b","node":"a","address":"10.42.0.11","port":8080}
@@ -84,12 +132,15 @@ A root-owned, executable local hook on the controller receives one JSON line on 
 
 - `hold` must block or queue new requests and wait until all old backend requests and connections have drained. Return success only after confirming the gate. Reject unsafe drains. Keep the gate closed until activation and provision queue limits and client timeouts for the full interruption.
 - `activate` must atomically select the specified `node` and release the queue. It can select the original source during rollback. Always use `node`, `address` and `port`. For actions on a single existing owner and bootstrap, `source` can be empty. Bootstrap can activate directly. `stop` intentionally holds until a later cold start.
+- `observe` adds `healthPath` for the source or published service and `maxInFlight` for its concurrency limit. When the queue alone exceeds the limit, report an unhealthy source and the measured backlog immediately. Confirm the route, check application health and return the standard acknowledgement plus `healthy` (boolean), `latencyMs` and `inFlight` (nonnegative integers). The lab combines a fresh HTTP probe with the backend session and queue counts. It takes the larger of the probe duration and the [HAProxy average session time](https://docs.haproxy.org/3.2/management.html#9.1). The client trace independently checks tail latency.
+- `pace` adds `delayMs` and `leaseMs`. Delay new writes on the source only while the lease is live. Expiry must work independently of C4. Recheck the current route after waiting. `unpace` clears the delay for that job, including for requests already waiting. Otherwise a client can pay the entire write delay plus the cutover. The lab proxy rechecks every 10 ms and never extends a request's original deadline. A move needs a confirmed release before holding traffic. Recovery can repeat `unpace`.
+- In single-pass mode, use the usual acknowledgement. In progressive mode both calls also carry a positive `round`. Echo that number in both acknowledgements and the installed `delayMs` in the `pace` acknowledgement. A later round replaces the old lease. Reject stale or conflicting updates. Retries for the same job and round must never extend expiry or revive a released lease. If a replacement reply is lost, release for that round must also clear any earlier lease for the same job.
 - Each call must be safe to repeat with the same transaction, event and node. The proxy may have acted even if its acknowledgement was lost. Serialize effects and reject stale requests so that a delayed hook cannot undo a newer decision. On proxy restart start closed and reconcile through the controller.
 - Never acknowledge based solely on accepting an asynchronous request. Verify the actual route or gate first. For a runnable development example see [the HAProxy lab](../tests/live/README.md). The project does not implement a production ingress or change NetBird.
 
 ## Daily use
 
-Run all commands except validation on the configured controller as root. Any timing flags must precede `move`. Only one operation can own the pair. `status` is a read-only journal query and may run concurrently.
+Run all commands except validation on the configured controller as root. Timing flags precede `move`. A profile can also precede `check`. Only one operation can own the pair. `status` is a read-only journal query and may run concurrently.
 
 | Command | Purpose |
 | --- | --- |

@@ -9,38 +9,43 @@ import (
 	"os"
 	"os/exec"
 	"sort"
+	"syscall"
 	"time"
 )
 
 type hello struct {
-	SkipReadback      bool   `json:"skipReadback,omitempty"`
-	Service           string `json:"service,omitempty"`
-	BaselineDiskMiBPS int64  `json:"baselineDiskMiBps,omitempty"`
-	Cold              bool   `json:"coldStart,omitempty"`
-	StageStopped      bool   `json:"stageStopped,omitempty"`
-	Version           int    `json:"version"`
-	ID                string `json:"id"`
-	Name              string `json:"workload"`
-	Source            Owner  `json:"source"`
-	Target            Owner  `json:"target"`
+	CompressFinalMemory bool   `json:"compressFinalMemory,omitempty"`
+	SkipReadback        bool   `json:"skipReadback,omitempty"`
+	Service             string `json:"service,omitempty"`
+	BaselineDiskMiBPS   int64  `json:"baselineDiskMiBps,omitempty"`
+	Cold                bool   `json:"coldStart,omitempty"`
+	StageStopped        bool   `json:"stageStopped,omitempty"`
+	Version             int    `json:"version"`
+	ID                  string `json:"id"`
+	Name                string `json:"workload"`
+	Source              Owner  `json:"source"`
+	Target              Owner  `json:"target"`
 }
 
 type client struct {
-	cmd *exec.Cmd
-	in  *bufio.Reader
-	out io.WriteCloser
+	cmd   *exec.Cmd
+	in    *bufio.Reader
+	out   io.WriteCloser
+	local bool
 }
 type cluster struct {
-	clients        map[string]*client
-	source, target string
-	spec           Workload
-	mounts         []projectMount
+	compressFinalMemory bool
+	clients             map[string]*client
+	source, target      string
+	spec                Workload
+	mounts              []projectMount
 }
 
 func dial(ctx context.Context, c Config, configFile string, j Job) (endpoints, error) {
 	h := hello{Cold: j.Cold || j.Stop, StageStopped: j.Policy != nil && j.Policy.StageStopped,
 		Version: workerProtocol, ID: j.ID, Name: j.Name, Source: j.From, Target: j.To}
 	if j.Policy != nil {
+		h.CompressFinalMemory = j.Policy.CompressFinalMemory
 		h.BaselineDiskMiBPS = j.Policy.BaselineDiskMiBPS
 		h.SkipReadback = j.Policy.DiskVerification == "stream"
 	}
@@ -56,6 +61,7 @@ func dial(ctx context.Context, c Config, configFile string, j Job) (endpoints, e
 func connectMember(ctx context.Context, c Config, configFile string, h hello, m member) (endpoints, error) {
 	h.Service = m.name
 	e := &cluster{clients: map[string]*client{}, source: h.Source.Node, target: h.Target.Node, spec: m.spec, mounts: m.mounts}
+	e.compressFinalMemory = h.CompressFinalMemory
 	nodes := []string{e.target}
 	if e.source != "" {
 		nodes = append(nodes, e.source)
@@ -87,6 +93,7 @@ func openClient(ctx context.Context, c Config, path, name string) (*client, erro
 			return nil, err
 		}
 		cmd = exec.CommandContext(ctx, exe, "--config", path, "worker")
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	} else {
 		alias := c.Nodes[name].SSH
 		if !safeSSH.MatchString(alias) {
@@ -106,10 +113,15 @@ func openClient(ctx context.Context, c Config, path, name string) (*client, erro
 		out.Close()
 		return nil, err
 	}
+	if name == c.Node {
+		// Leave the worker holding its slot lock until an in-flight runc
+		// or Docker operation is finished, just as on controller death.
+		cmd.Cancel = func() error { return errors.Join(out.Close(), in.Close()) }
+	}
 	if err = cmd.Start(); err != nil {
 		return nil, err
 	}
-	return &client{cmd, bufio.NewReaderSize(in, maxMessage), out}, nil
+	return &client{cmd, bufio.NewReaderSize(in, maxMessage), out, name == c.Node}, nil
 }
 func (c *client) response() (Reply, error) {
 	var reply Reply
@@ -117,7 +129,10 @@ func (c *client) response() (Reply, error) {
 		return Reply{}, fmt.Errorf("worker disconnected: %w", err)
 	}
 	if reply.Error != "" {
-		return Reply{}, errors.New(reply.Error)
+		if reply.Busy {
+			return reply, fmt.Errorf("%s: %w", reply.Error, errWorkerBusy)
+		}
+		return reply, errors.New(reply.Error)
 	}
 	return reply, nil
 }
@@ -138,6 +153,10 @@ func (e *cluster) close() {
 		select {
 		case <-done:
 		case <-time.After(5 * time.Second):
+			if c.local {
+				_ = c.cmd.Cancel()
+				continue
+			}
 			_ = c.cmd.Process.Kill()
 			<-done
 		}
@@ -150,7 +169,7 @@ func (e *cluster) call(node string, r Request) (Reply, error) {
 	}
 	rep, err := c.request(r)
 	if err != nil {
-		return Reply{}, fmt.Errorf("%s %s: %w", node, r.Op, err)
+		return rep, fmt.Errorf("%s %s: %w", node, r.Op, err)
 	}
 	return rep, nil
 }
@@ -171,7 +190,7 @@ func (e *cluster) copy(r Request) (stats, error) {
 	} else if len(e.mounts) > 0 {
 		limit = int64(e.mounts[r.Mount].volume.SizeMiB) * mib
 	}
-	s, err := relay(src.in, dst.out, limit)
+	s, err := relayStream(src.in, dst.out, limit, e.compressFinalMemory && r.Layer == "memory" && r.Final)
 	if err != nil {
 		return s, fmt.Errorf("%s stream interrupted: %w", r.Layer, err)
 	}
@@ -196,7 +215,7 @@ func serve(cfg Config, base string, input io.Reader, out io.Writer) error {
 	}
 	n, err := newNode(cfg, base, h)
 	if err != nil {
-		return writeLine(out, Reply{Error: err.Error()})
+		return writeLine(out, Reply{Error: err.Error(), Busy: errors.Is(err, syscall.EWOULDBLOCK)})
 	}
 	defer n.lock.Close()
 	if err := writeLine(out, Reply{Identity: cfg.Node}); err != nil {
@@ -233,7 +252,8 @@ func serve(cfg Config, base string, input io.Reader, out io.Writer) error {
 		} else {
 			reply, err = n.handle(r)
 			if err != nil {
-				return writeLine(out, Reply{Error: err.Error()})
+				reply.Error = err.Error()
+				return writeLine(out, reply)
 			}
 		}
 		if err = writeLine(out, reply); err != nil {

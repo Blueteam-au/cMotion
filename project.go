@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -90,11 +91,13 @@ func (e *projectEndpoints) call(node string, r Request) (Reply, error) {
 		slices.Reverse(batches)
 	}
 	digests := make([][2]string, len(e.all))
+	replies := make([]Reply, len(e.all))
 	for level, batch := range batches {
 		if err := parallel(len(batch), func(k int) error {
 			i := batch[k]
 			m := e.plan.members[i]
 			reply, err := e.peers[i].call(node, r)
+			replies[i] = reply
 			if err == nil && level+1 < len(batches) && r.Op != "shutdown" {
 				_, err = e.peers[i].call(node, Request{Op: "probe"})
 			}
@@ -115,7 +118,7 @@ func (e *projectEndpoints) call(node string, r Request) (Reply, error) {
 			}
 			return nil
 		}); err != nil {
-			return Reply{}, err
+			return mergeTraces(replies), err
 		}
 	}
 	// Bind each digest to its service name and keep the ordering stable.
@@ -127,40 +130,92 @@ func (e *projectEndpoints) call(node string, r Request) (Reply, error) {
 		}
 		return Reply{Compatibility: digest}, nil
 	}
-	return Reply{}, nil
+	return mergeTraces(replies), nil
+}
+
+func mergeTraces(replies []Reply) (result Reply) {
+	for _, rep := range replies {
+		if rep.HugePages != nil {
+			if result.HugePages == nil {
+				result.HugePages = make(map[string]HugePageTrace)
+			}
+			maps.Copy(result.HugePages, rep.HugePages)
+		}
+		if rep.Stops != nil {
+			if result.Stops == nil {
+				result.Stops = make(map[string]StopTrace)
+			}
+			maps.Copy(result.Stops, rep.Stops)
+		}
+	}
+	return result
+}
+
+func (e *projectEndpoints) copyMember(i int, r Request) (out stats, err error) {
+	m := e.plan.members[i]
+	count := 1
+	if r.Layer == "disk" {
+		count = len(m.mounts)
+	}
+	for mount := range count {
+		req := r
+		req.Mount = mount
+		s, err := e.peers[i].copy(req)
+		out.Bytes += s.Bytes
+		out.saved += s.saved
+		out.Files += s.Files
+		out.Elapsed += s.Elapsed
+		out.Payload += s.Payload
+		out.ReadbackBytes += s.ReadbackBytes
+		out.ReadbackMS += s.ReadbackMS
+		if err != nil {
+			return out, fmt.Errorf("service %s %s %d: %w", m.name, r.Layer, mount, err)
+		}
+	}
+
+	return out, nil
 }
 
 func (e *projectEndpoints) copy(r Request) (stats, error) {
 	start := time.Now()
 	per := make([]stats, len(e.all))
 	err := parallel(len(e.all), func(i int) error {
-		m := e.plan.members[i]
-		count := 1
-		if r.Layer == "disk" {
-			count = len(m.mounts)
-		}
-		for mount := range count {
-			req := r
-			req.Mount = mount
-			s, err := e.peers[i].copy(req)
-			per[i].Bytes += s.Bytes
-			per[i].Files += s.Files
-			per[i].Elapsed += s.Elapsed
-			per[i].Payload += s.Payload
-			per[i].ReadbackBytes += s.ReadbackBytes
-			per[i].ReadbackMS += s.ReadbackMS
-			if err != nil {
-				return fmt.Errorf("service %s %s %d: %w", m.name, r.Layer, mount, err)
-			}
-		}
-		return nil
+		s, err := e.copyMember(i, r)
+		per[i] = s
+		return err
 	})
-	total := stats{Elapsed: time.Since(start), members: make(map[string]memberStats)}
+	total := e.aggregate(r.Layer, per)
+	total.Elapsed = time.Since(start)
+	return total, err
+}
+
+// Each worker owns a separate stream. As soon as a member's disks are
+// verified it can stage its memory, including the diskless members at
+// time zero. Join every stream before the project fence and restore.
+func (e *projectEndpoints) finalTransfers(round int) (stats, stats, error) {
+	disks, memories := make([]stats, len(e.all)), make([]stats, len(e.all))
+	err := parallel(len(e.all), func(i int) error {
+		disk, err := e.copyMember(i, Request{Layer: "disk", Round: round, Final: true})
+		disks[i] = disk
+		if err != nil {
+			return err
+		}
+		memory, err := e.copyMember(i, Request{Layer: "memory", Round: round, Final: true})
+		memories[i] = memory
+		return err
+	})
+	return e.aggregate("disk", disks), e.aggregate("memory", memories), err
+}
+
+func (e *projectEndpoints) aggregate(layer string, per []stats) stats {
+	total := stats{members: make(map[string]memberStats)}
 	for i, s := range per {
-		if r.Layer == "disk" && len(e.plan.members[i].mounts) == 0 {
+		if layer == "disk" && len(e.plan.members[i].mounts) == 0 {
 			continue
 		}
+		total.Elapsed = max(total.Elapsed, s.Elapsed)
 		total.Bytes += s.Bytes
+		total.saved += s.saved
 		total.Files += s.Files
 		// Parallel services finish at different times. The wall clock and
 		// slowest stream, not a sum of concurrent timings, govern admission.
@@ -169,5 +224,5 @@ func (e *projectEndpoints) copy(r Request) (stats, error) {
 		total.ReadbackMS = max(total.ReadbackMS, s.ReadbackMS)
 		total.members[e.plan.members[i].name] = memberStats{Bytes: s.Bytes, ElapsedMS: ms(s.Elapsed), PayloadMS: ms(s.Payload), ReadbackBytes: s.ReadbackBytes, ReadbackMS: s.ReadbackMS}
 	}
-	return total, err
+	return total
 }

@@ -52,11 +52,12 @@ func writeLine(out io.Writer, v any) error {
 }
 
 type packet struct {
-	File   string `json:"file,omitempty"`
-	Offset int64  `json:"offset,omitempty"`
-	Length int64  `json:"length,omitempty"`
-	End    bool   `json:"end,omitempty"`
-	Root   string `json:"root,omitempty"`
+	DeflatedBytes int64  `json:"deflatedBytes,omitempty"`
+	File          string `json:"file,omitempty"`
+	Offset        int64  `json:"offset,omitempty"`
+	Length        int64  `json:"length,omitempty"`
+	End           bool   `json:"end,omitempty"`
+	Root          string `json:"root,omitempty"`
 }
 
 // Up to a million disk headers per volume share these two wire forms.
@@ -99,6 +100,7 @@ func readPacket(in *bufio.Reader) (packet, []byte, error) {
 }
 
 type stats struct {
+	saved                     int64
 	floorMS                   int64
 	ReadbackBytes, ReadbackMS int64
 	members                   map[string]memberStats
@@ -140,6 +142,10 @@ func receiveFile(in io.Reader, w io.Writer, n int64, buf []byte) error {
 	if err != nil {
 		return err
 	}
+	return checkImageSum(in, sum)
+}
+
+func checkImageSum(in io.Reader, sum [32]byte) error {
 	var digest [32]byte
 	if _, err := io.ReadFull(in, digest[:]); err != nil {
 		return err
@@ -151,6 +157,10 @@ func receiveFile(in io.Reader, w io.Writer, n int64, buf []byte) error {
 }
 
 func relay(in *bufio.Reader, out io.Writer, limit int64) (stats, error) {
+	return relayStream(in, out, limit, false)
+}
+
+func relayStream(in *bufio.Reader, out io.Writer, limit int64, compressed bool) (stats, error) {
 	var s stats
 	// Tracked disks have up to a million 64 KiB frames. Reuse one buffer
 	// and forward each payload and its checksum with a single write.
@@ -163,6 +173,10 @@ func relay(in *bufio.Reader, out io.Writer, limit int64) (stats, error) {
 		}
 		if p.Length < 0 || p.Length > limit-s.Bytes || s.Files > (65536*mib)/eraBlockBytes {
 			return s, errors.New("invalid stream length")
+		}
+		payload, err := p.payloadSize(compressed)
+		if err != nil {
+			return s, err
 		}
 		if raw != nil {
 			if n, err := out.Write(raw); err != nil {
@@ -177,7 +191,7 @@ func relay(in *bufio.Reader, out io.Writer, limit int64) (stats, error) {
 			return s, nil
 		}
 		t := time.Now()
-		size := p.Length + sha256.Size
+		size := payload + sha256.Size
 		if size <= capacity {
 			if buf == nil {
 				buf = make([]byte, capacity)
@@ -195,6 +209,7 @@ func relay(in *bufio.Reader, out io.Writer, limit int64) (stats, error) {
 		}
 		s.Payload += time.Since(t)
 		s.Bytes += p.Length
+		s.saved += p.Length - payload
 		s.Files++
 	}
 }
@@ -202,6 +217,10 @@ func relay(in *bufio.Reader, out io.Writer, limit int64) (stats, error) {
 var fileName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,199}$`)
 
 func sendImages(dir string, out io.Writer) error {
+	return writeImages(dir, out, false)
+}
+
+func writeImages(dir string, out io.Writer, compressed bool) error {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return err
@@ -223,7 +242,12 @@ func sendImages(dir string, out io.Writer) error {
 		if err != nil {
 			return err
 		}
-		err = sendFile(out, packet{File: n, Length: info.Size()}, f, buf)
+		p := packet{File: n, Length: info.Size()}
+		if compressed && p.Length >= minDeflateImage && p.Length <= maxDeflateImage {
+			err = sendCompressed(out, p, f, buf)
+		} else {
+			err = sendFile(out, p, f, buf)
+		}
 		f.Close()
 		if err != nil {
 			return err
@@ -232,6 +256,10 @@ func sendImages(dir string, out io.Writer) error {
 	return writeLine(out, packet{End: true})
 }
 func recvImages(dir string, in *bufio.Reader, limit int64) error {
+	return readImages(dir, in, limit, false)
+}
+
+func readImages(dir string, in *bufio.Reader, limit int64, compressed bool) error {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
@@ -240,6 +268,9 @@ func recvImages(dir string, in *bufio.Reader, limit int64) error {
 	for n := 0; n < 100000; n++ {
 		var p packet
 		if err := line(in, &p); err != nil {
+			return err
+		}
+		if _, err := p.payloadSize(compressed); err != nil {
 			return err
 		}
 		if p.End {
@@ -255,7 +286,11 @@ func recvImages(dir string, in *bufio.Reader, limit int64) error {
 		if err != nil {
 			return err
 		}
-		err = receiveFile(in, f, p.Length, buf)
+		if p.DeflatedBytes != 0 {
+			err = receiveCompressed(in, f, p, buf)
+		} else {
+			err = receiveFile(in, f, p.Length, buf)
+		}
 		closeErr := f.Close()
 		if err != nil {
 			return err
@@ -563,6 +598,12 @@ func (d *diskCopy) send(final bool, out io.Writer) error {
 		if final && changed && d.dirty != nil && (len(d.dirty) != len(d.sums) || d.dirty[i] == 0) {
 			return fmt.Errorf("change tracking missed block %d", i)
 		}
+		// Verify mode scans everything. Advance the shadow copy only on
+		// blocks a selective scan would have visited. An unreported live
+		// change therefore remains visible to the final offline audit.
+		if !final && d.baseline != nil && len(d.dirty) == len(d.sums) && d.dirty[i] != 0 {
+			d.baseline[i] = sum
+		}
 		if d.sums[i] == sum {
 			return nil
 		}
@@ -607,7 +648,7 @@ func (d *diskCopy) receiveOn(final bool, in *bufio.Reader, device *os.File) erro
 	}
 	f := raw
 	if device != nil {
-		if !final || !incremental || !d.selective {
+		if !incremental || !d.selective {
 			return errors.New("unexpected mapped disk pass")
 		}
 		f = device
@@ -648,6 +689,9 @@ func (d *diskCopy) receiveOn(final bool, in *bufio.Reader, device *os.File) erro
 		p, _, err := readPacket(in)
 		if err != nil {
 			return err
+		}
+		if p.DeflatedBytes != 0 {
+			return errors.New("unexpected compressed disk frame")
 		}
 		if p.End {
 			if p.Root != d.root() {

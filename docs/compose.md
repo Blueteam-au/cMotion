@@ -36,9 +36,11 @@ volumeTracking = "era";
 stagingMiB = 4608;
 migration = {
   stageStopped = true;
-  targetDeltaMs = 100;
-  maxPauseMs = 4500;
-  overheadMs = 2200;
+  profile = "availability";
+  preferredPauseMs = 500;
+  maxPauseMs = 999;
+  drainMs = 50;
+  overheadMs = 500;
   maxSeconds = 1200;
   diskVerification = "readback";
 };
@@ -76,7 +78,7 @@ For an offline backup, stop the **whole** project through C4 and verify the main
 
 1. Reserve the workers for the whole project. Each service has its own SSH stream, CRIU image chain, Docker network holder, restore runtime and optional local page handler. The holders provide service aliases while keeping the application network namespaces replaceable.
 2. Transfer memory and disk changes in parallel across services. A service transfers its multiple disks in order. Measure the wall time of the parallel group, include the slowest disk payload, and repeat until the configured budgets admit the cutover. If the group fails admission, leave ingress on the source.
-3. Drain once. Checkpoint all workers, fence every old process and unmount every source disk. Verify the final transfers. CRIU saves connection-tracking records even for an external network namespace. C4 keeps the old namespace's NAT records out of both restore trees so Docker's new resolver port is used.
+3. Drain once. Checkpoint all workers, fence every old process and unmount every source disk. Each worker sends its disks and then its memory without waiting for slower members. Join and verify all final transfers before restore. CRIU saves connection-tracking records even for an external network namespace. C4 keeps the old namespace's NAT records out of both restore trees so Docker's new resolver port is used.
 4. Restore all candidates stopped. Verify every task's stopped state, recheck the source fence, and resume the group. Probe all services before durably committing the owner and asking the hook to activate it. One failed restore or probe blocks the entire switch.
 5. If interrupted, use `c4-migrate status` and `c4-migrate recover`. Before commit, fence and discard all candidates before resuming any source. After commit, recovery drives activation and cleanup forward. If a peer is unreachable, keep ingress held until ownership is confirmed. The [recovery guide](operations.md) describes the explicit RAM-loss path.
 

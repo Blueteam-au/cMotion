@@ -16,7 +16,7 @@ import (
 
 const (
 	version        = 1
-	workerProtocol = 3
+	workerProtocol = 4
 	maxMessage     = 64 << 10
 	mib            = 1 << 20
 	helperImage    = "python@sha256:3ed2b2d6f92e4b4fce1ae0ea0e6759f05799626387ec288962e947565ab7d3dc"
@@ -138,6 +138,7 @@ func (c Config) validate() error {
 		}
 	}
 	ports := map[int]bool{}
+	limits := map[string]int{}
 	for name, w := range c.Workloads {
 		if w.Compose != nil {
 			if !c.Migration.StageStopped {
@@ -152,13 +153,23 @@ func (c Config) validate() error {
 			}
 			w.project = plan
 			c.Workloads[name] = w
+			for _, m := range plan.members {
+				limits[name+"."+m.name] = m.spec.MemoryMiB
+			}
 		} else if err := w.validate(); err != nil {
 			return fmt.Errorf("%s: %w", name, err)
+		} else {
+			limits[name] = w.MemoryMiB
 		}
 		if !safeName.MatchString(name) || ports[w.ingressPort()] {
 			return fmt.Errorf("invalid workload name or duplicate port for %q", name)
 		}
 		ports[w.ingressPort()] = true
+	}
+	for key, size := range c.Migration.HugePageMiB {
+		if size > limits[key] {
+			return fmt.Errorf("hugePageMiB for %q exceeds the memory limit or names an unknown service", key)
+		}
 	}
 	return nil
 }

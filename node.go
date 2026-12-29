@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +14,8 @@ import (
 )
 
 type node struct {
+	hugeMiB             int
+	pagesPrepared       bool
 	project             *projectPlan
 	member              *member
 	mountSpec           *projectMount
@@ -31,18 +34,19 @@ type node struct {
 	diskReady           bool
 	round               int
 	diskRound           int
-	epoch               uint64
+	epoch, nextEpoch    uint64
 	admitted            bool
 	memoryReady         bool
 	coldBoot            bool
 	stagedID            string
+	checkpointedID      string
 }
 
 func validGeneration(h hello) bool {
 	if h.BaselineDiskMiBPS < 0 || h.BaselineDiskMiBPS > maxBaselineRate {
 		return false
 	}
-	if h.StageStopped && (h.Cold || h.Source.Node == "") {
+	if (h.StageStopped || h.CompressFinalMemory) && (h.Cold || h.Source.Node == "") {
 		return false
 	}
 	if h.Cold {
@@ -77,6 +81,7 @@ func newNode(c Config, base string, h hello) (*node, error) {
 	if err := n.initMember(w, dir); err != nil {
 		return nil, err
 	}
+	n.hugeMiB = c.Migration.HugePageMiB[n.memberKey()]
 	if err := n.openSlot(dir); err != nil {
 		if n.lock != nil {
 			n.lock.Close()
@@ -265,8 +270,8 @@ func (n *node) handle(r Request) (Reply, error) {
 				return Reply{}, errors.New("source backlogged after pre-copy")
 			}
 		}
-		if !n.source && n.project != nil {
-			if err := n.eachDisk((*node).prepareDevice); err != nil {
+		if !n.source {
+			if err := n.eachDisk((*node).checkDevice); err != nil {
 				return Reply{}, err
 			}
 		}
@@ -284,7 +289,11 @@ func (n *node) handle(r Request) (Reply, error) {
 		return Reply{}, n.health()
 	}
 	if r.Op == "check" {
-		return n.check()
+		rep, err := n.check()
+		if size := r.HugePageMiB[n.memberKey()]; err == nil && size != 0 {
+			_, err = n.hugePages(size, false)
+		}
+		return rep, err
 	}
 	if r.Op == "probe" {
 		d, err := n.probe()
@@ -294,6 +303,19 @@ func (n *node) handle(r Request) (Reply, error) {
 		return Reply{}, n.release()
 	}
 	if n.source {
+		if r.Op == "prepare-pages" {
+			key := n.memberKey()
+			if r.HugePageMiB[key] == 0 {
+				return Reply{}, nil
+			}
+			trace, err := n.hugePages(r.HugePageMiB[key], true)
+			return Reply{HugePages: map[string]HugePageTrace{key: trace}}, err
+		}
+		if r.Op == "stop" && n.reserved {
+			var trace StopTrace
+			err := n.checkpoint(r.Round, &trace)
+			return Reply{Stops: map[string]StopTrace{n.memberKey(): trace}}, err
+		}
 		return Reply{}, n.sender(r)
 	}
 	return Reply{}, n.receiver(r)
@@ -498,7 +520,9 @@ func (n *node) memoryDir(i int, final bool) string {
 	}
 	return filepath.Join(n.slot, "pre"+strconv.Itoa(i))
 }
-func (n *node) checkpoint(round int, final bool) error {
+func (n *node) checkpoint(round int, trace *StopTrace) error {
+	final := trace != nil
+	start := time.Now()
 	if round != n.round || round < 0 || round > maxLiveRounds || final != n.admitted ||
 		!final && (round == maxLiveRounds || n.w.Volume != nil && n.diskRound != round+1) {
 		return errors.New("out of order checkpoint")
@@ -526,6 +550,21 @@ func (n *node) checkpoint(round int, final bool) error {
 	if round > 0 {
 		args = append(args, "--parent-path", "../pre"+strconv.Itoa(round-1))
 	}
+	var wake <-chan struct{}
+	if final {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		wake = dockerExit(ctx, engine, app.ID)
+		exit := observeExit(ctx, app.State.Pid)
+		defer func() {
+			select {
+			case at := <-exit:
+				offset := ms(at.Sub(start))
+				trace.ExitMS = &offset
+			default:
+			}
+		}()
+	}
 	if _, err = run(90*time.Second, "runc", append(args, app.ID)...); err != nil {
 		return err
 	}
@@ -535,20 +574,17 @@ func (n *node) checkpoint(round int, final bool) error {
 		// waits for every member's result before starting the memory stream.
 		return n.capacity(false)
 	}
+	trace.DumpMS = ms(time.Since(start))
 	if err = save(filepath.Join(n.slot, "frozen"), n.h.ID); err != nil {
 		return err
 	}
-	for start := time.Now(); time.Since(start) < time.Second; {
-		app, err = n.find("app")
-		if err != nil {
-			return err
-		}
-		if app.stopped() {
-			return n.unmountAll()
-		}
-		time.Sleep(5 * time.Millisecond)
+	err = trace.confirm(start, app.ID, wake, func(ctx context.Context) (*instance, error) {
+		return n.findContext(ctx, "app")
+	}, n.unmountAll)
+	if err == nil {
+		n.checkpointedID = app.ID
 	}
-	return errors.New("source failed to exit")
+	return err
 }
 func (n *node) fenced() error { return n.confirmFence(false) }
 
@@ -561,6 +597,9 @@ func (n *node) confirmFence(allowRetired bool) error {
 	// recovering a committed target. A live cutover always needs proof of exit.
 	if !(n.reserved && app.stopped()) && !(allowRetired && app == nil) {
 		return errors.New("source exit not confirmed")
+	}
+	if n.admitted && (app == nil || n.checkpointedID == "" || app.ID != n.checkpointedID) {
+		return errors.New("checkpointed source identity not confirmed")
 	}
 	return n.verifyMounts(false)
 }
@@ -590,9 +629,7 @@ func (n *node) sender(r Request) error {
 	}
 	switch r.Op {
 	case "predump":
-		return n.checkpoint(r.Round, false)
-	case "stop":
-		return n.checkpoint(r.Round, true)
+		return n.checkpoint(r.Round, nil)
 	case "fenced":
 		return n.fenced()
 	}
@@ -664,6 +701,20 @@ func (n *node) allowStream(r Request) error {
 	}
 	return nil
 }
+
+// allowStream has confirmed the stopped source, all unmounts and mount
+// order. Snapshot independent change trackers together on the first
+// final request. Live passes must still sample each disk at its own send.
+func (n *node) trackDisks(r Request, track func(*node) error) error {
+	if !r.Final {
+		return track(n.disks()[r.Mount])
+	}
+	if r.Mount != 0 {
+		return nil
+	}
+	return n.eachDisk(track)
+}
+
 func (n *node) stream(r Request, in *bufio.Reader, out io.Writer) error {
 	var err error
 	if r.Layer == "disk" {
@@ -671,19 +722,27 @@ func (n *node) stream(r Request, in *bufio.Reader, out io.Writer) error {
 		d := disks[r.Mount]
 		if n.source {
 			if trackingMode() != "full" {
-				if err := d.trackPass(); err != nil {
+				if err := n.trackDisks(r, func(d *node) error { return d.trackPass(r.Final) }); err != nil {
 					return err
 				}
 			}
 			err = d.disk.send(r.Final, out)
-		} else if r.Final && n.project != nil && d.disk.selective {
-			err = d.receiveFinalDevice(in)
+			d.finishEpoch(err)
+		} else if (r.Final || r.Round > 0) && d.disk.selective {
+			err = d.receiveDevice(r.Final, in)
 		} else {
 			err = d.disk.receive(r.Final, in)
 		}
 		if err == nil {
 			n.diskIndex++
 			if n.diskIndex == len(disks) {
+				// Move mapping away from the last dirty window. Every volume
+				// now has an independently verified, synced baseline.
+				if !n.source && r.Round == 0 && !r.Final {
+					if err := n.eachDisk((*node).prepareDevice); err != nil {
+						return err
+					}
+				}
 				n.diskReady = r.Final
 				n.diskRound++
 				n.diskIndex = 0
@@ -699,19 +758,19 @@ func (n *node) stream(r Request, in *bufio.Reader, out io.Writer) error {
 				return err
 			}
 		}
-		err = sendImages(dir, out)
+		err = writeImages(dir, out, n.h.CompressFinalMemory && r.Final)
 	case r.Final:
 		if n.w.Volume != nil && !n.diskReady {
 			return errors.New("cannot stage an unverified volume")
 		}
 		err = stageRestore(n.mountAll, func() error {
-			if err := n.receiveImages(dir, r.Round, in); err != nil {
+			if err := n.receiveImages(dir, r, in); err != nil {
 				return err
 			}
 			return n.startPages()
 		})
 	default:
-		err = n.receiveImages(dir, r.Round, in)
+		err = n.receiveImages(dir, r, in)
 	}
 	if err == nil {
 		n.round++
@@ -720,14 +779,15 @@ func (n *node) stream(r Request, in *bufio.Reader, out io.Writer) error {
 	return err
 }
 
-func (n *node) receiveImages(dir string, round int, in *bufio.Reader) error {
-	if err := recvImages(dir, in, int64(n.w.MemoryMiB+128)*mib); err != nil || round == 0 {
+func (n *node) receiveImages(dir string, r Request, in *bufio.Reader) error {
+	compressed := n.h.CompressFinalMemory && n.admitted && r.Final
+	if err := readImages(dir, in, int64(n.w.MemoryMiB+128)*mib, compressed); err != nil || r.Round == 0 {
 		return err
 	}
 	// The receiver cannot know the number of live passes in advance.
 	// Nest the previous verified tree under the new image with one
 	// same-tmpfs rename. Never accept a symlink from the wire.
-	return os.Rename(n.memoryDir(round-1, false), filepath.Join(dir, "parent"))
+	return os.Rename(n.memoryDir(r.Round-1, false), filepath.Join(dir, "parent"))
 }
 
 // After the final disk has been synced and verified, mount it while the

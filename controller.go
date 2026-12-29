@@ -16,23 +16,33 @@ type Owner struct {
 	Fingerprint string `json:"fingerprint"`
 }
 type Job struct {
-	Members      map[string]map[string]memberStats `json:"members,omitempty"`
-	Policy       *Policy                           `json:"policy,omitempty"`
-	Rounds       []Sample                          `json:"rounds,omitempty"`
-	Stop         bool                              `json:"stop,omitempty"`
-	StopSignal   string                            `json:"stopSignal,omitempty"`
-	Cold         bool                              `json:"coldStart,omitempty"`
-	ColdRecovery bool                              `json:"coldRecovery,omitempty"`
-	ID           string                            `json:"id"`
-	Name         string                            `json:"workload"`
-	From         Owner                             `json:"from"`
-	To           Owner                             `json:"to"`
-	Phase        string                            `json:"phase"`
-	Started      time.Time                         `json:"started"`
-	Ended        *time.Time                        `json:"ended,omitempty"`
-	Before       string                            `json:"healthDigest,omitempty"`
-	Timings      map[string]int64                  `json:"durationMs"`
-	Bytes        map[string]int64                  `json:"bytes"`
+	PreflightFeedback *Feedback                         `json:"preflightFeedback,omitempty"`
+	InitialFeedback   *Feedback                         `json:"initialFeedback,omitempty"`
+	BeforeHold        *Feedback                         `json:"beforeHold,omitempty"`
+	Downtime          *Downtime                         `json:"downtime,omitempty"`
+	GuardHook         string                            `json:"guardHook,omitempty"`
+	GuardPhase        string                            `json:"guardPhase,omitempty"`
+	Pacing            *Pacing                           `json:"pacing,omitempty"`
+	FinalForecast     *Forecast                         `json:"finalForecast,omitempty"`
+	HugePages         map[string]HugePageTrace          `json:"hugePages,omitempty"`
+	Stops             map[string]StopTrace              `json:"sourceStop,omitempty"`
+	Members           map[string]map[string]memberStats `json:"members,omitempty"`
+	Policy            *Policy                           `json:"policy,omitempty"`
+	Rounds            []Sample                          `json:"rounds,omitempty"`
+	Stop              bool                              `json:"stop,omitempty"`
+	StopSignal        string                            `json:"stopSignal,omitempty"`
+	Cold              bool                              `json:"coldStart,omitempty"`
+	ColdRecovery      bool                              `json:"coldRecovery,omitempty"`
+	ID                string                            `json:"id"`
+	Name              string                            `json:"workload"`
+	From              Owner                             `json:"from"`
+	To                Owner                             `json:"to"`
+	Phase             string                            `json:"phase"`
+	Started           time.Time                         `json:"started"`
+	Ended             *time.Time                        `json:"ended,omitempty"`
+	Before            string                            `json:"healthDigest,omitempty"`
+	Timings           map[string]int64                  `json:"durationMs"`
+	Bytes             map[string]int64                  `json:"bytes"`
 }
 type State struct {
 	Version int              `json:"version"`
@@ -42,35 +52,46 @@ type State struct {
 	Last    *Job             `json:"last,omitempty"`
 }
 type Request struct {
-	DeferRelease bool   `json:"deferRelease,omitempty"`
-	Mount        int    `json:"mount,omitempty"`
-	Op           string `json:"op"`
-	Round        int    `json:"round,omitempty"`
-	Layer        string `json:"layer,omitempty"`
-	Final        bool   `json:"final,omitempty"`
-	Signal       string `json:"signal,omitempty"`
+	HugePageMiB  map[string]int `json:"hugePageMiB,omitempty"`
+	DeferRelease bool           `json:"deferRelease,omitempty"`
+	Mount        int            `json:"mount,omitempty"`
+	Op           string         `json:"op"`
+	Round        int            `json:"round,omitempty"`
+	Layer        string         `json:"layer,omitempty"`
+	Final        bool           `json:"final,omitempty"`
+	Signal       string         `json:"signal,omitempty"`
 }
 type Reply struct {
-	ReadbackBytes int64  `json:"readbackBytes,omitempty"`
-	ReadbackMS    int64  `json:"readbackMs,omitempty"`
-	Error         string `json:"error,omitempty"`
-	Identity      string `json:"identity,omitempty"`
-	Compatibility string `json:"compatibility,omitempty"`
-	Digest        string `json:"digest,omitempty"`
+	Busy          bool                     `json:"busy,omitempty"`
+	HugePages     map[string]HugePageTrace `json:"hugePages,omitempty"`
+	Stops         map[string]StopTrace     `json:"sourceStop,omitempty"`
+	ReadbackBytes int64                    `json:"readbackBytes,omitempty"`
+	ReadbackMS    int64                    `json:"readbackMs,omitempty"`
+	Error         string                   `json:"error,omitempty"`
+	Identity      string                   `json:"identity,omitempty"`
+	Compatibility string                   `json:"compatibility,omitempty"`
+	Digest        string                   `json:"digest,omitempty"`
 }
 type endpoints interface {
-	// The two hosts use independent streams and may run check concurrently.
+	// The two hosts use independent streams for concurrent admission checks.
 	call(node string, r Request) (Reply, error)
 	copy(r Request) (stats, error)
 	close()
 }
 type controller struct {
-	cfg     Config
-	dir     string
-	state   State
-	connect func(Job) (endpoints, error)
-	hook    func(Job, string, string) error
-	log     io.Writer
+	observe  func(Job) (Feedback, error)
+	lockFile *os.File
+	armGuard func(string) error
+	cfg      Config
+	dir      string
+	state    State
+	connect  func(Job) (endpoints, error)
+	hook     func(Job, string, string) error
+	log      io.Writer
+}
+
+func (c *controller) saveState() error {
+	return save(filepath.Join(c.dir, "state.json"), c.state)
 }
 
 func (c *controller) load() error {
@@ -117,7 +138,18 @@ func (s State) valid() bool {
 	if j == nil {
 		return true
 	}
-	if j.Policy != nil && j.Policy.validate() != nil {
+	if j.Policy != nil && j.Policy.validatePolicy(true) != nil || j.Downtime != nil && (j.Policy == nil || j.Downtime.Started.IsZero()) {
+		return false
+	}
+	if j.GuardHook != "" && (j.Policy == nil || !j.Policy.AutoRecover || j.From.Node == "" || !filepath.IsAbs(j.GuardHook)) {
+		return false
+	}
+	if pace := j.Pacing; pace != nil && (j.Policy == nil || j.Policy.PaceDelayMS == 0 || j.From.Node == "" ||
+		pace.Round < 1 || pace.Round > len(j.Rounds) || !j.Rounds[pace.Round-1].PaceNext) {
+		return false
+	}
+	if pace := j.Pacing; pace != nil && j.Policy.PaceMaxDelayMS != 0 && (pace.Count < 1 || pace.Count > pace.Round || pace.Round >= j.Policy.MaxRounds || pace.DelayMS <= 0 ||
+		pace.DelayMS > j.Policy.PaceMaxDelayMS || pace.DelayMS != j.Rounds[pace.Round-1].NextDelayMS) {
 		return false
 	}
 	if !safeName.MatchString(j.Name) || !safeID.MatchString(j.ID) || !j.To.valid() || j.Timings == nil || j.Bytes == nil ||
@@ -158,7 +190,7 @@ func (s State) valid() bool {
 func (c *controller) checkpoint(phase string) error {
 	j := c.state.Active
 	j.Phase = phase
-	if err := save(filepath.Join(c.dir, "state.json"), c.state); err != nil {
+	if err := c.saveState(); err != nil {
 		return err
 	}
 	if c.log != nil {
@@ -176,7 +208,7 @@ func (c *controller) finish(result string) error {
 	}
 	c.state.Last = j
 	c.state.Active = nil
-	return save(filepath.Join(c.dir, "state.json"), c.state)
+	return c.saveState()
 }
 func (j *Job) measure(label string, fn func() error) error {
 	t := time.Now()
@@ -193,24 +225,52 @@ func (j *Job) transfer(e endpoints, layer string, round int, final bool) (stats,
 	err := j.measure("transfer-"+name, func() error {
 		var err error
 		s, err = e.copy(Request{Layer: layer, Round: round, Final: final})
-		j.Bytes[name] = s.Bytes
-		if layer == "disk" {
-			j.Bytes["readback-"+name] = s.ReadbackBytes
-			j.Timings["readback-"+name] = s.ReadbackMS
-		}
-		if s.members != nil {
-			if round > 0 && !final {
-				s.floorMS = j.serviceFloor(layer, s.members)
-			}
-			if j.Members == nil {
-				j.Members = make(map[string]map[string]memberStats)
-			}
-			j.Members[name] = s.members
-		}
+		j.recordTransfer(name, layer, &s, round > 0 && !final)
 		return err
 	})
 	return s, err
 }
+func (j *Job) recordTransfer(name, layer string, s *stats, liveDelta bool) {
+	j.Bytes[name] = s.Bytes
+	if name == "memory-final" && j.Policy != nil && j.Policy.CompressFinalMemory {
+		j.Bytes["memory-final-wire"] = s.Bytes - s.saved
+	}
+	if layer == "disk" {
+		j.Bytes["readback-"+name] = s.ReadbackBytes
+		j.Timings["readback-"+name] = s.ReadbackMS
+	}
+	if s.members != nil {
+		if liveDelta {
+			s.floorMS = j.serviceFloor(layer, s.members)
+		}
+		if j.Members == nil {
+			j.Members = make(map[string]map[string]memberStats)
+		}
+		j.Members[name] = s.members
+	}
+
+}
+
+func (j *Job) finalTransfers(e endpoints, round int, hasDisks bool) error {
+	start := time.Now()
+	defer func() { j.Timings["transfer-final"] = ms(time.Since(start)) }()
+	if hasDisks {
+		if project, ok := e.(*projectEndpoints); ok {
+			disk, memory, err := project.finalTransfers(round)
+			j.recordTransfer("disk-final", "disk", &disk, false)
+			j.recordTransfer("memory-final", "memory", &memory, false)
+			j.Timings["transfer-disk-final"] = ms(disk.Elapsed)
+			j.Timings["transfer-memory-final"] = ms(memory.Elapsed)
+			return err
+		}
+		if _, err := j.transfer(e, "disk", round, true); err != nil {
+			return err
+		}
+	}
+	_, err := j.transfer(e, "memory", round, true)
+	return err
+}
+
 func (c *controller) plan(name, to string, bootstrap bool) (Job, error) {
 	if c.state.Active != nil {
 		return Job{}, errors.New("unfinished transaction, run recover")
@@ -250,8 +310,26 @@ func (c *controller) coldPlan(name string) (Job, error) {
 
 func (c *controller) begin(j Job, dry bool) error {
 	if j.From.Node != "" {
-		p := c.cfg.Migration.defaults()
+		p := c.cfg.Migration.forWorkload(j.Name).withHistory(j, c.state.Last)
+		if err := p.validate(); err != nil {
+			return err
+		}
 		j.Policy = &p
+		// A congested source should not wait for SSH, image checks,
+		// reservation or device preparation to have the move declined.
+		// No worker or route has changed, so a refusal needs no recovery.
+		feedback, err := c.observeApplication(j)
+		j.PreflightFeedback = feedback
+		if err != nil {
+			if dry || feedback == nil {
+				return err
+			}
+			if c.log != nil {
+				_ = json.NewEncoder(c.log).Encode(map[string]any{"time": time.Now().UTC(), "id": j.ID, "workload": j.Name, "phase": "preflight", "feedback": feedback})
+			}
+			c.state.Active = &j
+			return errors.Join(err, c.finish("rolled-back"))
+		}
 	}
 	e, err := c.connect(j)
 	if err != nil {
@@ -279,7 +357,11 @@ func (c *controller) begin(j Job, dry bool) error {
 	}
 	var checks [2]Reply
 	if err := parallel(len(hosts), func(i int) error {
-		reply, err := e.call(hosts[i], Request{Op: "check"})
+		req := Request{Op: "check"}
+		if hosts[i] == j.From.Node && j.Policy != nil {
+			req.HugePageMiB = j.Policy.HugePageMiB
+		}
+		reply, err := e.call(hosts[i], req)
 		checks[i] = reply
 		return err
 	}); err != nil {
@@ -290,6 +372,15 @@ func (c *controller) begin(j Job, dry bool) error {
 	}
 	if dry {
 		return nil
+	}
+	if j.From.Node != "" && j.Policy.AutoRecover {
+		if c.armGuard == nil {
+			return errors.New("missing recovery guard")
+		}
+		j.GuardHook = c.cfg.Hook
+		if err := c.armGuard(j.ID); err != nil {
+			return fmt.Errorf("arm recovery guard: %w", err)
+		}
 	}
 	c.state.Active = &j
 	if j.From.Node == "" {
@@ -340,60 +431,99 @@ func (c *controller) start(e endpoints) error {
 	return c.commit(e)
 }
 
-func (c *controller) move(e endpoints) error {
+func (c *controller) move(e endpoints) (result error) {
 	j := c.state.Active
+	if j.Policy.PaceMaxDelayMS > 0 {
+		defer func() {
+			if !j.paceReleased() {
+				result = errors.Join(result, c.unpace())
+			}
+		}()
+	}
 	src, dst := j.From.Node, j.To.Node
 	w := c.cfg.Workloads[j.Name]
 	if _, err := e.call(src, Request{Op: "reserve"}); err != nil {
 		return err
 	}
-	if _, err := e.call(dst, Request{Op: "prepare"}); err != nil {
-		return err
+	// Source promotion and destination allocation use independent workers.
+	// Join both, including partial failures, before any transfer or cleanup.
+	tasks := 1
+	if len(j.Policy.HugePageMiB) > 0 {
+		tasks++
 	}
-	if err := c.preCopy(e); err != nil {
+	if err := parallel(tasks, func(i int) error {
+		if i == 0 {
+			_, err := e.call(dst, Request{Op: "prepare"})
+			return err
+		}
+		return j.measure("prepareHugePages", func() error {
+			reply, err := e.call(src, Request{Op: "prepare-pages", HugePageMiB: j.Policy.HugePageMiB})
+			j.HugePages = reply.HugePages
+			if err != nil {
+				return err
+			}
+			for key, size := range j.Policy.HugePageMiB {
+				if got := reply.HugePages[key]; got.RegionMiB != size || got.AfterKiB != int64(size)*1024 {
+					return fmt.Errorf("unconfirmed huge-page preparation for %s", key)
+				}
+			}
+			return nil
+		})
+	}); err != nil {
+		return errors.Join(err, c.checkpoint("preparing"))
+	}
+	tr := newTracker(j.Name, w)
+	if err := c.preCopy(e, tr); err != nil {
 		return err
 	}
 	rounds := len(j.Rounds)
-	for _, name := range []string{src, dst} {
-		if _, err := e.call(name, Request{Op: "ready", Round: rounds}); err != nil {
-			return err
-		}
+	if err := c.unpace(); err != nil {
+		return err
 	}
+	if !j.fitsCutover(tr, time.Time{}) {
+		return errors.Join(errors.New("predicted growth during readiness exceeds the cutover budget, ingress still open"), c.checkpoint("preparing"))
+	}
+	// Record a conservative start even if the hold reply is lost.
+	j.Downtime = &Downtime{Started: time.Now()}
 	if err := c.checkpoint("holding"); err != nil {
 		return err
 	}
 	hold := time.Now()
+	j.Downtime.Started = hold
 	if err := j.measure("drain", func() error { return c.hook(*j, "hold", src) }); err != nil {
 		return err
 	}
+	probeAt := time.Now()
 	probe, err := e.call(src, Request{Op: "probe"})
+	j.Timings["sourceProbe"] = time.Since(probeAt).Milliseconds()
 	if err != nil {
 		return err
 	}
 	j.Before = probe.Digest
 	// A slow drain consumes the budget while the source is still available.
 	// Reopen the source instead of starting an already over-budget freeze.
-	if ms(time.Since(hold))+j.Rounds[rounds-1].EstimatedPauseMS > j.Policy.MaxPauseMS {
-		return errors.New("ingress drain consumed the remaining pause budget")
+	if !j.fitsCutover(tr, hold) {
+		return errors.Join(errors.New("ingress drain consumed the remaining cutover budget"), c.checkpoint("holding"))
 	}
 	if err = c.checkpoint("stopping"); err != nil {
 		return err
 	}
+	// The durable transition itself can stall on storage. The source is
+	// still live, so use the last opportunity to refuse an overrun.
+	if !j.fitsCutover(tr, hold) {
+		return errors.Join(errors.New("journal sync consumed the remaining cutover budget"), c.checkpoint("stopping"))
+	}
 	if err = j.measure("stop", func() error {
-		_, err := e.call(src, Request{Op: "stop", Round: rounds})
+		reply, err := e.call(src, Request{Op: "stop", Round: rounds})
+		j.Stops = reply.Stops
 		return err
 	}); err != nil {
-		return err
+		return errors.Join(err, c.checkpoint("stopping"))
 	}
 	if err = c.checkpoint("stopped"); err != nil {
 		return err
 	}
-	if w.hasDisks() {
-		if _, err = j.transfer(e, "disk", rounds, true); err != nil {
-			return err
-		}
-	}
-	if _, err = j.transfer(e, "memory", rounds, true); err != nil {
+	if err = j.finalTransfers(e, rounds, w.hasDisks()); err != nil {
 		return err
 	}
 	if _, err = e.call(src, Request{Op: "fenced"}); err != nil {
@@ -458,6 +588,7 @@ func (c *controller) activate(e endpoints) error {
 	if err := j.measure("activate", func() error { return c.hook(*j, "activate", j.To.Node) }); err != nil {
 		return err
 	}
+	j.finishDowntime()
 	if err := c.checkpoint("cleaning"); err != nil {
 		return err
 	}
@@ -480,8 +611,14 @@ func (c *controller) recover() error {
 	if j == nil {
 		return nil
 	}
+	if j.Downtime != nil && j.Downtime.Outcome == "" {
+		j.Downtime.Recovered = true
+	}
 	if j.To.Fingerprint != c.cfg.fingerprint(j.Name) {
 		return errors.New("restore original configuration before recovery")
+	}
+	if err := c.unpace(); err != nil {
+		return err
 	}
 	e, err := c.connect(*j)
 	if err != nil {
@@ -498,7 +635,13 @@ func (c *controller) recover() error {
 	case "cancelling-start":
 		return c.cancelOfflineStart(e)
 	case "committing":
-		// Activation might already have accepted writes. Only check liveness.
+		// Activation might already have accepted writes. Recheck fencing
+		// and liveness without comparing against the old health digest.
+		if j.From.Node != "" {
+			if _, err := e.call(j.From.Node, Request{Op: "fenced-or-retired"}); err != nil {
+				return err
+			}
+		}
 		if _, err := e.call(j.To.Node, Request{Op: "probe"}); err != nil {
 			return err
 		}
@@ -550,6 +693,7 @@ func (c *controller) reactivateSource(e endpoints) error {
 	if err := c.hook(*j, "activate", j.From.Node); err != nil {
 		return err
 	}
+	j.finishDowntime()
 	if c.cfg.Workloads[j.Name].project != nil {
 		if _, err := e.call(j.To.Node, Request{Op: "release"}); err != nil {
 			return err
@@ -572,6 +716,9 @@ func (c *controller) recoverCold(id string) error {
 	if !exists || j.Stop || j.Phase == "starting" || j.Phase == "cancelling-start" || j.Phase == "cold-commit" || j.Phase == "cold-rollback" {
 		return errors.New("run recover for this phase")
 	}
+	if err := c.unpace(); err != nil {
+		return err
+	}
 	e, err := c.connect(*j)
 	if err != nil {
 		return err
@@ -585,6 +732,9 @@ func (c *controller) recoverCold(id string) error {
 		phase = "cold-commit"
 	}
 	j.ColdRecovery = true
+	if j.Downtime != nil && j.Downtime.Outcome == "" {
+		j.Downtime.Recovered = true
+	}
 	if err = c.checkpoint(phase); err != nil {
 		return err
 	}

@@ -30,7 +30,15 @@ const engineURL = "http://docker/v1.52/"
 var errDockerNotFound = errors.New("Docker object not found")
 
 func engineGet(client *http.Client, path string, dst any) error {
-	resp, err := client.Get(engineURL + path)
+	return engineGetContext(context.Background(), client, path, dst)
+}
+
+func engineGetContext(ctx context.Context, client *http.Client, path string, dst any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, engineURL+path, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}
@@ -58,8 +66,12 @@ func inspectObject[T any](kind, name string) (*T, error) {
 }
 
 func inspectContainer(client *http.Client, name string) (*instance, error) {
+	return inspectContainerContext(context.Background(), client, name)
+}
+
+func inspectContainerContext(ctx context.Context, client *http.Client, name string) (*instance, error) {
 	var i instance
-	err := engineGet(client, "containers/"+name+"/json", &i)
+	err := engineGetContext(ctx, client, "containers/"+name+"/json", &i)
 	if err == errDockerNotFound {
 		return nil, nil
 	}

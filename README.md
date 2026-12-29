@@ -4,6 +4,10 @@ Move a running Docker service or a managed Compose project between compatible Ni
 
 **Scope** — planned maintenance of managed, single-writer services on trusted machines. The project is a release candidate for controlled pilots. Qualify the exact service, storage, host pair and ingress before scheduling a production move. Docker classifies [checkpoint and restore as experimental](https://docs.docker.com/reference/cli/docker/checkpoint/).
 
+The default [cutover policy](docs/design.md#convergence) prefers **500 ms** of total interruption and admits estimates up to **999 ms**. Measure the hold through activation and check the largest client gap and slowest request independently. A stalled or overloaded source can keep serving while the move is declined.
+
+In the [two-host EC2 qualification](docs/subsecond-validation.md), the final build completed 60 of 65 attempts. All 60 stayed under one second. The median client switch gap was **535 ms** and the worst was **764 ms**. Five attempts ended before traffic was held. The tests used tuned settings and up to 6 GiB of application data in RAM. The report includes the earlier timing misses and the [throughput cost of write pacing](docs/subsecond-validation.md#convergence-at-850-mbits).
+
 ## How it works
 
 1. Verify the owner, both workers, pinned images, kernel, CPU, runtime, memory and disk space. Prepare a fresh network namespace, stopped receiver and private volume.
@@ -11,7 +15,7 @@ Move a running Docker service or a managed Compose project between compatible Ni
 3. Ask the ingress hook to hold requests and drain existing backend work. Check the remaining pause budget. Take the final checkpoint, confirm exit, unmount the source volume, transfer and verify the remaining changes.
 4. Restore on the target. Optionally verify the restored process is stopped, recheck the source fence and signal the target to continue. Check HTTP readiness and persist ownership before allowing traffic. Release the source and staging files after activation.
 
-The controller runs as a CLI with no listening port. Data streams over SSH. Only one transaction may run at a time. A controller journal and worker reservations survive interruption. Both peers must be reachable for recovery of a move.
+The controller runs as a CLI with no listening port. Data streams over SSH. Only one transaction may run at a time. A controller journal and worker reservations survive interruption. Both peers must be reachable for recovery of a move. An optional [recovery guard](docs/operations.md#controller-recovery-guard) on the controller can reconcile an interrupted live move when the CLI exits.
 
 ## First deployment
 
@@ -28,7 +32,7 @@ c4-migrate move demo b
 c4-migrate status
 ```
 
-A successful `check` verifies admission prerequisites. Each move also checks live convergence. Follow JSON progress on stderr and read the final JSON on stdout. For example, `c4-migrate status | jq '.last | {rounds, durationMs, bytes}'` shows why the last move switched or stopped.
+A successful `check` verifies admission prerequisites. Each move also checks live convergence. Follow JSON progress on stderr and read the final JSON on stdout. Use `c4-migrate status | jq '.last | {phase, policy, rounds, finalForecast, downtime, durationMs, bytes}'` to see why the last move switched or stopped.
 
 ## Compose projects
 
@@ -45,6 +49,8 @@ Five optimized migrations of a five-service project with **64 GiB of application
 A separate [higher write rate test](docs/compose-validation.md#staging-limits-under-frequent-writes) used 66 GiB of RAM and 5 GiB of initial file data. Client gaps were 1.50–1.82 seconds with ordinary pages. A [lab experiment preparing transparent huge pages](docs/compose-validation.md#transparent-huge-pages) achieved 1.023 and 0.972 seconds. Both prepared moves kept disk readback enabled.
 
 ## Performance options
+
+**Upgrade both hosts together to worker protocol 4 between transactions.** New receipts include per-service source stop timings and forecasts for the final memory and disk transfers. Forecasting is observational by default. The [migration policy guide](docs/operations.md#migration-tuning) explains how to enforce a forecast, prepare explicitly selected huge-page regions and temporarily pace incoming writes. See the [vMotion comparison](docs/vmotion.md) for the measurements behind these changes. The historical lab timings above predate this implementation. The [first EC2 qualification](docs/ec2-validation.md) used the earlier single-pass pacing policy and a longer timing budget.
 
 See the [local performance measurements](docs/performance.md) for benchmark commands, workloads and the limits of the results.
 
@@ -68,8 +74,11 @@ stagingMiB = 4608;
 migration = {
   stageStopped = true;
   targetDeltaMs = 35;
-  maxPauseMs = 1000;
-  overheadMs = 700;
+  profile = "balanced";
+  preferredPauseMs = 500;
+  maxPauseMs = 999;
+  drainMs = 50;
+  overheadMs = 400;
 };
 ```
 

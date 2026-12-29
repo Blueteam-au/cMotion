@@ -13,10 +13,10 @@ import (
 	"time"
 )
 
-// Linux dm-era marks writes before they reach the origin. Use one epoch for
-// the entire migration. Each pass revisits the union of all blocks touched
-// since the baseline, even if an earlier scan raced a partially written block.
-// Losing the epoch aborts the job. A new transaction always takes a full base.
+// Linux dm-era marks writes before they reach the origin. Complete
+// prior filesystem writes before retiring any part of the dirty window.
+// Keep the entire pre-snapshot era in the next window to cover races.
+// Losing the epoch aborts the job. Every new transaction copies a full base.
 const eraSectors = 128
 const eraBlockBytes = eraSectors * 512
 
@@ -322,7 +322,7 @@ func changedBlocksXML(s string, dirty blockMap) (blockMap, error) {
 	}
 }
 
-func (n *node) trackPass() (err error) {
+func (n *node) trackPass(final bool) (err error) {
 	ok, err := n.mapped()
 	if err != nil {
 		return err
@@ -379,5 +379,35 @@ func (n *node) trackPass() (err error) {
 		n.disk.dirty = make(blockMap, len(n.disk.sums))
 	}
 	n.disk.dirty, err = changedBlocks(report, n.disk.dirty)
-	return err
+	if err != nil {
+		return err
+	}
+	return n.stageEpoch(current, final, func() error {
+		_, err := run(30*time.Second, "sync", "-f", n.mountDir())
+		return err
+	})
+}
+
+// current is the counter from BEFORE taking the snapshot, never the
+// newly opened era. Complete all older writes before starting this scan.
+// An unmounted source needs no advance, and must never sync the parent FS.
+func (n *node) stageEpoch(current uint64, final bool, flush func() error) error {
+	if current < n.epoch || n.epoch == 0 || n.nextEpoch != 0 {
+		return errors.New("invalid tracking window")
+	}
+	if final || current == n.epoch {
+		return nil
+	}
+	if err := flush(); err != nil {
+		return err
+	}
+	n.nextEpoch = current
+	return nil
+}
+
+func (n *node) finishEpoch(err error) {
+	if n.nextEpoch != 0 && err == nil {
+		n.epoch = n.nextEpoch
+	}
+	n.nextEpoch = 0
 }

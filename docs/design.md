@@ -35,14 +35,28 @@ The optional top-level `migration` object is controller policy. It is copied int
     "stageStopped": false,
     "diskVerification": "readback",
     "baselineDiskMiBps": 0,
+    "profile": "balanced",
     "targetDeltaMs": 50,
-    "maxPauseMs": 4000,
-    "overheadMs": 1700,
+    "preferredPauseMs": 500,
+    "maxPauseMs": 999,
+    "drainMs": 50,
+    "overheadMs": 400,
     "maxRounds": 8,
     "maxSeconds": 120
   }
 }
 ```
+
+| Profile | Residual transfer target | Maximum estimated total |
+| --- | ---: | ---: |
+| `ultra-low-latency` | 35 ms | 500 ms |
+| `balanced` (default) | 50 ms | 999 ms |
+| `availability` | 100 ms | 999 ms |
+| `maintenance` | 200 ms | 999 ms |
+
+Select a preset with `migration.profile` or `c4-migrate --profile availability move demo b`. The profile supplies defaults. Explicit configuration can set a different transfer target. The command-line profile respects explicit transfer limits and the existing total ceiling. Every profile prefers a 500 ms total interruption, or the configured limit if lower.
+
+Even with both hard checks satisfied, C4 can spend another live pass to shorten the interruption. It needs more than 5% improvement over the previous dirty sample. It projects the same ratio of improvement with unchanged scan cost and checks whether the next pass could reach the preferred time. During progressive pacing, it can also continue if the projected savings would at least double the remaining headroom below the hard limit. The last eligible round can proceed within the hard budget.
 
 Round zero is a complete baseline. Each subsequent round transfers disk changes, takes a memory pre-dump and sends only the new memory layer. Live passes can briefly interrupt the process. The client harness measures across those passes as well as the final cutover.
 
@@ -55,14 +69,18 @@ If the first copy competes with application storage, set `baselineDiskMiBps` to 
 | `serviceFloorMs` | For a project, the slowest predicted disk payload plus the slowest predicted memory transfer, using each service's own measured baseline rate |
 | `deltaMs` | Maximum of measured payload time, time implied by aggregate baseline throughput and the per-service estimate |
 | `transferMs` | End-to-end disk and memory transfer time, including scanning, synchronization and verification |
-| `estimatedPauseMs` | Configured overhead plus 1.25 times the larger of `transferMs` and `deltaMs`, rounded up |
-| `decision` | `baseline`, `continue`, `cutover`, `timeout`, `round-limit` or `stalled` |
+| `estimatedPauseMs` | Drain and fixed overhead reserves plus 1.25 times the sum of `deltaMs` and non-payload time (`transferMs - payloadMs`), rounded up |
+| `decision` | `baseline`, `continue`, `cutover`, `timeout`, `round-limit`, `pressure`, `readiness-failed` or `stalled` |
 
-A delta must meet **both** the transfer target and the estimated pause limit. The fixed reserve covers final checkpoint, mount changes, restore, probes, hook overhead and a margin for workload variation. Budget the actual ingress drain separately. A second check adds elapsed hold and probe time to the estimate before the source is stopped. Inspect measured `durationMs.holdToReady` and `durationMs.activate`, and also collect client-side timings. Queues and application latency can extend the observed gap.
+A delta must meet **both** the transfer target and the total pause limit. `drainMs` covers the hold hook and the source probe. `overheadMs` covers checkpoint, mount changes, fencing, restore, any stopped-target barrier, target checks, journal sync and activation. The defaults are starting estimates. For an immediate return move C4 raises each reserve to at least the corresponding observed cost of the previous successful crossing, when it used the same generation and staging mode. The estimate excludes transfer wall time and recovered activations, and expires after ten minutes.
+
+C4 checks again after readiness. Once the hold starts, elapsed time replaces the drain estimate. C4 checks both after the source probe and after syncing the stop decision. The latest check records elapsed time in `downtime.beforeStopMs` and the adjusted total in `downtime.projectedMs`. If either check fails, recovery reopens the source. After stopping, C4 must finish or recover safely even if a time target is missed.
+
+`durationMs.holdToReady` ends at successful destination readiness. `durationMs.holdToActivate` measures the full pause through the durable ownership decision and the activation acknowledgement. It rounds up to whole milliseconds. `downtime.outcome` reports `preferred`, `within-limit` or `over-limit`. After an interrupted handoff, `downtime.recovered` marks a conservative wall-clock estimate through the successful retry. A backward clock step can leave the duration unknown. Collect request latency and gaps between completed client requests independently, including during pre-copy.
 
 The [verification policy](compose.md#disk-verification) affects only post-write reads on the receiving host. The receiver verifies the payload before each disk write. A tracked transfer reuses a buffer for 64 KiB records. Per-service statistics include the elapsed time, payload time, bytes and independent reads. Within a project the elapsed transfer spans all parallel services. A baseline rate limit applies separately to each service stream.
 
-The controller cancels after three rounds without at least 5% improvement in the more restrictive normalized timing constraint, or at either configured limit. The time limit is checked between rounds. The protocol permits 2–16 live rounds including the baseline. Increasing a cap cannot solve a workload dirtying memory faster than it can be copied. Avoid running builds, snapshots or unrelated heavy I/O at the same time.
+The controller cancels after three rounds without at least 5% improvement in the more restrictive normalized timing constraint, or at either configured limit. The time limit is checked between rounds. The protocol permits 2–16 live rounds including the baseline. Progressive pacing defaults to 16 rounds and 300 seconds, giving the control loop time to respond. Explicit caps take precedence. Increasing a cap cannot solve a workload dirtying memory faster than it can be copied. Avoid running builds, snapshots or unrelated heavy I/O at the same time.
 
 ```sh
 c4-migrate --target-delta-ms 35 move demo b
@@ -70,11 +88,45 @@ c4-migrate --target-delta-ms 35 move demo b
 
 Command-line thresholds may only tighten the configured policy. Set `overheadMs` from representative measurements before requesting a shorter `maxPauseMs`. These are admission estimates. Once the source has stopped, the controller must finish safely or recover even if that takes longer than expected.
 
+### Predicting the final delta
+
+For each incremental pass C4 measures the monotonic interval between the starts of consecutive disk passes and, separately, between consecutive pre-dumps. The controller uses the same start for parallel members of a layer. For a service with multiple mounts the disk interval covers the whole group. These are estimates of when data was sampled. Each service's changed bytes divided by that interval provide a rate. Repeated writes to one page can coalesce, and CRIU metadata contributes to the memory stream.
+
+The forecast scales each service's measured bytes by the ratio of time until the expected stop to its observation interval. It caps the result at that service's stream size limit. Memory uses baseline elapsed throughput and disk uses baseline payload throughput. For a paced or empty disk baseline, use the current payload rate when available. The predicted cost of **additional** bytes above the measured pass is the largest such cost within each parallel layer. The two layer costs add. The forecast adds this growth to the delta and retains the measured scan, sync and reread cost before applying the pause margin. Shrinking predictions never relax admission.
+
+Each `rounds[].forecast` contains per-service rates, predicted sizes, interval and horizon, the busiest service's percentage of measured throughput, and growth cost. With `forecastLeadMs = 0` the observations use elapsed time alone and do not change decisions. A positive value enforces the projections and adds the configured lead at round completion and after both workers finish parallel readiness.
+
+When feedback is enabled, the live forecast also reserves `readyHooksMs` for the final application check and any lease release. C4 estimates these from the previous boundary check and the time to dispatch the current progressive lease. This gives the controller a chance to take another live pass before the workers enter readiness. After the actual hooks complete, C4 uses elapsed time plus the configured lead. After drain and probe it uses only elapsed time. It checks once more after persisting `stopping`. The drain consumes the pause budget once. `finalForecast` captures the latest estimate. The stored forecast includes the reserved drain time. Compare it with `holdToActivate` and check client queues independently.
+
+Pacing starts after two consecutive above-target deltas with the same service and layer at or above 80% of measured copy throughput and less than a 5% reduction in changed bytes. C4 reserves space for the first leased round and a following sample because dirtying is visible one pass later. A lone `paceDelayMs` retains the single-pass hook contract.
+
+With `paceMaxDelayMs`, the controller journals each replacement before dispatch. It doubles the delay when the delta shrinks by 20% or less, or when dirtying still consumes at least 40% of a stream and the delta exceeds four times the target. For a shrinking delta within twice the target it can halve the delay when the budget has room for twice the measured transfer. Otherwise it keeps the current delay. Application headroom can lower the delay further. The delay remains bounded by 250 ms and each lease expires at ingress within 30 seconds. Three stagnant rounds at the ceiling can still trigger a stall. Time, capacity and round limits remain in force. The controller requests release on failure and requires release before holding traffic. Audit `rounds[].paceDelayMs`, `nextDelayMs`, `paceElapsedMs`, `feedback` and `pacing.released`.
+
+The optional feedback hook runs before opening worker sessions (`preflightFeedback`), after preparation (`initialFeedback`), once per second during long passes and at each round boundary. The final boundary check runs after both hosts confirm readiness. C4 records that reading in `beforeHold` and includes it in the round's peak. A failed worker check records `readiness-failed` and leaves ingress open. Feedback checks health, latency and outstanding requests. A pressure violation during a transfer is retained even if the application recovers before the next boundary. C4 finishes the in-flight pass before cancelling. Missing or invalid feedback also prevents hold.
+
+### Final memory compression
+
+An optional `compressFinalMemory` field in the worker handshake enables DEFLATE on final memory files only. It is omitted by default. A worker without support rejects the unknown field before reservation. Always deploy the same release at both ends. Live copies, disk blocks, and the on-disk CRIU image chain use their existing formats.
+
+Each final file from 64 KiB through 8 MiB is eligible. The sender compresses one file at a time with the standard library's fastest DEFLATE setting, hashing the original bytes in the same pass. If the result saves less than one eighth, the sender rewinds and streams the original file. Small and large files stream directly. Each concurrent worker can need temporary memory for the encoded buffer and compressor.
+
+Both relay and receiver charge the full original file length against the workload limit. A compressed record declares the smaller payload size in `deflatedBytes`. The receiver limits input to this frame, bounds decoded output by the original length, checks exact stream termination and verifies the SHA-256 digest over the reconstructed bytes. Invalid framing, expansion beyond the declaration, trailing bytes or a bad checksum abort staging. No decompressor runs in the controller. `bytes.memory-final` counts original bytes. With the option enabled, `bytes.memory-final-wire` counts payload bytes after encoding, excluding headers, checksums and SSH overhead. Admission gives no credit for possible compression.
+
+### Preparing and stopping the source
+
+With [explicit huge-page selection](operations.md#migration-tuning), the source checks the managed init process and its cgroup, holds a PID file descriptor and selects the configured mapping from [smaps](https://man7.org/linux/man-pages/man5/proc_pid_smaps.5.html). In parallel with receiver preparation it requests promotion in windows of up to 32 MiB. It checks capacity every GiB and checks a one-minute deadline between calls. A synchronous kernel call can overrun the deadline. Already fully backed mappings skip the advice. The worker rechecks identity, mapping and actual backing. Restoration can lose huge-page backing, so selection runs again on later moves. Host-wide THP settings remain unchanged.
+
+Linux can [promote only part of a range](https://man7.org/linux/man-pages/man2/madvise.2.html) before reporting an allocation failure. For `ENOMEM` or `EAGAIN`, the worker may retry the affected window after 50 ms and 200 ms. These two retries are shared across the entire mapping and fit within the original deadline. Each retry requires a fresh check of the same process, mapping, cgroup and capacity. A changed mapping, a cgroup charge failure or an incomplete final measurement cancels the move. On failure the worker attempts to measure any partial promotion on the original mapping. The receipt records `retries` when nonzero. No transaction retry or traffic hold is involved.
+
+Each worker starts a Docker wait request for its exact container ID before the final dump. A wait reply wakes the exit check. A bounded inspection loop covers lost or stale notifications. Unmount still requires the matching Docker identity, exited state, no running task and PID zero. The live worker pins that ID for subsequent fence checks. A separate pidfd watcher supplies optional process-exit telemetry.
+
+The `sourceStop` entries are keyed by workload or `project.service`. Values are monotonic offsets from that worker's stop request. `dumpMs` marks completion of the runc command, `exitMs` marks observed process exit if available, `dockerMs` marks confirmed Docker exit and `unmountMs` marks completion of unmount checks. The process may exit before runc returns. Compare offsets within each member. Use `durationMs.stop` for overall wall time.
+
 ## Disk consistency
 
 Each new generation has a private sparse fixed-size ext4 image. The controller never accepts an arbitrary source device or formats an operator-supplied path. A live baseline can race the writer. The authoritative pass occurs after the app has exited and the source filesystem is unmounted. No independent host writers, discard jobs, sidecars or other mounts are permitted.
 
-All transfers are bounded by the declared sizes. The receiver validates offsets, sizes, ordered blocks and per-record SHA-256 digests. Worker protocol 3 hashes each ordered group of 256 block digests, including a final partial group, then hashes the ordered group digests. A delta invalidates the cached manifest and only the affected groups. If no block changes, the receiver still compares the incoming manifest to its own cached digest. Both workers compute the entire manifest independently. Upgrade peers together between transactions.
+All transfers are bounded by the declared sizes. The receiver validates offsets, sizes, ordered blocks and per-record SHA-256 digests. Worker protocol 4 retains the grouped manifest introduced in version 3. Each worker hashes each ordered group of 256 block digests, including a final partial group, then hashes the ordered group digests. A delta invalidates the cached manifest and only the affected groups. If no block changes, the receiver still compares the incoming manifest to its own cached digest. Both workers compute the entire manifest independently. Upgrade peers together between transactions.
 
 A zero block can be omitted from a fresh baseline. On Linux, baseline and full scans use `SEEK_DATA` and `SEEK_HOLE` to skip whole blocks in holes when their expected digest matches an all-zero block. Partial blocks and previously nonzero blocks are still read. This sends cleared blocks and detects missing data on the receiver. Unsupported filesystems fall back to reading the whole image.
 
@@ -83,12 +135,16 @@ During incremental full scans with readback enabled, the receiver records the ho
 The default `readback` policy synchronizes the receiver and checks staged content as described below. The [stream option](compose.md#disk-verification) omits only the destination reread.
 
 - **full** uses loop devices and 1 MiB blocks. Subsequent receiver scans overlap source scans. Every block touched during a scan is reread after synchronization.
-- **verify** inserts a [Linux dm-era](https://docs.kernel.org/admin-guide/device-mapper/era.html) mapping between ext4 and the private loop device. It uses 64 KiB blocks and still scans the full disk. At final transfer it checks changes relative to both the original baseline and the previous pass against the reported dirty set.
-- **era** takes the same verified baseline. Before scanning it establishes an epoch and synchronizes the mounted filesystem. Each subsequent pass queries a metadata snapshot for the cumulative set written since that epoch. It clears and rebuilds the in-memory block map from each cumulative report. It rescans this set and sends changed blocks. The scanner allocates buffers on demand, up to two 4 MiB windows for large passes. Empty passes need no payload buffers. The receiver checks the private file identity and modification time and rereads every changed block after synchronization. The remaining hashes rely on the last verified contents and exclusive access. Untracked external writes and silent storage corruption are outside this mode's fault model.
+- **verify** inserts a [Linux dm-era](https://docs.kernel.org/admin-guide/device-mapper/era.html) mapping between ext4 and the private loop device. It uses 64 KiB blocks and still scans the full disk. It keeps a second set of hashes representing only blocks a selective scan would have visited. The final offline audit checks changes against both this set and the previous full pass. Earlier unreported changes can therefore still fail verification.
+- **era** takes the same verified baseline. Before scanning it establishes an epoch and synchronizes the mounted filesystem. Each subsequent pass takes a metadata snapshot and checks the counter actually advanced. The [dirty report](https://github.com/jthornber/thin-provisioning-tools/blob/main/src/era/invalidate.rs) covers the starting era and all later writes visible in the snapshot. To move the start forward, C4 first syncs the mounted filesystem, then scans and sends the current report. Only a successful pass can retire older changes. The new window includes the entire era observed **before** taking that snapshot. This overlap covers writes around the scan boundary. The final pass keeps the window unchanged and reads after unmount. It rescans this set and sends changed blocks. The scanner allocates buffers on demand, up to two 4 MiB windows for large passes. Empty passes need no payload buffers. The receiver checks the private file identity and modification time and rereads every changed block after synchronization. The remaining hashes rely on the last verified contents and exclusive access. Untracked external writes and silent storage corruption are outside this mode's fault model.
 
 The metadata lives in a private tmpfs. A reboot loses the metadata. A new mount creates a new tracker, and a new migration always begins with a full baseline. The authoritative application disk persists independently. Tracking changes only the block copy path. It does not make an inconsistent application snapshot safe.
 
-With project-level era tracking the receiver prepares and verifies the device mappings while ingress is open. The filesystems remain unmounted. The last changes go through the verified block devices and are synchronized before mount. This avoids mixing writes to the raw backing file with cached reads through the active mapping.
+With era tracking, standalone and project receivers map their devices just after the verified baseline. Filesystems stay unmounted. Later writes and readback use the validated mapping, with both device and backing file synchronized. C4 checks device identity again before admission and on each incremental pass.
+
+On Linux, repeated exit checks compare the [mount IDs](https://man7.org/linux/man-pages/man5/proc_pid_fdinfo.5.html) of open directory and parent descriptors. Equal IDs establish that the directory is unmounted. Missing or different IDs still require the full mount-table check.
+
+Once every source is stopped and unmounted, each worker snapshots the change trackers of its independent disks in parallel. The service sends its volumes in order, followed by its final memory layer. Diskless services can start sending memory immediately. All streams finish before the project-wide fence and restore. `durationMs.transfer-final` measures elapsed time across the pipeline. Each layer reports the longest service duration, so adding them double-counts overlap.
 
 ## Freezer and local paging
 

@@ -12,9 +12,8 @@ import (
 	"time"
 )
 
-// Prepare loop devices and dm-era while the old generation is still live.
-// No filesystem is mounted here. Once mapped, write and verify the last
-// blocks via the mapped device to keep the kernel's block cache coherent.
+// Map only after a verified baseline. All later passes use this same
+// unmounted device for writes and readback to keep block caches coherent.
 func (n *node) prepareDevice() error {
 	if !n.disk.selective {
 		return nil
@@ -36,7 +35,10 @@ func (n *node) prepareDevice() error {
 	return nil
 }
 
-func (n *node) receiveFinalDevice(in *bufio.Reader) error {
+func (n *node) checkDevice() error {
+	if !n.disk.selective {
+		return nil
+	}
 	if n.preparedDevice == nil || n.source {
 		return errors.New("missing prepared device")
 	}
@@ -45,6 +47,17 @@ func (n *node) receiveFinalDevice(in *bufio.Reader) error {
 	}
 	if mounted, err := n.mounted(); err != nil || mounted {
 		return errors.New("destination mounted before transfer")
+	}
+	info, err := os.Stat(n.device())
+	if err != nil || !os.SameFile(info, n.preparedDevice) {
+		return errors.New("staged device was replaced")
+	}
+	return nil
+}
+
+func (n *node) receiveDevice(final bool, in *bufio.Reader) error {
+	if err := n.checkDevice(); err != nil {
+		return err
 	}
 	f, err := os.OpenFile(n.device(), os.O_RDWR, 0)
 	if err != nil {
@@ -55,7 +68,7 @@ func (n *node) receiveFinalDevice(in *bufio.Reader) error {
 	if err != nil || !os.SameFile(info, n.preparedDevice) {
 		return errors.New("staged device was replaced")
 	}
-	return n.disk.receiveOn(true, in, f)
+	return n.disk.receiveOn(final, in, f)
 }
 
 var loopDevice = regexp.MustCompile(`^/dev/loop[0-9]+$`)
@@ -134,6 +147,9 @@ func (n *node) mounted() (bool, error) {
 		return false, nil
 	} else if err != nil {
 		return false, err
+	}
+	if sharesParentMount(n.mountDir()) {
+		return false, nil
 	}
 	out, err := run(5*time.Second, "findmnt", "-n", "-r", "-o", "TARGET,SOURCE", "-T", n.mountDir())
 	if err != nil {
