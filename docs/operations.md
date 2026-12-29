@@ -5,7 +5,7 @@ Use an isolated pair and a maintenance window for first qualification. The contr
 ## Eligibility
 
 - Both hosts run the same pinned NixOS generation of the migration stack on compatible x86-64 CPUs. Match kernel, CPU features, Docker, containerd, runc, CRIU, image IDs, storage driver and cgroup settings. Use the same [pinned package versions](https://github.com/Blueteam-au/cMotion-testing/blob/main/flake.lock) on both hosts. Boot the selected kernel before testing.
-- Use rootful Docker, runc, systemd cgroup v2 and the dedicated `c4-restore` runtime. The module enables Docker experimental features and adds CRIU to Docker's PATH. Installing Docker or an image alone never transfers process state.
+- Use rootful Docker, runc, systemd cgroup v2 and the dedicated `c4-restore` runtime. The module enables Docker’s [experimental checkpoint and restore support](https://docs.docker.com/reference/cli/docker/checkpoint/) and adds CRIU to Docker’s PATH.
 - The single-service definition has one private TCP port, a side-effect-free HTTP readiness endpoint, a read-only root filesystem and at most one private ext4 volume. [Compose projects](compose.md) can use multiple services, named volumes and bind mounts with one ingress. The root of a newly formatted volume belongs to root. Arrange any required data ownership during application initialization. The volume is mounted `nodev,nosuid,noexec`. Pin every image by digest. Warm the images on both hosts before moves.
 - The service must be able to drain all external I/O. Close backend sessions, outbound database connections and in-flight requests before the final checkpoint. Do not depend on an IP address, external file locks, a controlling terminal, shared mounts or devices. A stable client connection can terminate at an independent proxy. A socket directly connected to the container is outside this contract.
 - The candidate briefly runs before activation for readiness checks. The ingress gate must control **all** writes and the application must not cause external side effects before activation. Work queues, schedulers and applications with independent writers need application-specific fencing first.
@@ -13,23 +13,28 @@ Use an isolated pair and a maintenance window for first qualification. The contr
 - Use private IPv4 addresses, a trusted management network, host key verification, encrypted persistent storage, protected backups and swap-free staging. Treat workers, controller keys, the Docker API, hooks and checkpoint images as root-equivalent. Keep secrets out of JSON, command arguments, Nix expressions and the Nix store. The worker key is restricted to one command but a trusted controller can submit a restore image.
 - Restrict both backend ports to the handoff system and the local worker. Verify Docker's actual port publishing and firewall behavior from an independent machine. The module deliberately opens no application ports. The permissive lab firewall is for isolated guests with external network filtering.
 
-## Upgrading from C4-Migrate
-
-The CLI is now [Blueteam-au/cMotion](https://github.com/Blueteam-au/cMotion). The NixOS flake moved to [Blueteam-au/cMotion-testing](https://github.com/Blueteam-au/cMotion-testing). [Update the host flake input](https://github.com/Blueteam-au/cMotion-testing/blob/main/docs/nixos.md#existing-installations) before the next upgrade.
-
-- Use `cmotion` for the CLI. Local builds put the executable in `bin/cmotion`. Both the Makefile and Nix package provide the aliases `cMotion` and `c4-migrate` alongside it.
-- Use `services.cmotion` for new NixOS deployments. Existing `services.c4-migrate` options still work. The module invokes `cmotion worker` for the restricted SSH command.
-- Leave the configuration in `/etc/c4-migrate/config.json` and the controller journal, keys and volumes under `/var/lib/c4-migrate`. Staging paths, bind mounts, Docker resource names and labels, and systemd unit names are unchanged.
-- Existing Compose definitions remain valid. Changing only the extension name from `x-c4-migrate` to `x-cmotion` preserves the recorded workload fingerprint. Keep a single extension in each file.
-
 ## Install
 
-**Upgrade both peers together to worker protocol 4.** Finish any active transaction with its original binaries and configuration first. Check `cmotion status` for an empty `active` field, preserve the existing owner state, then update the two hosts. Validate both nodes and check the owner and destination before moving traffic. Plan a maintenance window if the new Docker configuration requires a daemon restart. Existing workload fingerprints are unchanged. Older binaries reject the new receipt fields, so preserve the matching binary and journal together.
+Install the same cMotion build on both hosts. The CLI reads `/etc/c4-migrate/config.json` by default.
 
-1. Install the same cMotion build and compatible runtime stack on both hosts. Follow the [NixOS installation guide](https://github.com/Blueteam-au/cMotion-testing/blob/main/docs/nixos.md) for the package, module and pair configuration.
-2. Configure the restricted SSH worker, pin the host key, install the traffic hook and pre-pull both the network holder and application images. The holder image is pinned in [`config.go`](../internal/migration/config.go).
+1. Follow the [NixOS installation guide](https://github.com/Blueteam-au/cMotion-testing/blob/main/docs/nixos.md) for the package, module and pair configuration.
+2. Configure the restricted SSH worker, pin the host key, install the [traffic hook](#handoff-contract) and pre-pull both the network holder and application images. The holder image is pinned in [`config.go`](../internal/migration/config.go).
 3. Check `docker info`, `criu check`, `criu check --feature mem_dirty_track` and `cmotion validate` on both machines.
-4. Run `cmotion bootstrap demo a` only when intentionally creating the new service. Run `cmotion health demo` and `cmotion check demo b` before the first move. A move repeats the admission checks. Adding a workload with a unique name and unused port is supported. Use the offline procedure below for a new image or command. Changing a service's storage layout, port, peer map or controller requires a separate migration plan.
+
+### Start the demo
+
+The [example workload](https://github.com/Blueteam-au/cMotion-testing/blob/main/examples/lab-workload.nix) runs a synthetic HTTP service on a private network. **Bootstrap creates a new service with a blank volume.** Existing Docker data requires a separate import.
+
+After [installation](#install), run these commands as root on the controller.
+
+```sh
+cmotion bootstrap demo a
+cmotion health demo
+```
+
+See [daily use](#daily-use) for the commands to check, move and monitor the service.
+
+Give each additional workload a unique name and unused port. Use the [offline update procedure](#offline-application-update) for a new image or command. Changes to a service’s storage layout, port, peer map or controller require separate planning.
 
 ### Sizing
 
@@ -45,9 +50,9 @@ For a project, add up all service limits and allow 128 MiB per service for each 
 
 Enable only on a compatible, tested pair. Apply the same settings to both machines. The accelerated lab uses `lazyRestore = true` with the pinned CRIU patch and `volumeTracking = "era"`. First use `"verify"` to compare the tracker against actual changes under representative write load. Enabling tracking for an existing owner requires a maintenance stop and cold start. Changing between `"verify"` and `"era"` retains the same dm-era mapping. Stop services before switching Docker runtime configuration.
 
-The [design notes](design.md) cover the data integrity assumptions and vMotion-style timing policy. Never mix releases or change the ingress hook partway through a job. The default policy prefers 500 ms from the start of the hold through activation acknowledgement and refuses estimates above 999 ms. Check `last.durationMs.holdToActivate` and the client trace for actual interruptions. Measure `drainMs` and `overheadMs` under realistic load before relying on these settings. Preserve time for the journal and activation. An admission estimate cannot guarantee the result.
+The [design notes](design.md) cover the data integrity assumptions and [vMotion-inspired timing policy](https://github.com/Blueteam-au/cMotion-testing/blob/main/docs/vmotion.md). Never mix releases or change the ingress hook partway through a job. The default policy prefers 500 ms from the start of the hold through activation acknowledgement and refuses estimates above 999 ms. Check `last.durationMs.holdToActivate` and the client trace for actual interruptions. Measure `drainMs` and `overheadMs` under realistic load before relying on these settings. Preserve time for the journal and activation. An admission estimate cannot guarantee the result.
 
-For an upgrade, finish outstanding jobs on the existing release first. Replace old limits at or above 1,000 ms in the configuration on both hosts. The new code can reconcile older active journal entries. Migration policy is outside the workload fingerprint. Select a [timing profile](design.md#convergence) in configuration or run `cmotion --profile balanced move demo b`. Use `ultra-low-latency` when an estimate over 500 ms must be refused.
+Migration policy is outside the workload fingerprint. Select a [timing profile](design.md#convergence) in configuration or run `cmotion --profile balanced move demo b`. Use `ultra-low-latency` when an estimate over 500 ms must be refused.
 
 Set `migration.stageStopped` in the controller JSON for an extra stop-and-verify step. Use only for single-process services. Multiple threads are supported within that process. Qualify the exact runtime with the lab before enabling this mode. Include its additional checks in `overheadMs`. The controller sends `SIGCONT` itself. Never signal a staged receiver manually.
 
@@ -141,6 +146,12 @@ Run all commands except validation on the configured controller as root. Timing 
 | `cold-start demo` | Start a stopped owner using its current generation, with new memory |
 | `recover` | Reconcile the active job from the durable decision |
 | `recover-cold ID` | Authorize loss of RAM for the stopped recorded owner during a blocked recovery |
+
+A successful `check` verifies prerequisites. During `move`, cMotion repeats those checks and measures whether the remaining work fits the [pause budget](design.md#convergence). It writes progress to stderr and the result to stdout. Use `jq` to inspect the last attempt.
+
+```sh
+cmotion status | jq '.last | {phase, policy, rounds, finalForecast, downtime, durationMs, bytes}'
+```
 
 The runtime stores `state.json` and receipts in `/var/lib/c4-migrate/controller`. The leader's reservation lives at `/var/lib/c4-migrate/worker/active.json` and additional project reservations live under `worker/member-<index>/`. RAM staging lives at `/run/c4-migrate/slot` for single services and `/run/c4-migrate/slot-<index>` for project services in lexical order starting at zero. Never remove a lock, receipt, mount or checkpoint as a recovery shortcut. Archive receipts off-host under the same access controls as the controller.
 

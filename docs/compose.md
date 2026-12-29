@@ -1,6 +1,6 @@
 # Moving a Compose project
 
-cMotion manages one generation of a complete [Compose project](https://docs.docker.com/compose/). A single command migrates all its services, including their RAM, open files and managed data. One durable owner controls the project, and one ingress hook controls its published port. Clients need an independent traffic endpoint that can hold requests and drain the old backend. The repository includes HAProxy only in the test lab.
+cMotion manages one generation of a complete [Compose project](https://docs.docker.com/compose/). A single command migrates all its services, including their RAM, open files and managed data. One durable owner controls the project, and one ingress hook controls its published port. Clients need an independent traffic endpoint that can hold requests and drain the old backend. The [two-host lab](https://github.com/Blueteam-au/cMotion-testing/blob/main/tests/live/README.md) uses HAProxy for this role.
 
 ## Check the fit first
 
@@ -16,8 +16,6 @@ Use this path for a new managed deployment on compatible, trusted NixOS hosts. c
 The importer rejects unsupported resolved fields. Restrictions include replicas, external networks and volumes, shared disks, devices, privileged containers, file mounts, writable container layers, custom entrypoints, health-check commands and automatic restart policies. Project and service names are lowercase letters, digits or hyphens, must start with a letter and have at most 40 characters. The root filesystem is recreated from the original image. Use managed mounts for all persistent writes.
 
 ## Render once
-
-Use `x-cmotion` in new projects. Existing `x-c4-migrate` definitions are supported. Use one key per project. Switching between the two spellings preserves the workload fingerprint.
 
 The [example Compose file](../examples/compose.yaml) has two services, a named volume and a host bind mount. Run the following on a trusted workstation with the Docker Compose plugin. Use the same rendered file on both hosts.
 
