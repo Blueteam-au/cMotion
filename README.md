@@ -105,3 +105,9 @@ make check build
 nix flake check --no-update-lock-file
 nix build --no-update-lock-file
 ```
+
+## Licence
+
+Copyright 2026 Blueteam.au. cMotion is licensed under the [Apache License, Version 2.0](LICENSE) (`Apache-2.0`). See [NOTICE](NOTICE) for attribution.
+
+The [lazy restore patch](nix/criu-lazy-parents.patch) and [freezer polling patch](nix/criu-freezer-poll.patch) modify CRIU 4.3.1. Those two patches are distributed under [GPL-2.0-only](nix/CRIU-COPYING), following [CRIU's upstream terms](https://github.com/checkpoint-restore/criu/blob/v4.3.1/COPYING).
