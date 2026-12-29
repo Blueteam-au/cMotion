@@ -17,7 +17,7 @@ Use an isolated pair and a maintenance window for first qualification. The contr
 
 The repository is now [Blueteam-au/cMotion](https://github.com/Blueteam-au/cMotion). Update the repository URL in your flake input. The local input name can stay the same.
 
-- Use `cmotion` for the CLI. The Makefile and Nix package also provide `cMotion` and the previous `c4-migrate` command. All three start the same program.
+- Use `cmotion` for the CLI. Local builds put the executable in `bin/cmotion`. Both the Makefile and Nix package provide the aliases `cMotion` and `c4-migrate` alongside it.
 - Use `services.cmotion` for new NixOS deployments. Existing `services.c4-migrate` options still work. The module invokes `cmotion worker` for the restricted SSH command.
 - Leave the configuration in `/etc/c4-migrate/config.json` and the controller journal, keys and volumes under `/var/lib/c4-migrate`. Staging paths, bind mounts, Docker resource names and labels, and systemd unit names are unchanged.
 - Existing Compose definitions remain valid. Changing only the extension name from `x-c4-migrate` to `x-cmotion` preserves the recorded workload fingerprint. Keep a single extension in each file.
@@ -50,7 +50,7 @@ The repository is now [Blueteam-au/cMotion](https://github.com/Blueteam-au/cMoti
 ```
 
 4. Switch both systems with `nixos-rebuild switch` using the host flake. Docker runtime configuration changes may restart the daemon. Drain any existing workloads before changing it. Confirm `docker info` shows the runtime and `criu check` plus `criu check --feature mem_dirty_track` succeed. Enable key-only SSH for B via the host's configuration. The example uses `HostKeyAlias c4-b`, a dedicated identity, a forced command and a source-address restriction. Check the address B actually sees when using a tunnel or NAT.
-5. Pre-pull the configured application and network holder images on **both** machines. The holder runs only `sleep infinity` with all capabilities dropped. It is pinned in `config.go`.
+5. Pre-pull the configured application and network holder images on **both** machines. The holder runs only `sleep infinity` with all capabilities dropped. It is pinned in [`config.go`](../internal/migration/config.go).
 
 ```sh
 docker pull python@sha256:3ed2b2d6f92e4b4fce1ae0ea0e6759f05799626387ec288962e947565ab7d3dc

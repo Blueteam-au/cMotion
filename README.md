@@ -47,7 +47,8 @@ A successful `check` verifies admission prerequisites. Each move also checks liv
 See the [Compose guide](docs/compose.md) and [example](examples/compose.yaml) for supported declarations. Render the project once on a trusted workstation. Put the resulting mapping in `workloads` on both hosts, enable `migration.stageStopped` and provision one NixOS `composeSlots` entry per service.
 
 ```sh
-./cmotion compose examples/compose.yaml > workloads.json
+make build
+./bin/cmotion compose examples/compose.yaml > workloads.json
 ```
 
 Use `cmotion bootstrap catalog a` for the first deployment and `cmotion move catalog b` to move the entire group. cMotion supports a single ingress, private service discovery, dedicated Docker named volumes and host bind mounts. Every member must be ready before activation. Existing standalone Compose deployments need a separate import. See the [multi-service qualification](docs/compose-validation.md) for client timings, data checks and recovery tests.
@@ -94,11 +95,13 @@ See [implementation and timing](docs/design.md) for compatibility requirements, 
 
 ## Build and test
 
+[`main.go`](main.go) starts the CLI. The controller, worker and their Go tests live in [`internal/migration/`](internal/migration/). The [two-host lab](tests/live/) has its own fixtures and test scripts. Local builds go to `bin/`.
+
 The CLI needs Go 1.25 or newer and has no third-party Go dependencies. The lab and verification tests use Python 3.11 or newer. The runtime supports x86-64 Linux. Use the pinned flake on a Linux builder.
 
 ```sh
 make check build
-./cmotion --help
+./bin/cmotion --help
 nix flake check --no-update-lock-file
 nix build --no-update-lock-file
 ```

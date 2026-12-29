@@ -23,7 +23,7 @@ The [example Compose file](../examples/compose.yaml) has two services, a named v
 
 ```sh
 make build
-./cmotion compose examples/compose.yaml > workloads.json
+./bin/cmotion compose examples/compose.yaml > workloads.json
 ```
 
 The command runs [`docker compose config --format json`](https://docs.docker.com/reference/cli/docker/compose/config/), validates the resolved project and prints a `workloads` mapping. Only use trusted inputs. Compose resolves paths, variables and includes on the rendering machine. For several files, render their combined model first and pass the resulting Compose JSON to `cmotion compose`. Changing the project definition changes its fingerprint.
