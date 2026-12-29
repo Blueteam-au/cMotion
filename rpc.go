@@ -14,6 +14,7 @@ import (
 )
 
 type hello struct {
+	CompressLiveMemory  bool   `json:"compressLiveMemory,omitempty"`
 	CompressFinalMemory bool   `json:"compressFinalMemory,omitempty"`
 	SkipReadback        bool   `json:"skipReadback,omitempty"`
 	Service             string `json:"service,omitempty"`
@@ -34,6 +35,7 @@ type client struct {
 	local bool
 }
 type cluster struct {
+	pipeline            *wanBatch
 	compressFinalMemory bool
 	clients             map[string]*client
 	source, target      string
@@ -46,6 +48,7 @@ func dial(ctx context.Context, c Config, configFile string, j Job) (endpoints, e
 		Version: workerProtocol, ID: j.ID, Name: j.Name, Source: j.From, Target: j.To}
 	if j.Policy != nil {
 		h.CompressFinalMemory = j.Policy.CompressFinalMemory
+		h.CompressLiveMemory = j.Policy.WANPipeline && h.CompressFinalMemory
 		h.BaselineDiskMiBPS = j.Policy.BaselineDiskMiBPS
 		h.SkipReadback = j.Policy.DiskVerification == "stream"
 	}
@@ -177,7 +180,11 @@ func (e *cluster) copy(r Request) (stats, error) {
 	start := time.Now()
 	dst, src := e.clients[e.target], e.clients[e.source]
 	r.Op = "receive"
-	if _, err := e.call(e.target, r); err != nil {
+	if e.pipeline != nil {
+		if err := writeLine(dst.out, r); err != nil {
+			return stats{}, err
+		}
+	} else if _, err := e.call(e.target, r); err != nil {
 		return stats{}, err
 	}
 	r.Op = "send"
@@ -190,11 +197,16 @@ func (e *cluster) copy(r Request) (stats, error) {
 	} else if len(e.mounts) > 0 {
 		limit = int64(e.mounts[r.Mount].volume.SizeMiB) * mib
 	}
-	s, err := relayStream(src.in, dst.out, limit, e.compressFinalMemory && r.Layer == "memory" && r.Final)
+	s, err := relayStream(src.in, dst.out, limit, e.compressFinalMemory && r.Layer == "memory" && (r.Final || e.pipeline != nil && r.Round > 0))
 	if err != nil {
 		return s, fmt.Errorf("%s stream interrupted: %w", r.Layer, err)
 	}
 	if _, err := src.response(); err != nil {
+		return s, err
+	}
+	if e.pipeline != nil {
+		err = e.pipeline.sent(dst, r)
+		s.Elapsed = time.Since(start)
 		return s, err
 	}
 	rep, err := dst.response()

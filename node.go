@@ -46,6 +46,9 @@ func validGeneration(h hello) bool {
 	if h.BaselineDiskMiBPS < 0 || h.BaselineDiskMiBPS > maxBaselineRate {
 		return false
 	}
+	if h.CompressLiveMemory && (!h.CompressFinalMemory || h.StageStopped) {
+		return false
+	}
 	if (h.StageStopped || h.CompressFinalMemory) && (h.Cold || h.Source.Node == "") {
 		return false
 	}
@@ -758,7 +761,7 @@ func (n *node) stream(r Request, in *bufio.Reader, out io.Writer) error {
 				return err
 			}
 		}
-		err = writeImages(dir, out, n.h.CompressFinalMemory && r.Final)
+		err = writeImages(dir, out, n.h.compressImages(r))
 	case r.Final:
 		if n.w.Volume != nil && !n.diskReady {
 			return errors.New("cannot stage an unverified volume")
@@ -780,7 +783,7 @@ func (n *node) stream(r Request, in *bufio.Reader, out io.Writer) error {
 }
 
 func (n *node) receiveImages(dir string, r Request, in *bufio.Reader) error {
-	compressed := n.h.CompressFinalMemory && n.admitted && r.Final
+	compressed := n.h.compressImages(r) && n.admitted == r.Final
 	if err := readImages(dir, in, int64(n.w.MemoryMiB+128)*mib, compressed); err != nil || r.Round == 0 {
 		return err
 	}
@@ -798,4 +801,11 @@ func stageRestore(mount, receive func() error) error {
 	mounted := make(chan error, 1)
 	go func() { mounted <- mount() }()
 	return errors.Join(receive(), <-mounted)
+}
+
+func (h hello) compressImages(r Request) bool {
+	if r.Final {
+		return h.CompressFinalMemory
+	}
+	return h.CompressLiveMemory && r.Round > 0
 }

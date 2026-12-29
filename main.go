@@ -189,7 +189,7 @@ func (c *controller) attempt(ctx context.Context, path string, j Job, dry bool) 
 		return err
 	}
 	switch c.state.Active.Phase {
-	case "preparing", "holding", "stopping", "stopped", "restoring", "staged":
+	case "preparing", "holding", "unholding", "stopping", "stopped", "restoring", "staged":
 		recovery, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 		defer cancel()
 		c.setup(recovery, path)

@@ -8,6 +8,12 @@ The default [cutover policy](docs/design.md#convergence) prefers **500 ms** of t
 
 In the [two-host EC2 qualification](docs/subsecond-validation.md), the final build completed 60 of 65 attempts. All 60 stayed under one second. The median client switch gap was **535 ms** and the worst was **764 ms**. Five attempts ended before traffic was held. The tests used tuned settings and up to 6 GiB of application data in RAM. The report includes the earlier timing misses and the [throughput cost of write pacing](docs/subsecond-validation.md#convergence-at-850-mbits).
 
+In the [first Sydney to Frankfurt experiment](docs/wan-validation.md), three of five completed moves stayed under one second on all measured intervals. Ten other attempts did not move. The experimental [WAN pipeline](tests/live/wan.md) is off by default and requires a single container on the controller host.
+
+In the [paired transport experiment](docs/transport-validation.md), a 2 GiB ledger with transparent huge pages took **26.2 seconds** over direct TCP inside WireGuard and **60.3 seconds** over tuned SSH inside WireGuard. Worst client gaps were 931 and 929 ms respectively. Both transports exceeded one second on the ordinary 2 GiB fixture. Direct TCP requires a disposable lab build.
+
+In a [lab-only source retirement test](docs/freeze-validation.md), overlapping the filesystem freeze with the final checkpoint and retiring the source after activation kept **8 of 8** Sydney to Frankfurt moves below one second. Waiting for exit before transfer passed 4 of 8. The narrowest overlap pass left 7.3 ms of headroom and both forced WAN rollbacks exceeded one second. [Explore the timings](docs/results/2026-12-29-freeze.html).
+
 ## How it works
 
 1. Verify the owner, both workers, pinned images, kernel, CPU, runtime, memory and disk space. Prepare a fresh network namespace, stopped receiver and private volume.

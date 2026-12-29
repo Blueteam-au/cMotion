@@ -179,6 +179,8 @@ func (s State) valid() bool {
 		return j.ColdRecovery && owner == j.To
 	case "cold-rollback":
 		return j.ColdRecovery && moving && owner == j.From
+	case "unholding":
+		return moving && owner == j.From && j.Policy != nil && j.Policy.WANPipeline && j.Downtime != nil
 	case "staged":
 		return moving && owner == j.From && j.Policy != nil && j.Policy.StageStopped
 	case "preparing", "holding", "stopping", "stopped", "restoring", "reverting":
@@ -232,8 +234,8 @@ func (j *Job) transfer(e endpoints, layer string, round int, final bool) (stats,
 }
 func (j *Job) recordTransfer(name, layer string, s *stats, liveDelta bool) {
 	j.Bytes[name] = s.Bytes
-	if name == "memory-final" && j.Policy != nil && j.Policy.CompressFinalMemory {
-		j.Bytes["memory-final-wire"] = s.Bytes - s.saved
+	if layer == "memory" && j.Policy != nil && j.Policy.CompressFinalMemory && (name == "memory-final" || j.Policy.WANPipeline && liveDelta) {
+		j.Bytes[name+"-wire"] = s.Bytes - s.saved
 	}
 	if layer == "disk" {
 		j.Bytes["readback-"+name] = s.ReadbackBytes
@@ -311,6 +313,9 @@ func (c *controller) coldPlan(name string) (Job, error) {
 func (c *controller) begin(j Job, dry bool) error {
 	if j.From.Node != "" {
 		p := c.cfg.Migration.forWorkload(j.Name).withHistory(j, c.state.Last)
+		if p.WANPipeline && (j.From.Node != c.cfg.Node || c.cfg.Workloads[j.Name].project != nil) {
+			return errors.New("wanPipeline requires a single container on the controller host")
+		}
 		if err := p.validate(); err != nil {
 			return err
 		}
@@ -433,6 +438,13 @@ func (c *controller) start(e endpoints) error {
 
 func (c *controller) move(e endpoints) (result error) {
 	j := c.state.Active
+	if j.Policy.WANPipeline {
+		link, ok := e.(*cluster)
+		if !ok {
+			return errors.New("wanPipeline requires a direct worker pair")
+		}
+		link.pipeline = &wanBatch{job: j}
+	}
 	if j.Policy.PaceMaxDelayMS > 0 {
 		defer func() {
 			if !j.paceReleased() {
@@ -503,7 +515,7 @@ func (c *controller) move(e endpoints) (result error) {
 	// A slow drain consumes the budget while the source is still available.
 	// Reopen the source instead of starting an already over-budget freeze.
 	if !j.fitsCutover(tr, hold) {
-		return errors.Join(errors.New("ingress drain consumed the remaining cutover budget"), c.checkpoint("holding"))
+		return c.rejectFreeze(e, "holding", errors.New("ingress drain consumed the remaining cutover budget"))
 	}
 	if err = c.checkpoint("stopping"); err != nil {
 		return err
@@ -511,7 +523,7 @@ func (c *controller) move(e endpoints) (result error) {
 	// The durable transition itself can stall on storage. The source is
 	// still live, so use the last opportunity to refuse an overrun.
 	if !j.fitsCutover(tr, hold) {
-		return errors.Join(errors.New("journal sync consumed the remaining cutover budget"), c.checkpoint("stopping"))
+		return c.rejectFreeze(e, "stopping", errors.New("journal sync consumed the remaining cutover budget"))
 	}
 	if err = j.measure("stop", func() error {
 		reply, err := e.call(src, Request{Op: "stop", Round: rounds})
@@ -531,6 +543,17 @@ func (c *controller) move(e endpoints) (result error) {
 	}
 	if err = c.checkpoint("restoring"); err != nil {
 		return err
+	}
+	if j.Policy.WANPipeline {
+		probe, err := e.(*cluster).restoreAndProbe()
+		if err != nil {
+			return err
+		}
+		if err := j.checkProbe(w, probe); err != nil {
+			return err
+		}
+		j.Timings["holdToReady"] = time.Since(hold).Milliseconds()
+		return c.commit(e)
 	}
 	if err = j.measure("restore", func() error {
 		_, err := e.call(dst, Request{Op: "restore"})
@@ -565,7 +588,10 @@ func (c *controller) healthy(e endpoints, node string) error {
 	if err != nil {
 		return err
 	}
-	w := c.cfg.Workloads[j.Name]
+	return j.checkProbe(c.cfg.Workloads[j.Name], probe)
+}
+
+func (j *Job) checkProbe(w Workload, probe Reply) error {
 	if (w.MatchBody || w.project != nil) && j.Before != "" && probe.Digest != j.Before {
 		return errors.New("health fingerprint changed")
 	}
@@ -626,6 +652,13 @@ func (c *controller) recover() error {
 	}
 	defer e.close()
 	switch j.Phase {
+	case "unholding":
+		// Activation may have succeeded already. Probe liveness without
+		// requiring a digest that may have advanced since the hold.
+		if _, err := e.call(j.From.Node, Request{Op: "probe"}); err != nil {
+			return err
+		}
+		return c.unholdSource(e)
 	case "stopping-owner":
 		return c.stopOwner(e)
 	case "cold-commit", "cold-rollback":

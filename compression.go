@@ -8,7 +8,7 @@ import (
 	"io"
 )
 
-// Only small final images are eligible. Bound scratch space independently
+// Only small negotiated memory images are eligible. Bound scratch space independently
 // of workload size and keep large page files on the streaming path.
 const (
 	minDeflateImage = 64 << 10

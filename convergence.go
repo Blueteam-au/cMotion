@@ -17,6 +17,7 @@ const maxBaselineRate = 65536
 // Policy changes do not change service identity. The active job records the
 // exact thresholds used for admission, including the resolved defaults.
 type Policy struct {
+	WANPipeline         bool           `json:"wanPipeline,omitempty"`
 	CompressFinalMemory bool           `json:"compressFinalMemory,omitempty"`
 	PaceMaxDelayMS      int64          `json:"paceMaxDelayMs,omitempty"`
 	MaxInFlight         int            `json:"maxInFlight,omitempty"`
@@ -89,6 +90,9 @@ func (p Policy) validatePolicy(recovery bool) error {
 		if err := p.validateBudget(); err != nil {
 			return err
 		}
+	}
+	if p.WANPipeline && p.StageStopped {
+		return errors.New("wanPipeline requires ordinary single-container restore")
 	}
 	if p.ForecastLeadMS < 0 || p.ForecastLeadMS > 60000 {
 		return errors.New("forecastLeadMs must be zero (observe only) or 1..60000")
