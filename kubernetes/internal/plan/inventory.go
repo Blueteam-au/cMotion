@@ -24,6 +24,7 @@ type reader interface {
 // Options has no journal, approval or force switch. A namespace-scoped
 // inventory must never be confused with a whole-node evacuation.
 type Options struct {
+	NodeRuntime                                                                         *cristatus.Inventory
 	Workers                                                                             []workerstatus.Receipt
 	CSI                                                                                 []csistatus.Receipt
 	Reservation                                                                         string
@@ -55,6 +56,9 @@ func (o Options) Validate() error {
 	kind, name, _ := strings.Cut(o.Resource, "/")
 	if !slices.Contains([]string{"pod", "deployment", "statefulset", "node"}, kind) || !validName(name) || !validName(o.To) {
 		return fmt.Errorf("specify pod/NAME, deployment/NAME, statefulset/NAME or node/NAME and --to NODE")
+	}
+	if o.NodeRuntime != nil && (kind != "node" || !o.AllNamespaces || o.NodeRuntime.Node != name) {
+		return fmt.Errorf("source runtime inventory needs the same node/NAME and --all-namespaces")
 	}
 	if o.Reservation != "" && (o.AuditAdmission || !replacement.CandidateName(o.Reservation) || kind != "pod" || o.Reservation == name) {
 		return fmt.Errorf("--compare-reservation requires pod/NAME, a separate copy name and no --audit-admission")

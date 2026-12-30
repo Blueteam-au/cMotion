@@ -50,6 +50,7 @@ type Report struct {
 // InventoryClear describes one cordoned, all-namespace observation. It is
 // never permission to terminate a worker. DaemonSets can still be serving.
 type Evacuation struct {
+	Runtime        *NodeRuntime `json:"runtime,omitempty"`
 	Mounts         *NodeMounts  `json:"mounts,omitempty"`
 	Routes         *NodeRoutes  `json:"routes,omitempty"`
 	Storage        *NodeStorage `json:"storage,omitempty"`
@@ -244,6 +245,17 @@ func (i inventory) report(selected []pod, kind, name string) (Report, error) {
 	slices.SortFunc(r.Pods, func(a, b PodPlan) int { return strings.Compare(a.Namespace+"/"+a.Name, b.Namespace+"/"+b.Name) })
 	if kind == "node" {
 		r.Evacuation = i.evacuation(name, r.Pods)
+		if i.NodeRuntime != nil {
+			if err := i.auditNodeRuntime(name, selected, r.Evacuation); err != nil {
+				return Report{}, err
+			}
+			e := r.Evacuation
+			if !e.Runtime.Accounted(len(e.Remaining), len(e.Retained), time.Now()) {
+				r.Blockers = append(r.Blockers, "source runtime and Kubernetes Pod inventory disagree or contain unsettled tasks")
+			} else if len(e.Remaining) == 0 && !e.Runtime.NoResidual {
+				r.Blockers = append(r.Blockers, "source runtime still lists inactive sandboxes or exited containers")
+			}
+		}
 		if mounts := r.Evacuation.Mounts; mounts != nil && mounts.Unmatched > 0 {
 			r.Blockers = append(r.Blockers, "unmatched source kubelet mounts require inspection")
 		}

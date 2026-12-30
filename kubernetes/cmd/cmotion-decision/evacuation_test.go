@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Blueteam-au/cMotion/internal/migration"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/csifence"
@@ -278,5 +279,47 @@ func TestLockedEvacuationRecord(t *testing.T) {
 	}
 	if err := call("evacuate", req); err == nil {
 		t.Fatal("started a new move during active transaction")
+	}
+}
+
+func TestEvacuationRuntimeObservation(t *testing.T) {
+	l, obs := pair()
+	start := time.Now().Add(-time.Second).UnixMilli()
+	sample := plan.NodeRuntime{ObservedAtMS: start, Ready: 2, MatchedPods: 2, Running: 2}
+	r := obs.Inventory.Evacuation
+	for _, bad := range []func(*plan.NodeRuntime){
+		func(s *plan.NodeRuntime) { s.ObservedAtMS -= 60000 },
+		func(s *plan.NodeRuntime) { s.ObservedAtMS += 60000 },
+		func(s *plan.NodeRuntime) { s.Retained = 1 },
+		func(s *plan.NodeRuntime) { s.MatchedPods-- },
+		func(s *plan.NodeRuntime) { s.Conflicts++ },
+		func(s *plan.NodeRuntime) { s.Unmatched++ },
+		func(s *plan.NodeRuntime) { s.Ready++ },
+		func(s *plan.NodeRuntime) { s.Unsettled++ },
+		func(s *plan.NodeRuntime) { s.NoResidual = true },
+	} {
+		other := sample
+		bad(&other)
+		r.Runtime = &other
+		if _, err := l.observe(obs); err == nil || l.active() != nil {
+			t.Fatal("queued without valid runtime observations")
+		}
+	}
+	r.Runtime = &sample
+	if e, err := l.observe(obs); err != nil || e.RuntimeAtMS != start {
+		t.Fatal(e, err)
+	}
+	obs.Order = nil
+	if _, err := l.observe(obs); err == nil {
+		t.Fatal("reused prior sample")
+	}
+	r.Runtime = nil
+	if _, err := l.observe(obs); err == nil {
+		t.Fatal("lost source runtime inventory")
+	}
+	r.Runtime = &sample
+	sample.ObservedAtMS++
+	if _, err := l.observe(obs); err != nil {
+		t.Fatal(err)
 	}
 }

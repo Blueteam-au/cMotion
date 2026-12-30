@@ -32,6 +32,8 @@ The JSON fixes the observed subject, workers, controllers, Pod UIDs, matching Se
 
 For a node plan, `evacuation.remaining` lists each unresolved Pod UID. The report separates verified DaemonSet members and finished Pods with intact identities and no pending cleanup. `inventoryClear` requires a cordoned, Ready, non-deleting worker, all namespaces and an empty remaining list.
 
+Use [the whole-worker CRI inventory](node-runtime.md) with `--node-runtime-evidence FILE` for an independent source-side check against both containerd lists. It compares current attempts, flags unmatched runtime objects and withholds clearance while stopped records remain.
+
 With both `--all-namespaces` and `--audit-volumes`, `inventoryClear` additionally requires no source VolumeAttachment and no Node volume status entries. Check `evacuation.storage.unmatchedObservations` for discrepancies, including residual disks after the last Pod disappears. Missing permissions or incomplete attachment lists fail the read. Without these flags the result covers only Pods. DaemonSets may still serve clients. Check mounts, backend ownership, out-of-band writers and any newly bound Pods before maintenance. No result grants permission to terminate an instance.
 
 Use existing read credentials or grant only the following verbs as needed. The operator manifests do not grant these permissions.

@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/plan"
 )
@@ -21,6 +22,7 @@ type member struct {
 }
 
 type evacuation struct {
+	RuntimeAtMS                  int64 `json:",omitempty"`
 	ID, From, FromUID, To, ToUID string
 	Queue                        []member
 	Completed                    int
@@ -84,6 +86,15 @@ func (l *ledger) observe(req observation) (evacuation, error) {
 			r.Destination.Name != e.To || r.Destination.UID != e.ToUID {
 			return empty, errors.New("evacuation or worker identity changed")
 		}
+	}
+	if sample := node.Runtime; sample != nil {
+		if sample.ObservedAtMS <= e.RuntimeAtMS || !sample.Accounted(len(node.Remaining), len(node.Retained), time.Now()) ||
+			(len(node.Remaining) == 0 && !sample.NoResidual) {
+			return empty, errors.New("source runtime changed, stale observation or clearance unproven")
+		}
+		e.RuntimeAtMS = sample.ObservedAtMS
+	} else if e.RuntimeAtMS != 0 {
+		return empty, errors.New("missing source runtime inventory for this evacuation")
 	}
 	e.CheckWorkers = check != nil
 	e.CheckEvictions = e.CheckEvictions || r.EvictionsAudited

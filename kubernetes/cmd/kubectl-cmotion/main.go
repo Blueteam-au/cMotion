@@ -24,6 +24,7 @@ import (
 )
 
 type options struct {
+	runtimeInventory  string
 	workerEvidence    string
 	csiEvidence       string
 	mountEvidence     string
@@ -63,6 +64,7 @@ Use kubectl get motionworkloads,migrations -n cmotion-system for status.`)
 		f.PrintDefaults()
 	}
 	f.StringVar(&o.journal, "journal", "", "private controller directory for native Pod experiments")
+	f.StringVar(&o.runtimeInventory, "node-runtime-evidence", "", "compare a private cmotion-cri inventory for an all-namespace source node with the API, from a regular file or -")
 	f.StringVar(&o.workerEvidence, "worker-evidence", "", "compare trusted Linux CPU, kernel and runtime binary observations from a regular file or - for stdin")
 	f.StringVar(&o.csiEvidence, "csi-evidence", "", "compare trusted CSI plugin observations on both workers from a regular file or - for stdin")
 	f.StringVar(&o.mountEvidence, "mount-evidence", "", "compare fresh cmotion-mounts output for all selected workers from a regular file or - and audit volume aliases")
@@ -116,7 +118,7 @@ Use kubectl get motionworkloads,migrations -n cmotion-system for status.`)
 		return o, fmt.Errorf("invalid value for --%s", invalid)
 	}
 	stdin := 0
-	for _, source := range []string{o.evidence, o.ebsEvidence, o.csiEvidence, o.mountEvidence, o.workerEvidence} {
+	for _, source := range []string{o.evidence, o.ebsEvidence, o.csiEvidence, o.mountEvidence, o.workerEvidence, o.runtimeInventory} {
 		if source == "-" {
 			stdin++
 		}
@@ -128,6 +130,9 @@ Use kubectl get motionworkloads,migrations -n cmotion-system for status.`)
 		return o, errors.New("only one evidence source may read stdin")
 	}
 	kind, _, resource := strings.Cut(o.cmd.Name, "/")
+	if o.runtimeInventory != "" && (!resource || kind != "node" || !all || o.cmd.Action != "plan" && o.cmd.Action != "evacuate") {
+		return o, errors.New("--node-runtime-evidence requires node/NAME and --all-namespaces")
+	}
 	workload := resource && (kind == "pod" || kind == "deployment" || kind == "statefulset")
 	preview := o.journal == "" && workload && (o.cmd.Action == "check" || o.cmd.Action == "move" && o.cmd.DryRun)
 	if workload && o.journal == "" && o.cmd.Action == "move" && !o.cmd.DryRun {
@@ -228,6 +233,13 @@ func readEvidence[T any](path string, read func(io.Reader) (T, error)) (T, error
 
 func (o options) inspectWorkload(ctx context.Context, out io.Writer) error {
 	opts := *o.inspect
+	if o.runtimeInventory != "" {
+		r, err := readEvidence(o.runtimeInventory, cristatus.ReadInventory)
+		if err != nil {
+			return err
+		}
+		opts.NodeRuntime = r
+	}
 	if o.workerEvidence != "" {
 		rows, err := readEvidence(o.workerEvidence, workerstatus.Read)
 		if err != nil {

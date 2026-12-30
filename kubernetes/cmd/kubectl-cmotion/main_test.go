@@ -274,3 +274,21 @@ func TestCSIEvidenceIsInventoryOnly(t *testing.T) {
 		}
 	}
 }
+
+func TestNodeRuntimeEvidenceScope(t *testing.T) {
+	for _, command := range []string{"plan node/a", "evacuate node/a --dry-run"} {
+		o, err := parse(strings.Fields(command + " --all-namespaces --to b --node-runtime-evidence -"))
+		if err != nil || o.inspect == nil || o.runtimeInventory != "-" || !o.inspect.AllNamespaces {
+			t.Fatal(err)
+		}
+	}
+	for _, command := range []string{
+		"plan node/a -n project", "check pod/example -n project", "plan deployment/app -n project",
+		"evacuate node/a --all-namespaces", "move pod/test --dry-run -n ns", "evacuate a", "move registered",
+		"plan node/a --all-namespaces --cri-evidence -", "plan node/a --all-namespaces --mount-evidence -",
+	} {
+		if _, err := parse(strings.Fields(command + " --to b --node-runtime-evidence -")); err == nil {
+			t.Fatal(command)
+		}
+	}
+}

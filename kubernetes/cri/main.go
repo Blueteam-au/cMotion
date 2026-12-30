@@ -23,10 +23,11 @@ import (
 const (
 	containerdSocket = "/run/containerd/containerd.sock"
 	k3sSocket        = "/run/k3s/containerd/containerd.sock"
-	usage            = "usage: cmotion-cri inspect --pod-uid UID --container-id ID [--socket /run/containerd/containerd.sock|/run/k3s/containerd/containerd.sock] [--wait-start] [--audit-oci] [--audit-execution]\n       cmotion-cri compare-execution --pod-uid UID --container-id ID --source-uid UID --source-container-id ID [--socket PATH] < source.json\n       cmotion-cri retirement --state active|retired --pod-uid UID --container-id ID --sandbox-id ID [--socket PATH]"
+	usage            = "usage: cmotion-cri inspect --pod-uid UID --container-id ID [--socket /run/containerd/containerd.sock|/run/k3s/containerd/containerd.sock] [--wait-start] [--audit-oci] [--audit-execution]\n       cmotion-cri compare-execution --pod-uid UID --container-id ID --source-uid UID --source-container-id ID [--socket PATH] < source.json\n       cmotion-cri retirement --state active|retired --pod-uid UID --container-id ID --sandbox-id ID [--socket PATH]\n       cmotion-cri inventory --node NAME --node-uid UID [--socket PATH]"
 )
 
 type request struct {
+	node, nodeUID                   string
 	sourceUID, sourceID             string
 	socket, uid, id, sandbox, state string
 	wait, auditOCI, auditExecution  bool
@@ -36,13 +37,19 @@ func parse(args []string) (request, error) {
 	var r request
 	f := flag.NewFlagSet("inspect", flag.ContinueOnError)
 	f.SetOutput(io.Discard)
-	f.StringVar(&r.uid, "pod-uid", "", "Kubernetes Pod UID")
-	f.StringVar(&r.id, "container-id", "", "complete containerd ID")
+	if len(args) > 0 && args[0] == "inventory" {
+		f.StringVar(&r.node, "node", "", "source worker")
+		f.StringVar(&r.nodeUID, "node-uid", "", "source worker UID")
+	} else {
+		f.StringVar(&r.uid, "pod-uid", "", "Kubernetes Pod UID")
+		f.StringVar(&r.id, "container-id", "", "complete containerd ID")
+	}
 	f.StringVar(&r.socket, "socket", containerdSocket, "local socket")
 	if len(args) == 0 {
 		return request{}, errors.New(usage)
 	}
 	switch args[0] {
+	case "inventory":
 	case "inspect":
 		f.BoolVar(&r.auditOCI, "audit-oci", false, "compare the stored containerd OCI specification twice and include private layout evidence")
 		f.BoolVar(&r.auditExecution, "audit-execution", false, "include a private double-sampled process layout and OCI audit")
@@ -62,7 +69,16 @@ func parse(args []string) (request, error) {
 	}
 	r.auditOCI = r.auditOCI || r.auditExecution
 	r.id = strings.TrimPrefix(r.id, "containerd://")
-	if !cristatus.Target(r.uid, r.id) || r.socket != containerdSocket && r.socket != k3sSocket {
+	if r.socket != containerdSocket && r.socket != k3sSocket {
+		return request{}, errors.New(usage)
+	}
+	if args[0] == "inventory" {
+		if !cristatus.InventoryWorker(r.node, r.nodeUID) {
+			return request{}, errors.New(usage)
+		}
+		return r, nil
+	}
+	if !cristatus.Target(r.uid, r.id) {
 		return request{}, errors.New(usage)
 	}
 	if args[0] == "compare-execution" {
@@ -101,6 +117,13 @@ func run(args []string, in io.Reader, out io.Writer) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	c := v1.NewRuntimeServiceClient(cc)
+	if r.node != "" {
+		inventory, err := r.inventory(ctx, c, bootID)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(out).Encode(inventory)
+	}
 	if r.state != "" {
 		scope, err := r.retirement(ctx, c, localScope)
 		if err != nil {
