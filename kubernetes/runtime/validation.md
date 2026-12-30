@@ -4,6 +4,8 @@ The [dedicated EC2 campaign](ec2.md) is a separate data set with 22 completed tr
 
 The [follow-up local tests](local-native.md) cover the imported controller timing experiments and a live CSI capability comparison. Their counts are separate from the original local campaign below.
 
+The separate [NativeMigration request runs](requests.md#local-request-validation) exercise the kubectl submission, durable decision and API reporting paths. Their nine trials include 72 committed moves, 29 deliberate rollbacks and 296,161 verified writes across four workloads per run.
+
 ## Local campaign
 
 These are disposable local K3s experiments from 30 December 2026 UTC. A source Pod started with the standard runc handler. Only its replacement required the additional cMotion RuntimeClass. The destination kubelet created a fresh sandbox and a new container through CRI. The application itself was the restored PID 1. This is a limited proof of execution continuity under kubelet management.

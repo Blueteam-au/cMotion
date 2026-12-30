@@ -73,3 +73,33 @@ If the create result is uncertain, use the name printed on stderr to look up the
 3. For a node request, compare the [source runtime](node-runtime.md), retained DaemonSets, Pod UIDs across namespaces, VolumeAttachments, kubelet volume status and EndpointSlices. A source reference that appears after the queue cleared can still block the final API status. Resolve its real owner first. An application may already be serving on the destination.
 4. For a disputed PVC check the [claim and volume](claim-state.md) and [worker observations](mounts.md). A matching PVC name is insufficient. For the local profile compare the active and standby UIDs and the mount namespace evidence separately.
 5. In this disposable profile, if an active operation cannot be reconciled, keep the traffic hold and preserve private evidence. Isolate the lab and let the runner tear down its own cluster. Do not submit the same move under another name or cold-start a copy.
+
+## Local request validation
+
+On 30 December 2026 UTC, nine complete runs on the [local K3s pair](local-native.md) exercised **74 NativeMigration requests** through the plugin. There were 36 individual commits, nine committed return evacuations with four members each, and 29 deliberate single-move rollbacks. Across 72 committed moves the clients verified 296,161 writes, including 9,322 on a separate sidecar client. Three dials retried before sending bytes. No integrity failure was detected. These workers shared one Linux kernel. The [independent EC2 trials](ec2.md) predate the request API.
+
+Each row includes all four workloads and one round trip. Durations are in milliseconds. Cleanup is the post-move runtime observation and wait inside evacuation. It can outlast every application hold.
+
+| Added condition | Requests | Verified writes | Median hold | Evacuation | Cleanup |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Memory pilot | 8 | 27,585 | 5,134.3 | 81,325.6 | 25,787.2 |
+| Existing controllers with NFS ReadWriteOnce, pilot | 8 | 27,644 | 5,729.45 | 73,475.9 | No runtime audit |
+| Local volume, interrupted after publishing the directory | 8 | 27,532 | 7,460.0 | 77,724.2 | 12,096.0 |
+| Existing HTTP Pod with a guarded restore | 9 | 36,221 | 5,579.0 | 114,986.7 | 54,332.1 |
+| Existing controllers with NFS ReadWriteOncePod and a first-write check | 8 | 30,470 | 6,587.25 | 84,733.9 | 691.4 |
+| Existing controllers with NFS ReadWriteOnce and retained driver UIDs | 8 | 31,392 | 5,599.25 | 92,062.7 | 13,918.7 |
+| Local volume, interrupted before retiring the old directory | 8 | 35,603 | 7,184.2 | 119,910.7 | 51,421.1 |
+| Restartable init sidecar | 9 | 37,738 + 9,322 | 6,340.1 | 121,377.0 | 56,623.9 |
+| Existing controllers with NFS ReadWriteMany, exclusive writer | 8 | 32,654 | 6,006.6 | 98,935.3 | 18,599.5 |
+
+**Observed interruptions.** Median total time was 11,567.25 ms. Median, 95th percentile and worst hold were 6,480.6, 13,839.1 and 15,494.4 ms. The longest client gap was 15,502.953 ms with a maximum request latency of 15,480.305 ms. No hold or gap met the one-second goal. The four moves with local storage had a median 11,099.55 ms hold. The eight with NFS had a median 13,684.15 ms hold. Evacuation duration includes preflight and cleanup after writes resumed. Clients kept their connections to the test relay, which opened new backend connections.
+
+**Recovery.** The tests killed 67 migration coordinators, 18 API coordinators and nine receiving processes. Each trial lost one admission and one completion acknowledgment. Median reconciliation took 907.5 and 239.7 ms respectively. The median evacuation cursor recovery was 1,766.8 ms. The 45 interrupted commits with a recorded in-move recovery took a median 2,120.3 ms to recover. An unreserved start and a full evacuation under an exhausted budget were refused in every trial.
+
+**Transfer and load.** Initial, second and final checkpoint frames totalled 76,273,407, 19,227,379 and 26,333,838 bytes across commits. The median final to initial byte ratio before framing was 0.3936. These runs used block reuse on leave-running checkpoints. Dirty-page tracking was off. Local disk frames totalled 1,920,212, 13,868 and 22,184 bytes in the same three passes. NFS reused the original export. Median combined worker CPU was 0.4548 cores during moves and 0.337 cores at baseline. Median worker memory change was 75,456,512 bytes, including cache. These samples include K3s and the applications.
+
+**Changes during testing.** The first three pilots predated separated API identities. The NFS pilot also preceded the final volume-owner recheck and full source CRI inventory for this driver. The six subsequent runs included 156 authorization checks. Of the 106 saved runtime inventories across eight runs, 42 covered a three-task CSI node driver. The last two NFS runs also pinned its controller and Pod in the queue journal. The final three runs additionally proved that even the reporter could not rewrite a terminal result and that a source EndpointSlice appearing after queue clearance prevented publication. After UID-conditional removal of that test object the existing request completed.
+
+**Excluded attempt.** The initial local-volume pilot stopped before the first local preparation record. The request validator had compared a Node UID to a composite worker key that also includes boot and mount namespace identity. No local move committed. The fixed code checks both identities separately. The runs above include both subsequent local recovery cases. Altered copies of completed records were refused for wrong hold, destination, membership, acknowledgment version and driver or late-route evidence.
+
+The companion checkout contains `docs/results/2026-12-30-local-native-requests-{trials,moves}.csv`, the profile commands in `tests/runtime/README.md` and the independent verifier. Run `python3 -B tests/runtime/aggregate.py --series local-native` there to verify the entire follow-up series.
