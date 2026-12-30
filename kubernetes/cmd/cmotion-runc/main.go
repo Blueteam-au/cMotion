@@ -38,8 +38,9 @@ func (t ticket) validate(actual profile) error {
 	}
 	trackedPV := actual.Container == "redis" && actual.SystemdCgroup && actual.Image == redisImage &&
 		(actual.LocalPV == "cmotion-worker-a" || actual.LocalPV == "cmotion-worker-b")
+	catalog := actual.Container == "catalog" && actual.SystemdCgroup && actual.Image == redisImage && actual.LocalPV == ""
 	if t.DirtyPages && (t.Tree != (tasktree.Receipt{}) || t.SessionIP != "" || actual.CSI ||
-		actual.LocalPV != "" && !trackedPV || actual.ConfigDigest != "" || actual.Container != "redis" && actual.Container != "memcached") {
+		actual.LocalPV != "" && !trackedPV || actual.ConfigDigest != "" || actual.Container != "redis" && actual.Container != "memcached" && !catalog) {
 		return errors.New("pre-dumps require a qualified standalone process or a verified local Redis volume")
 	}
 	if t.DirectCRI && t.Transfer == "" {

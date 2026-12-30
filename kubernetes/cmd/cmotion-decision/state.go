@@ -276,7 +276,8 @@ func (s state) validTracking() bool {
 	local := s.Storage == "local" && s.App == "solo" && s.Kind == "Pod" && s.Source.Container == "redis" &&
 		s.Profile.LocalPV == "cmotion-"+s.Source.Node && s.DirectCRI && s.MountScope != nil && s.SourceRuntime.SystemdCgroup
 	if s.DirtyPages && (s.Storage != "none" && !local || s.DirectTCP || s.Group != nil || s.Profile.ConfigDigest != "" ||
-		s.SourceRuntime.Tree != (tasktree.Receipt{}) || s.Source.Container != "redis" && s.Source.Container != "memcached") {
+		s.SourceRuntime.Tree != (tasktree.Receipt{}) || s.Source.Container != "redis" && s.Source.Container != "memcached" &&
+		!(s.Source.Container == "catalog" && s.validOrigin())) {
 		return false
 	}
 	if len(s.Rounds) > 3 {

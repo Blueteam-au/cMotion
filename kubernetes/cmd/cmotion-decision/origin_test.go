@@ -122,3 +122,30 @@ func TestImportedControllerRequiresBothOriginalOwners(t *testing.T) {
 		t.Fatal("accepted different StatefulSet")
 	}
 }
+
+func TestTrackedCatalog(t *testing.T) {
+	s := importedPod()
+	s.DirtyPages = true
+	s.SourceRuntime.SystemdCgroup = true
+	if s.validTracking() {
+		t.Fatal("admitted unknown catalog size")
+	}
+	s.Origin.ResidentBytes = 4 << 20
+	if !s.validTracking() {
+		t.Fatal("rejected qualified catalog")
+	}
+	s.DirtyPages = false
+	if !s.validOrigin() {
+		t.Fatal("rejected matching full dump control")
+	}
+	s.Origin.ResidentBytes++
+	if s.validOrigin() {
+		t.Fatal("unqualified catalog size")
+	}
+	s.Origin.ResidentBytes--
+	s.DirtyPages = true
+	s.SourceRuntime.SystemdCgroup = false
+	if s.validTracking() {
+		t.Fatal("unqualified runtime")
+	}
+}
