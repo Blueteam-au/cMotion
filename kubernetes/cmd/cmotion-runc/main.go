@@ -91,6 +91,9 @@ func loadSpec(id string) (spec, error) {
 }
 
 func run(args []string) error {
+	if len(args) == 1 && args[0] == "cmotion-check-tools" {
+		return restoreTools()
+	}
 	if len(args) == 5 && args[0] == "cmotion-release" {
 		proof := release{UID: args[1], ID: args[2], Tx: args[3], Digest: args[4]}
 		result, err := proof.installAndObserve()
@@ -177,6 +180,9 @@ func run(args []string) error {
 		}
 	}
 	if op == "create" {
+		if err := restoreTools(); err != nil {
+			return err
+		}
 		return s.create(id, globals, options, t)
 	}
 	if t.Transfer != "" {
