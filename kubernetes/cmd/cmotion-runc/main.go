@@ -179,8 +179,8 @@ func run(args []string) error {
 		// The TCP trial has its own isolated virtual link. A general Pod
 		// address is owned by the CNI and cannot be moved by this handler.
 		serial, err := os.ReadFile("/sys/block/vda/serial")
-		if err != nil || !slices.Contains([]string{"cmotion-guest-a", "cmotion-guest-b"}, strings.TrimSpace(string(serial))) {
-			return errors.New("TCP restore requires the isolated guest lab")
+		if (err != nil || !slices.Contains([]string{"cmotion-guest-a", "cmotion-guest-b"}, strings.TrimSpace(string(serial)))) && !pairSession(t) {
+			return errors.New("TCP restore requires a qualified isolated lab network")
 		}
 	}
 	if op == "create" {
