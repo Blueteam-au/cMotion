@@ -90,3 +90,35 @@ func TestImportRequiresOwnershipAcrossUIDs(t *testing.T) {
 		t.Fatal("expected matching final owner")
 	}
 }
+
+func TestImportedControllerRequiresBothOriginalOwners(t *testing.T) {
+	s := importedPod()
+	s.Source.Container = "redis"
+	s.Kind = "Deployment"
+	s.SubjectUID = "deployment"
+	s.Origin.ControllerUID = s.SubjectUID
+	s.Origin.ParentUID = "replicaset"
+	s.Control = &control{UID: s.Origin.ParentUID}
+	s.Sibling = &peerSample{}
+	if !s.validOrigin() {
+		t.Fatal("qualified Deployment rejected")
+	}
+	s.Control.UID = "changed"
+	if s.validOrigin() {
+		t.Fatal("accepted different ReplicaSet")
+	}
+	s.Kind = "StatefulSet"
+	s.Control.UID = s.Origin.ParentUID
+	if s.validOrigin() {
+		t.Fatal("different owners for StatefulSet ordinal")
+	}
+	s.Control.UID = s.SubjectUID
+	s.Origin.ParentUID = s.SubjectUID
+	if !s.validOrigin() {
+		t.Fatal("qualified StatefulSet rejected")
+	}
+	s.SubjectUID = "other-set"
+	if s.validOrigin() {
+		t.Fatal("accepted different StatefulSet")
+	}
+}
