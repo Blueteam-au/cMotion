@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	v1 "k8s.io/cri-api/pkg/apis/runtime/v1"
 
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/cristatus"
+	"github.com/Blueteam-au/cMotion/kubernetes/internal/ocistatus"
 )
 
 // Keep the allowed calls explicit. In particular there is no exec,
@@ -44,34 +46,44 @@ var (
 	errStats     = errors.New("CRI statistics missing or inconsistent with the running task")
 )
 
-func (r request) task(ctx context.Context, c observer, wait bool) (cristatus.Identity, error) {
+type observation struct {
+	cristatus.Identity
+	spec json.RawMessage
+}
+
+func (r request) task(ctx context.Context, c observer, wait bool) (observation, error) {
 	for {
 		out, err := c.ContainerStatus(ctx, &v1.ContainerStatusRequest{ContainerId: r.id, Verbose: true})
 		s := out.GetStatus()
 		labels := s.GetLabels()
 		if err != nil || s.GetId() != r.id || labels[podUID] != r.uid || s.GetMetadata().GetName() == "" ||
 			labels[containerName] != s.Metadata.Name || labels[podName] == "" || labels[podNamespace] == "" {
-			return cristatus.Identity{}, errContainer
+			return observation{}, errContainer
 		}
 		var info taskInfo
 		if json.Unmarshal([]byte(out.Info["info"]), &info) != nil || info.Removing == nil || *info.Removing ||
 			!cristatus.Target(r.uid, info.Sandbox) || info.RuntimeType != "io.containerd.runc.v2" {
-			return cristatus.Identity{}, errContainer
+			return observation{}, errContainer
 		}
 		if wait && s.State == v1.ContainerState_CONTAINER_CREATED {
 			select {
 			case <-ctx.Done():
-				return cristatus.Identity{}, errContainer
+				return observation{}, errContainer
 			case <-time.After(5 * time.Millisecond):
 				continue
 			}
 		}
 		if s.State != v1.ContainerState_CONTAINER_RUNNING || info.PID < 2 || s.StartedAt <= 0 || s.FinishedAt != 0 {
-			return cristatus.Identity{}, errContainer
+			return observation{}, errContainer
 		}
-		return cristatus.Identity{UID: r.uid, ID: r.id, Name: labels[podName], Namespace: labels[podNamespace],
+		id := cristatus.Identity{UID: r.uid, ID: r.id, Name: labels[podName], Namespace: labels[podNamespace],
 			Container: s.Metadata.Name, Attempt: s.Metadata.Attempt, Image: s.ImageRef, StartedAt: s.StartedAt,
-			PID: info.PID, Sandbox: info.Sandbox, RuntimeType: info.RuntimeType}, nil
+			PID: info.PID, Sandbox: info.Sandbox, RuntimeType: info.RuntimeType}
+		var spec struct{ RuntimeSpec json.RawMessage }
+		if r.auditOCI && (json.Unmarshal([]byte(out.Info["info"]), &spec) != nil || len(spec.RuntimeSpec) == 0) {
+			return observation{}, errContainer
+		}
+		return observation{Identity: id, spec: spec.RuntimeSpec}, nil
 	}
 }
 
@@ -84,10 +96,11 @@ func (r request) inspect(ctx context.Context, c observer) (cristatus.Receipt, er
 	if err != nil || v.GetRuntimeName() != "containerd" || v.RuntimeApiVersion != "v1" {
 		return empty, errors.New("expected local containerd with CRI v1")
 	}
-	id, err := r.task(ctx, c, r.wait)
+	first, err := r.task(ctx, c, r.wait)
 	if err != nil {
 		return empty, err
 	}
+	id := first.Identity
 	sb, err := c.PodSandboxStatus(ctx, &v1.PodSandboxStatusRequest{PodSandboxId: id.Sandbox})
 	s := sb.GetStatus()
 	m := s.GetMetadata()
@@ -117,8 +130,14 @@ func (r request) inspect(ctx context.Context, c observer) (cristatus.Receipt, er
 	result.CPUNs = int64(cpu.Value)
 	result.MemoryBytes = int64(mem.Value)
 	again, err := r.task(ctx, c, false)
-	if err != nil || again != id || ctx.Err() != nil {
+	if err != nil || again.Identity != id || !bytes.Equal(again.spec, first.spec) || ctx.Err() != nil {
 		return empty, errContainer
+	}
+	if r.auditOCI {
+		result.OCI, err = ocistatus.Inspect(again.spec, id.Target(), time.Now())
+		if err != nil {
+			return empty, err
+		}
 	}
 	return result, nil
 }

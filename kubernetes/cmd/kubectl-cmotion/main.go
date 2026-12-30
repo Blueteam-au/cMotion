@@ -36,7 +36,7 @@ type options struct {
 
 func parse(args []string) (options, error) {
 	var o options
-	var all, snapshots, auditSnapshots, audit, routes, placement bool
+	var all, snapshots, auditSnapshots, audit, routes, placement, auditOCI bool
 	f := flag.NewFlagSet("kubectl cmotion", flag.ContinueOnError)
 	f.Usage = func() {
 		fmt.Fprintln(f.Output(), `kubectl cmotion check WORKLOAD [--to NODE] [options]
@@ -59,6 +59,7 @@ Use kubectl get motionworkloads,migrations -n cmotion-system for status.`)
 	f.StringVar(&o.mountEvidence, "mount-evidence", "", "compare fresh cmotion-mounts output for all selected workers from a regular file or - and audit volume aliases")
 	f.StringVar(&o.ebsEvidence, "ebs-evidence", "", "compare EC2 DescribeVolumes JSON from a regular file or - and audit volume aliases")
 	f.StringVar(&o.evidence, "cri-evidence", "", "compare trusted cmotion-cri JSON receipts from a regular file or - for stdin")
+	f.BoolVar(&auditOCI, "audit-oci", false, "require fresh cmotion-cri --audit-oci observations for the entire selected workload")
 	f.BoolVar(&all, "all-namespaces", false, "include all namespaces in a node plan")
 	f.BoolVar(&auditSnapshots, "audit-snapshots", false, "compare dynamic CSI snapshots, restores and clones with the selected PVCs and audit PV aliases")
 	f.BoolVar(&snapshots, "snapshot-classes", false, "also list matching CSI snapshot classes in a plan")
@@ -108,6 +109,9 @@ Use kubectl get motionworkloads,migrations -n cmotion-system for status.`)
 			stdin++
 		}
 	}
+	if auditOCI && o.evidence == "" {
+		return o, errors.New("--audit-oci requires --cri-evidence")
+	}
 	if stdin > 1 {
 		return o, errors.New("only one evidence source may read stdin")
 	}
@@ -124,7 +128,12 @@ Use kubectl get motionworkloads,migrations -n cmotion-system for status.`)
 		if f.NArg() != 0 || o.timeout <= 0 || (o.volumes && !preview) || o.journal != "" || !o.cmd.Wait || o.cmd.Profile != "" || o.cmd.MaxPauseMS != 0 {
 			return o, errors.New("unexpected plan argument or execution option")
 		}
-		o.inspect = &plan.Options{Resource: o.cmd.Name, To: o.cmd.To, AllNamespaces: all, Snapshots: snapshots || auditSnapshots, AuditSnapshots: auditSnapshots, AuditRoutes: routes, AuditPlacement: placement, AuditVolumes: audit || auditSnapshots || o.volumes || o.ebsEvidence != "" || o.mountEvidence != ""}
+		o.inspect = &plan.Options{
+			Resource: o.cmd.Name, To: o.cmd.To, AllNamespaces: all,
+			Snapshots: snapshots || auditSnapshots, AuditSnapshots: auditSnapshots,
+			AuditRoutes: routes, AuditPlacement: placement, AuditOCI: auditOCI,
+			AuditVolumes: audit || auditSnapshots || o.volumes || o.ebsEvidence != "" || o.mountEvidence != "",
+		}
 		if explicitNS {
 			o.inspect.Namespace = o.client.Namespace
 		} else if preview {

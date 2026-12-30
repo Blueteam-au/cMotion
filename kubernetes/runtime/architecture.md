@@ -18,6 +18,8 @@ The [optional client](../cri/observe.go) uses [CRI v1](https://kubernetes.io/doc
 
 The read-only plugin joins each supplied identity to the Kubernetes Pod UID, container name, full ID, image, IP, attempt, start second, node runtime version and [RuntimeClass handler](https://github.com/kubernetes/kubernetes/blob/v1.34.1/staging/src/k8s.io/api/node/v1/types.go). [Kubelet converts the CRI timestamp](https://github.com/kubernetes/kubernetes/blob/v1.34.1/pkg/kubelet/kuberuntime/kuberuntime_container.go) and [metav1.Time](https://github.com/kubernetes/apimachinery/blob/v0.34.1/pkg/apis/meta/v1/time.go) serializes at second precision. The plugin also requires distinct PIDs and one sandbox per Pod. Supplied evidence is for comparison only.
 
+The [optional OCI comparison](oci.md) brackets the sandbox and statistics calls with two identical stored runtime specs and joins a private layout receipt to the API projection. A status read cannot establish the kernel state or a matching destination.
+
 In the experiment `DIRECT_CRI=1` replaces separate crictl inspect and stats calls inside the OCI observer. The node independently matches runc and kernel observations. The decision journal rejects a nonzero attempt or changed worker runtime version and requires the cmotion handler on the new sandbox. It pins the exact nanosecond start time as a decimal string and compares the whole identity again when that owner becomes a source. CPU and memory readings can change. A direct observation failure cannot fall back to the other observer. The separate application witness still has to prove live state.
 
 ## Transaction

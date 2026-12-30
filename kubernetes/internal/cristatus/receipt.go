@@ -6,6 +6,8 @@ package cristatus
 import (
 	"net/netip"
 	"regexp"
+
+	"github.com/Blueteam-au/cMotion/kubernetes/internal/ocistatus"
 )
 
 // Identity fields must remain equal between samples from one task.
@@ -28,12 +30,13 @@ type Identity struct {
 	RuntimeType    string `json:"runtimeType"`
 }
 
-// Receipt contains only scalar fields. No annotations, environment,
+// Receipt is value-comparable. No annotations, environment,
 // arbitrary runtime properties, labels or commands may cross this boundary.
 type Receipt struct {
 	Identity
-	CPUNs       int64 `json:"cpuNs"`
-	MemoryBytes int64 `json:"memoryBytes"`
+	CPUNs       int64             `json:"cpuNs"`
+	MemoryBytes int64             `json:"memoryBytes"`
+	OCI         ocistatus.Receipt `json:"oci,omitzero"`
 }
 
 var (
@@ -58,6 +61,11 @@ func (i Identity) Valid() bool {
 		i.RuntimeType == "io.containerd.runc.v2"
 }
 
+func (i Identity) Target() ocistatus.Target {
+	return ocistatus.Target{UID: i.UID, ID: i.ID, Namespace: i.Namespace, Name: i.Name, Container: i.Container, Sandbox: i.Sandbox, Image: i.Image, StartedAt: i.StartedAt}
+}
+
 func (r Receipt) Valid() bool {
-	return r.Identity.Valid() && r.CPUNs >= 0 && r.MemoryBytes >= 0
+	return r.Identity.Valid() && r.CPUNs >= 0 && r.MemoryBytes >= 0 &&
+		(r.OCI == (ocistatus.Receipt{}) || r.OCI.Valid(r.Target()))
 }

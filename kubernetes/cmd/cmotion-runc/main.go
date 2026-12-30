@@ -143,7 +143,7 @@ func run(args []string) error {
 		return err
 	}
 	group, err := s.cgroup(id)
-	if err != nil || group.systemd != (globals[len(globals)-1] == "--systemd-cgroup") {
+	if err != nil || group.Systemd != (globals[len(globals)-1] == "--systemd-cgroup") {
 		return errors.New("shim cgroup driver differs from OCI bundle")
 	}
 	if s.kind == "sandbox" {
@@ -295,7 +295,7 @@ func (s spec) checkStopped(id string, pid int, count int) error {
 		return err
 	}
 	leaf, err := s.cgroup(id)
-	path := leaf.kernel
+	path := leaf.Kernel
 	if err != nil {
 		return err
 	}

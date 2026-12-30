@@ -188,3 +188,21 @@ func TestSnapshotAuditScope(t *testing.T) {
 		}
 	}
 }
+
+func TestOCIAuditNeedsEvidenceAndReadOnlyScope(t *testing.T) {
+	for _, cmd := range []string{"check pod/app", "move deployment/app --dry-run", "plan statefulset/app", "evacuate node/a --dry-run"} {
+		line := cmd + " -n ns --to b --audit-oci"
+		o, err := parse(strings.Fields(line + " --cri-evidence -"))
+		if err != nil || o.inspect == nil || !o.inspect.AuditOCI {
+			t.Fatal(line, err)
+		}
+		if _, err := parse(strings.Fields(line)); err == nil {
+			t.Fatal("audit ignored without observations")
+		}
+	}
+	for _, cmd := range []string{"check db", "move pod/app", "move pod/app --journal path", "evacuate a", "evacuate node/a"} {
+		if _, err := parse(strings.Fields(cmd + " -n ns --to b --audit-oci --cri-evidence file")); err == nil {
+			t.Fatal("audit accepted for execution", cmd)
+		}
+	}
+}

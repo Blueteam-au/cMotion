@@ -20,6 +20,7 @@ type reader interface {
 // Options has no journal, approval or force switch. A namespace-scoped
 // inventory must never be confused with a whole-node evacuation.
 type Options struct {
+	AuditOCI                                                                            bool
 	Mounts                                                                              []mountstate.Receipt
 	EBS                                                                                 *EBSEvidence
 	CRI                                                                                 []cristatus.Receipt
@@ -91,8 +92,8 @@ type volume struct {
 		Optional bool
 		Items    []struct{}
 	}
-	Secret, DownwardAPI *struct{}
-	Projected           *struct {
+	Secret, DownwardAPI, EmptyDir *struct{}
+	Projected                     *struct {
 		Sources []struct{ ServiceAccountToken *struct{} }
 	}
 	PersistentVolumeClaim *struct {
@@ -111,8 +112,8 @@ type container struct {
 	}
 	Resources    struct{ Requests, Limits map[string]string }
 	VolumeMounts []struct {
-		Name, SubPath, SubPathExpr string
-		ReadOnly                   bool
+		Name, MountPath, SubPath, SubPathExpr, MountPropagation string
+		ReadOnly                                                bool
 	}
 	VolumeDevices                                          []any
 	LivenessProbe, Lifecycle, StartupProbe, ReadinessProbe any

@@ -23,12 +23,12 @@ import (
 const (
 	containerdSocket = "/run/containerd/containerd.sock"
 	k3sSocket        = "/run/k3s/containerd/containerd.sock"
-	usage            = "usage: cmotion-cri inspect --pod-uid UID --container-id ID [--socket /run/containerd/containerd.sock|/run/k3s/containerd/containerd.sock] [--wait-start]"
+	usage            = "usage: cmotion-cri inspect --pod-uid UID --container-id ID [--socket /run/containerd/containerd.sock|/run/k3s/containerd/containerd.sock] [--wait-start] [--audit-oci]"
 )
 
 type request struct {
 	socket, uid, id string
-	wait            bool
+	wait, auditOCI  bool
 }
 
 func parse(args []string) (request, error) {
@@ -38,6 +38,7 @@ func parse(args []string) (request, error) {
 	f.StringVar(&r.uid, "pod-uid", "", "Kubernetes Pod UID")
 	f.StringVar(&r.id, "container-id", "", "complete containerd ID")
 	f.StringVar(&r.socket, "socket", containerdSocket, "local socket")
+	f.BoolVar(&r.auditOCI, "audit-oci", false, "compare the stored containerd OCI specification twice and include private layout evidence")
 	f.BoolVar(&r.wait, "wait-start", false, "briefly await the exact created container")
 	if len(args) == 0 || args[0] != "inspect" || f.Parse(args[1:]) != nil || f.NArg() != 0 {
 		return request{}, errors.New(usage)

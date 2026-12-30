@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/cristatus"
+	"github.com/Blueteam-au/cMotion/kubernetes/internal/ocistatus"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/tasktree"
 )
 
@@ -69,8 +70,8 @@ func observeContainer(uid, id, mode string, starting bool) (observation, error) 
 				return out, nil
 			}
 		}
-		for _, leaf := range cgroupPaths(uid, id) {
-			_, err := os.Stat("/sys/fs/cgroup" + leaf.kernel)
+		for _, leaf := range ocistatus.CgroupPaths(uid, id) {
+			_, err := os.Stat("/sys/fs/cgroup" + leaf.Kernel)
 			if err == nil {
 				return out, nil
 			}
@@ -92,8 +93,8 @@ func observeContainer(uid, id, mode string, starting bool) (observation, error) 
 	if err != nil {
 		return out, err
 	}
-	out.QoS, out.SystemdCgroup = leaf.qos, leaf.systemd
-	group := leaf.kernel
+	out.QoS, out.SystemdCgroup = leaf.QoS, leaf.Systemd
+	group := leaf.Kernel
 	cg := "/sys/fs/cgroup" + group
 	var state struct {
 		ID, Status  string
@@ -165,7 +166,7 @@ func observeContainer(uid, id, mode string, starting bool) (observation, error) 
 		}
 		if !receipt.Valid() || receipt.UID != uid || receipt.ID != id || receipt.Namespace != ns || receipt.Name != s.name ||
 			receipt.Container != s.annotations[cri+"container-name"] || receipt.Sandbox != s.sandbox || receipt.PID != out.PID ||
-			receipt.Attempt != 0 || receipt.SandboxAttempt != 0 || !imagePattern.MatchString(receipt.Image) ||
+			receipt.Attempt != 0 || receipt.SandboxAttempt != 0 || !ocistatus.Pinned(receipt.Image) ||
 			starting && receipt.Handler != "cmotion" {
 			return out, errors.New("CRI task or sandbox disagrees with the OCI or kernel identity")
 		}
@@ -190,7 +191,7 @@ func observeContainer(uid, id, mode string, starting bool) (observation, error) 
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
-	if inspect.Status.ID != id || inspect.Status.State != "CONTAINER_RUNNING" || inspect.Info.PID.String() != strconv.Itoa(out.PID) || !imagePattern.MatchString(inspect.Status.ImageRef) {
+	if inspect.Status.ID != id || inspect.Status.State != "CONTAINER_RUNNING" || inspect.Info.PID.String() != strconv.Itoa(out.PID) || !ocistatus.Pinned(inspect.Status.ImageRef) {
 		return out, errors.New("CRI and runc disagree on the running container")
 	}
 	out.Image = inspect.Status.ImageRef

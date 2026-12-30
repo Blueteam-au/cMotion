@@ -12,20 +12,22 @@ import (
 type member struct{ uid, container string }
 
 type runtimeEvidence struct {
-	tasks    map[member]cristatus.Identity
+	tasks    map[member]cristatus.Receipt
 	handlers map[string]string
 }
 
 // Only read RuntimeClasses for selected Pods with supplied evidence. A class
 // name can differ from its handler. Never infer the latter from the former.
 func (i *inventory) prepareEvidence(ctx context.Context, k reader, selected []pod) error {
-	if i.CRI == nil {
+	if i.CRI == nil && !i.AuditOCI {
 		return nil
 	}
 	if len(i.CRI) == 0 {
 		return cristatus.ErrReceipt
 	}
-	data := runtimeEvidence{tasks: map[member]cristatus.Identity{}, handlers: map[string]string{}}
+	i.AuditOCI = i.AuditOCI || i.CRI[0].OCI.ObservedAtMS != 0
+	now := time.Now()
+	data := runtimeEvidence{tasks: map[member]cristatus.Receipt{}, handlers: map[string]string{}}
 	ids := map[string]bool{}
 	observed := map[string]bool{}
 	sandboxes := map[string]string{}
@@ -38,7 +40,10 @@ func (i *inventory) prepareEvidence(ctx context.Context, k reader, selected []po
 		ids[r.ID] = true
 		observed[r.UID] = true
 		sandboxes[r.Sandbox] = r.UID
-		data.tasks[key] = r.Identity
+		if (r.OCI.ObservedAtMS != 0) != i.AuditOCI || i.AuditOCI && !r.OCI.Fresh(now) {
+			return errors.New("all requested OCI observations must be complete and fresh")
+		}
+		data.tasks[key] = r
 	}
 	for _, p := range selected {
 		name := p.Spec.RuntimeClassName
@@ -91,7 +96,7 @@ func (i inventory) compareEvidence(p pod, row *PodPlan) {
 	if i.CRI == nil {
 		return
 	}
-	var sandbox, handler string
+	var sandbox, handler, nsKey, driver string
 	pids := map[int]bool{}
 	mixed := false
 	for idx := range row.Containers {
@@ -113,7 +118,7 @@ func (i inventory) compareEvidence(p pod, row *PodPlan) {
 		}
 		matches := 0
 		for _, st := range states {
-			if st.Name == c.Name && i.matchesContainer(p, st, r) {
+			if st.Name == c.Name && i.matchesContainer(p, st, r.Identity) {
 				matches++
 			}
 		}
@@ -125,6 +130,14 @@ func (i inventory) compareEvidence(p pod, row *PodPlan) {
 		}
 		if sandbox != "" && (sandbox != r.Sandbox || handler != r.Handler) || pids[r.PID] {
 			mixed = true
+		}
+		if i.AuditOCI {
+			i.compareOCI(p, row, c, r)
+			if sandbox != "" && (nsKey != r.OCI.NamespaceKey || driver != r.OCI.CgroupDriver) {
+				row.block("OCI containers disagree on shared sandbox namespaces or cgroup driver")
+				mixed = true
+			}
+			nsKey, driver = r.OCI.NamespaceKey, r.OCI.CgroupDriver
 		}
 		sandbox, handler = r.Sandbox, r.Handler
 		pids[r.PID] = true

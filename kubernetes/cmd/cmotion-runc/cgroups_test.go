@@ -23,8 +23,8 @@ func TestSystemdLeaves(t *testing.T) {
 			t.Fatal(err)
 		}
 		leaf, err := s.cgroup(cid)
-		if err != nil || leaf.kernel != test.dir+slice(srcUID)+"/cri-containerd-"+cid+".scope" ||
-			!leaf.systemd || leaf.qos != test.class {
+		if err != nil || leaf.Kernel != test.dir+slice(srcUID)+"/cri-containerd-"+cid+".scope" ||
+			!leaf.Systemd || leaf.QoS != test.class {
 			t.Fatal(leaf, err)
 		}
 		p, err := contract(source)
@@ -42,7 +42,7 @@ func TestSystemdLeaves(t *testing.T) {
 			t.Fatal("unexpected cgroup driver accepted")
 		}
 		for _, malformed := range []string{oci(dstUID), test.prefix + srcUID + ".slice:cri-containerd:" + cid,
-			oci(srcUID) + ".scope", leaf.kernel, strings.Replace(oci(srcUID), ":cri-containerd:", ":runc:", 1),
+			oci(srcUID) + ".scope", leaf.Kernel, strings.Replace(oci(srcUID), ":cri-containerd:", ":runc:", 1),
 			strings.Replace(oci(srcUID), cid, strings.Repeat("b", 64), 1), "/" + oci(srcUID)} {
 			if _, err := contract(rewrite(srcUID, malformed)); err == nil {
 				t.Fatal("foreign systemd leaf", malformed)

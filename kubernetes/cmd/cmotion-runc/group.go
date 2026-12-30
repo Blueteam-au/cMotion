@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/Blueteam-au/cMotion/kubernetes/internal/ocistatus"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/tasktree"
 )
 
@@ -27,7 +28,7 @@ func (s spec) reservation(raw []byte) (*reservation, error) {
 	for i, t := range g.Tickets {
 		p := t.Target
 		if p.UID != s.uid || p.Pod != s.name || p.Container != []string{"memcached", "redis"}[i] ||
-			p.CSI || p.LocalPV != "" || t.SessionIP != "" || t.Transfer != "" || t.Tree != (tasktree.Receipt{}) || !imagePattern.MatchString(p.Image) ||
+			p.CSI || p.LocalPV != "" || t.SessionIP != "" || t.Transfer != "" || t.Tree != (tasktree.Receipt{}) || !ocistatus.Pinned(p.Image) ||
 			!idPattern.MatchString(p.Digest) || t.validate(p) != nil || t.SourceUID != g.Tickets[0].SourceUID {
 			return nil, errors.New("incorrect member in Pod reservation")
 		}

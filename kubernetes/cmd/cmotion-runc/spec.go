@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/Blueteam-au/cMotion/kubernetes/internal/ocistatus"
 )
 
 const (
@@ -23,13 +25,10 @@ const (
 )
 
 var (
-	idPattern     = regexp.MustCompile("^[0-9a-f]{64}$")
-	uidPattern    = regexp.MustCompile("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
-	imagePattern  = regexp.MustCompile("^[a-z0-9./_:-]+@sha256:[0-9a-f]{64}$")
-	tagPattern    = regexp.MustCompile("^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$")
-	namespacePath = regexp.MustCompile("^/proc/([1-9][0-9]*)/ns/(ipc|net|uts)$")
-	logFile       = regexp.MustCompile("^[0-9a-f]{8}$")
-	pvDirectory   = regexp.MustCompile("^volumes/kubernetes.io~csi/[a-z0-9][-a-z0-9.]{0,252}/mount$")
+	idPattern   = regexp.MustCompile("^[0-9a-f]{64}$")
+	uidPattern  = regexp.MustCompile("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+	logFile     = regexp.MustCompile("^[0-9a-f]{8}$")
+	pvDirectory = regexp.MustCompile("^volumes/kubernetes.io~csi/[a-z0-9][-a-z0-9.]{0,252}/mount$")
 )
 
 type object = map[string]any
@@ -110,15 +109,10 @@ func parseSpec(data []byte, id string) (spec, error) {
 // An application create/start always calls fingerprint directly.
 func (s spec) sourceProfile(id, resolved string) (profile, error) {
 	image, _ := s.annotations[cri+"image-name"].(string)
-	if !imagePattern.MatchString(resolved) {
-		return profile{}, errors.New("missing running image digest")
-	}
-	if image != resolved {
-		repo, _, _ := strings.Cut(resolved, "@")
-		tag, ok := strings.CutPrefix(image, repo+":")
-		if !ok || !tagPattern.MatchString(tag) {
-			return profile{}, errors.New("running image differs from the source repository or pinned digest")
-		}
+	switch ocistatus.ImageSource(image, resolved) {
+	case "unverified":
+		return profile{}, errors.New("running image differs from the source repository or pinned digest")
+	case "tag":
 		s.annotations[cri+"image-name"] = resolved
 		defer func() { s.annotations[cri+"image-name"] = image }()
 	}
@@ -138,7 +132,7 @@ func (s spec) fingerprint(id string) (profile, error) {
 	a := c.annotations
 	image, _ := a[cri+"image-name"].(string)
 	container, _ := a[cri+"container-name"].(string)
-	if s.kind != "container" || !imagePattern.MatchString(image) || container == "" {
+	if s.kind != "container" || !ocistatus.Pinned(image) || container == "" {
 		return profile{}, errors.New("requires a digest-pinned application container")
 	}
 	if x, ok := a["org.criu.config"]; ok && x != s.conf() {
@@ -175,9 +169,9 @@ func (s spec) fingerprint(id string) (profile, error) {
 	if err != nil {
 		return profile{}, err
 	}
-	linux["cgroupsPath"] = group.qos
-	if group.systemd {
-		linux["cgroupsPath"] = "systemd:" + group.qos
+	linux["cgroupsPath"] = group.QoS
+	if group.Systemd {
+		linux["cgroupsPath"] = "systemd:" + group.QoS
 	}
 	spaces, _ := linux["namespaces"].([]any)
 	want := map[string]string{"mount": "", "pid": "", "cgroup": "", "ipc": "ipc", "uts": "uts", "network": "net"}
@@ -197,11 +191,11 @@ func (s spec) fingerprint(id string) (profile, error) {
 			continue
 		}
 		path, _ := n["path"].(string)
-		m := namespacePath.FindStringSubmatch(path)
-		if len(m) != 3 || m[2] != external || pid != "" && m[1] != pid {
+		sandbox, ok := ocistatus.SandboxNamespace(path, external, pid)
+		if !ok {
 			return profile{}, errors.New("inconsistent external sandbox namespaces")
 		}
-		pid = m[1]
+		pid = sandbox
 		delete(n, "path")
 	}
 	if len(want) != 0 {
@@ -282,5 +276,5 @@ func (s spec) fingerprint(id string) (profile, error) {
 	if err != nil {
 		return profile{}, err
 	}
-	return profile{QoS: group.qos, SystemdCgroup: group.systemd, ConfigDigest: config, LocalPV: localPV, CSI: csi, UID: s.uid, Pod: s.name, Container: container, Image: image, Digest: fmt.Sprintf("%x", sha256.Sum256(b))}, nil
+	return profile{QoS: group.QoS, SystemdCgroup: group.Systemd, ConfigDigest: config, LocalPV: localPV, CSI: csi, UID: s.uid, Pod: s.name, Container: container, Image: image, Digest: fmt.Sprintf("%x", sha256.Sum256(b))}, nil
 }

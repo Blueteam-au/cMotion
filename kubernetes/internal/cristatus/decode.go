@@ -25,6 +25,7 @@ func (r *Receipt) UnmarshalJSON(data []byte) error {
 	}
 	var stamp string
 	fields["startedAt"] = &stamp
+	fields["oci"] = &out.OCI
 	d := json.NewDecoder(bytes.NewReader(data))
 	first, err := d.Token()
 	if err != nil || first != json.Delim('{') {
@@ -43,6 +44,10 @@ func (r *Receipt) UnmarshalJSON(data []byte) error {
 			return ErrReceipt
 		}
 	}
+	if _, absent := fields["oci"]; !absent && out.OCI.ObservedAtMS == 0 {
+		return ErrReceipt
+	}
+	delete(fields, "oci")
 	end, err := d.Token()
 	stampNS, parseErr := strconv.ParseInt(stamp, 10, 64)
 	out.StartedAt = stampNS

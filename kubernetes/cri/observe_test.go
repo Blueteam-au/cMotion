@@ -15,6 +15,7 @@ import (
 	v1 "k8s.io/cri-api/pkg/apis/runtime/v1"
 
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/cristatus"
+	"github.com/Blueteam-au/cMotion/kubernetes/internal/ocistatus/testfixture"
 )
 
 const testUID = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
@@ -195,5 +196,73 @@ func TestOnlyLocalRead(t *testing.T) {
 		if _, err := parse(bad); err == nil {
 			t.Fatal("accepted unsafe command")
 		}
+	}
+}
+
+func TestStableStoredSpec(t *testing.T) {
+	r, err := parse([]string{"inspect", "--audit-oci", "--pod-uid", testUID, "--container-id", testID})
+	if err != nil || !r.auditOCI {
+		t.Fatal("missing OCI audit flag", err)
+	}
+	baseline := sample()
+	id, err := inspectFixture(t, baseline, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, _ := json.Marshal(id)
+	if strings.Contains(string(plain), `"oci":`) {
+		t.Fatal("optional layout in default output")
+	}
+	spec := testfixture.Spec(id.Target())
+	info := strings.Replace(testInfo, `{"process":{"env":["hidden=secret"]}}`, spec, 1)
+	f := sample()
+	f.task.Info["info"] = info
+	got, err := r.inspect(t.Context(), f.client(t))
+	if err != nil || !got.Valid() || got.Identity != id.Identity || !got.OCI.Fresh(time.Now()) || f.reads != 2 || got.OCI.SandboxMounts != 5 {
+		t.Fatal("OCI observations missing or inconsistent", err)
+	}
+	body, _ := json.Marshal(got)
+	for _, secret := range []string{"private-", "secret", "hidden", "/var", "/proc", "runtimeSpec", "annotation", "args"} {
+		if strings.Contains(string(body), secret) {
+			t.Fatal("leak from verbose status")
+		}
+	}
+	rows, err := cristatus.Read(strings.NewReader(string(body)))
+	if err != nil || len(rows) != 1 || rows[0] != got {
+		t.Fatal("round trip", err)
+	}
+	for _, change := range []string{
+		strings.Replace(string(body), `"hooks":false,`, "", 1),
+		strings.Replace(string(body), `"seccomp":true`, `"seccomp":false`, 1),
+		strings.Replace(string(body), `"oci":`, `"oci":null,"oci":`, 1),
+		strings.Replace(string(body), `"oci":`, `"OCI":`, 1),
+		strings.Replace(string(body), testID, strings.Repeat("c", 64), 1),
+		strings.Replace(string(body), "1798588665123456789", "1798588665123456780", 1),
+	} {
+		if _, err := cristatus.Read(strings.NewReader(change)); err == nil {
+			t.Fatal("altered layout observation accepted")
+		}
+	}
+	for name, change := range map[string]string{
+		"missing":             strings.Replace(info, "runtimeSpec", "config", 1),
+		"incomplete":          testInfo,
+		"different-owner":     strings.Replace(info, "sales", "other", 1),
+		"changed-environment": strings.Replace(info, "hidden=secret", "hidden=changed", 1),
+		"changed-command":     strings.Replace(info, "private-command", "new-command", 1),
+		"changed-annotation":  strings.Replace(info, "private-annotation", "new-annotation", 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			bad := sample()
+			bad.task.Info["info"] = info
+			bad.update = func(f *fixture) {
+				if f.reads == 2 || name == "different-owner" || name == "incomplete" {
+					f.task.Info["info"] = change
+				}
+			}
+			out, err := r.inspect(t.Context(), bad.client(t))
+			if err == nil || strings.Contains(err.Error(), "secret") || out != (cristatus.Receipt{}) {
+				t.Fatal("changed observations accepted", err)
+			}
+		})
 	}
 }

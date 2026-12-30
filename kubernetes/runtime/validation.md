@@ -14,6 +14,8 @@ The [interrupted rename exercise](architecture.md#interrupted-local-renames) sep
 
 The [snapshot audit](snapshots.md) passed unit tests and a real kubectl invocation against simulated snapshot, clone and restore objects. This included a gated StatefulSet replacement and a deliberate unrelated content reference that the client had to skip. Prior dynamic NFS trials verified bytes and application replay independently. They predate the new three-inventory audit. Only trials with `snapshotMetadataChecks` include those reads.
 
+The [stored OCI audit](oci.md) passed a simulated containerd gRPC test and an end-to-end client test using real kubectl against a read-only API fixture. The first 47 trials used the live runtime adapter without this new comparison. Only results with `ociPreviews` include that additional check.
+
 ## Environment and scope
 
 Both ARM64 workers ran K3s v1.34.1+k3s1, containerd 2.1.4-k3s2, runc 1.3.1, CRIU 4.3.1 and GNU tar 1.35. Worker A also hosted the API server. The Docker runs shared a 6.10.14 LinuxKit kernel in an 8 GiB VM. A successful `criu check` also emitted a veth creation error and a missing NSID warning under LinuxKit. The runner joined the new CNI sandbox and verified the network namespace in the restored task. No test attempts to restore the original Pod IP.

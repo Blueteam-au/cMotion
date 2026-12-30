@@ -2,10 +2,12 @@ package plan
 
 import (
 	"fmt"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
+
+	"github.com/Blueteam-au/cMotion/kubernetes/internal/ocistatus"
 )
 
 // Identity pins the object observed. Resource versions across different
@@ -23,6 +25,7 @@ func ref(kind string, m meta) Identity {
 }
 
 type Report struct {
+	OCIAudited       bool              `json:"ociAudited,omitempty"`
 	SnapshotsAudited bool              `json:"snapshotsAudited,omitempty"`
 	MountWorkers     map[string]string `json:"mountWorkers,omitempty"`
 	MountsAudited    bool              `json:"mountsAudited,omitempty"`
@@ -90,8 +93,9 @@ type Budget struct {
 	Current            bool `json:"current"`
 }
 
-// ContainerPlan preserves spec order but only exposes scheduling and readiness fields.
+// ContainerPlan preserves spec order and excludes private evidence keys.
 type ContainerPlan struct {
+	OCI       *OCIPlan          `json:"oci,omitempty"`
 	CRI       string            `json:"cri,omitempty"`
 	Readiness string            `json:"readinessProbe,omitempty"`
 	Name      string            `json:"name"`
@@ -174,6 +178,7 @@ func (i inventory) report(selected []pod, kind, name string) (Report, error) {
 	for _, p := range selected {
 		v := i.assess(p)
 		i.compareEvidence(p, &v)
+		v.checkImagePins()
 		i.compareMounts(&v)
 		if i.routes != nil {
 			i.routes.compare(p, &v)
@@ -204,6 +209,18 @@ func (i inventory) report(selected []pod, kind, name string) (Report, error) {
 		if err := i.checkEBSScope(&r); err != nil {
 			return Report{}, err
 		}
+	}
+	if i.AuditOCI {
+		// Storage and RuntimeClass reads can take long enough for the first
+		// observation to expire. Check the full set again before reporting.
+		now := time.Now()
+		for _, r := range i.CRI {
+			if !r.OCI.Fresh(now) {
+				return Report{}, fmt.Errorf("OCI observations expired during inventory")
+			}
+		}
+		r.OCIAudited = true
+		r.Requirements = append(r.Requirements, "pin replacements to the same running digest without resolving tags again. Compare the full destination bundle and live kernel state independently")
 	}
 	if i.CRI != nil {
 		if len(i.evidence.tasks) != 0 {
@@ -239,8 +256,6 @@ func (i inventory) report(selected []pod, kind, name string) (Report, error) {
 	slices.Sort(r.Blockers)
 	return r, nil
 }
-
-var pinnedImage = regexp.MustCompile(`@sha256:[a-f0-9]{64}$`)
 
 // Never copy commands, URLs, headers, ports or other probe inputs to a plan.
 func readinessMethod(v any) string {
@@ -292,25 +307,15 @@ func (r *PodPlan) containers(p pod) {
 		readiness := readinessMethod(c.ReadinessProbe)
 		r.Containers = append(r.Containers, ContainerPlan{
 			Name: c.Name, Role: role, Ready: st.Ready, Restarts: st.RestartCount,
-			Pinned: pinnedImage.MatchString(c.Image), Requests: c.Resources.Requests, Limits: c.Resources.Limits,
+			Pinned: ocistatus.Pinned(c.Image), Requests: c.Resources.Requests, Limits: c.Resources.Limits,
 			Readiness: readiness,
 		})
 		if role == "init" {
 			r.block("ordinary init containers may repeat initialization")
 			return
 		}
-		if !pinnedImage.MatchString(c.Image) {
-			r.block("image must be pinned by digest")
-		}
 		security := c.SecurityContext
-		user := security.RunAsUser
-		if user == nil {
-			user = s.SecurityContext.RunAsUser
-		}
-		group := security.RunAsGroup
-		if group == nil {
-			group = s.SecurityContext.RunAsGroup
-		}
+		user, group := account(p, c)
 		if user == nil || *user <= 0 || group == nil || *group <= 0 || !security.ReadOnlyRootFilesystem || security.AllowPrivilegeEscalation == nil ||
 			*security.AllowPrivilegeEscalation || len(security.Capabilities.Add) > 0 || !slices.Contains(security.Capabilities.Drop, "ALL") {
 			r.block("runtime lab requires a non-root UID and GID, read-only image, no capabilities and no privilege escalation")

@@ -3,47 +3,18 @@ package main
 import (
 	"errors"
 	"strings"
+
+	"github.com/Blueteam-au/cMotion/kubernetes/internal/ocistatus"
 )
 
-// containerd passes a slice:prefix:id tuple to runc for systemd and an
-// absolute cgroup path for cgroupfs. Only accept a fully reconstructed
-// leaf for this exact Pod UID and container ID. Never join an arbitrary
-// OCI value to /sys/fs/cgroup.
-type cgroupPath struct {
-	kernel, oci, qos string
-	systemd          bool
-}
-
-func cgroupPaths(uid, id string) []cgroupPath {
-	if !uidPattern.MatchString(uid) || !idPattern.MatchString(id) {
-		return nil
-	}
-	paths := make([]cgroupPath, 0, 6)
-	for _, qos := range []string{"Burstable", "BestEffort", "Guaranteed"} {
-		component := strings.ToLower(qos)
-		fs, dir, slice := "/kubepods/", "/kubepods.slice/", "kubepods"
-		if qos != "Guaranteed" {
-			fs += component + "/"
-			slice += "-" + component
-			dir += slice + ".slice/"
-		}
-		leaf := fs + "pod" + uid + "/" + id
-		pod := slice + "-pod" + strings.ReplaceAll(uid, "-", "_") + ".slice"
-		paths = append(paths,
-			cgroupPath{kernel: leaf, oci: leaf, qos: qos},
-			cgroupPath{kernel: dir + pod + "/cri-containerd-" + id + ".scope", oci: pod + ":cri-containerd:" + id, qos: qos, systemd: true})
-	}
-	return paths
-}
-
-func (s spec) cgroup(id string) (cgroupPath, error) {
+func (s spec) cgroup(id string) (ocistatus.CgroupPath, error) {
 	linux, _ := s.raw["linux"].(object)
-	for _, path := range cgroupPaths(s.uid, id) {
-		if linux["cgroupsPath"] == path.oci {
-			return path, nil
-		}
+	value, _ := linux["cgroupsPath"].(string)
+	leaf, ok := ocistatus.Lookup(s.uid, id, value)
+	if !ok {
+		return leaf, errors.New("unexpected cgroup path")
 	}
-	return cgroupPath{}, errors.New("unexpected cgroup path")
+	return leaf, nil
 }
 
 // go-runc emits the optional systemd flag after the JSON log format.

@@ -97,6 +97,8 @@ kubectl cmotion plan deployment/web -n sales --to worker-02 --cri-evidence - < w
 
 A container's `cri` result is `match`, `conflict` or `missing`. Missing or conflicting evidence adds a blocker. Unknown, duplicate, out-of-scope or malformed records fail the read. A named RuntimeClass requires `get` on that `runtimeclasses.node.k8s.io` object. The plugin reports only the comparison. It cannot authenticate the supplied file or establish that its process is still running. A match clears no other blockers. The input limit is 4,096 records and 8 MiB.
 
+Add `--audit-oci` on both clients for a [stored OCI configuration audit](oci.md) of a running source. This compares the actual image request, cgroup driver, sandbox namespace layout, effective primary account and volume bindings without exporting the spec.
+
 ## Run the experiment
 
 Use a trusted Docker engine on a dedicated disposable machine, Go 1.25+, kubectl, Python 3.11+, Bash, curl, shasum and outbound registry access. The companion checkout must include `tests/runtime` from the matching feature branch. Use a new absolute output path for each run.
