@@ -20,6 +20,14 @@ func TestRestoreToolchain(t *testing.T) {
 		t.Fatal("missing CRIU ignored")
 	}
 	put("criu", "Version: 4.1.1")
+	if checkTools() == nil {
+		t.Fatal("missing network restore helpers ignored")
+	}
+	put("iptables-restore", "")
+	if checkTools() == nil {
+		t.Fatal("missing IPv6 restore helper ignored")
+	}
+	put("ip6tables-restore", "")
 	if err := checkTools(); err != nil {
 		t.Fatal(err)
 	}
@@ -28,7 +36,8 @@ func TestRestoreToolchain(t *testing.T) {
 		t.Fatal("BusyBox accepted for tmpfs restore")
 	}
 	_ = restoreTools()
-	if os.Getenv("PATH") != restorePath {
+	dirs := filepath.SplitList(restorePath)
+	if os.Getenv("PATH") != restorePath || dirs[len(dirs)-1] != "/bin/aux" {
 		t.Fatal("inherited unqualified PATH")
 	}
 }
