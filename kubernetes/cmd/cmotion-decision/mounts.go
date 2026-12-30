@@ -35,8 +35,8 @@ func (s state) beginMounts() bool {
 		return false
 	}
 	if s.Storage == "local" {
-		var pair map[string]struct{ PV, Claim string }
-		if json.Unmarshal(s.Binding, &pair) != nil || len(pair) != 2 || before.UID == after.UID || before.ClaimUID == after.ClaimUID {
+		pair := s.localBindings()
+		if pair == nil {
 			return false
 		}
 		for _, name := range []string{a, b} {
@@ -57,7 +57,9 @@ func (s state) expectedMount() (worker, uid string, needed bool) {
 	switch s.Phase {
 	case "Preparing", "Evicting", "RollingBack", "RolledBack":
 		return s.Source.Node, s.Source.UID, true
-	case "LocalRevoked", "ActivatingLocal", "StorageStopped", "StartingStorage", "Detached", "AllowingAttach":
+	case "ReleasedStorage":
+		return "", "", s.Storage == "local"
+	case "RevokingLocal", "LocalRevoked", "ActivatingLocal", "StorageStopped", "StartingStorage", "Detached", "AllowingAttach":
 		return "", "", true
 	case "Restoring":
 		return s.Target, s.Candidate.UID, true

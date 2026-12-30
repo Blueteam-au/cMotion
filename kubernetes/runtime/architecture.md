@@ -150,6 +150,8 @@ For the systemd experiment the guest boots systemd as PID 1, starts a private sy
 | Evicted | Continue forward, including restaging sealed checkpoint layers if the private receiver directory was lost |
 | StorageStopped | Require the original stopped server, matching prior ACL, no NFS mounts, the same binding and the same unscheduled candidate before starting the new export |
 | AwaitingDetach, Detached | Wait for an authoritative release on both workers. Reconfirm a blank provider owner, the same disk, filesystem and single unscheduled replacement before granting permission to attach |
+| RevokingLocal | Inspect the original and staged directories. Confirm the exact completed retirement or retire the unchanged source under lock. Require no mounts and the sole original gated claimant |
+| ActivatingLocal | Require the recorded retired source. Inspect the exact destination and confirm a completed rename or publish only the unchanged final directory |
 | LocalRevoked | Require both active paths absent, the retired directory present, unchanged bindings and one gated claimant before exposing the verified copy |
 | Restoring | Inspect a single already-running candidate only. Check its start marker, ticket claim, container ID and sealed image digest. Recheck the exact source fence, expected Pod set, Service, storage, running process, excluded endpoint and application evidence. A missing start or incomplete proof leaves traffic held. Never send a second permit, restore again or thaw the old task |
 | Commit | Confirm destination identity, storage and frozen or retired source, then publish |
@@ -217,6 +219,20 @@ The [catalog](../cmd/cmotion-replica/catalog.go) records names, types, modes, mo
 The [copier](../cmd/cmotion-replica/delta.go) stages two live captures locally while the test relay holds writes. The client can resume before transmission and reconstruction. Database background activity can still change files. These captures only populate a block cache. Each layer includes the complete current catalog and the distinct content blocks missing from the previous layer. The receiver checks the base digest, reconstructs an unpublished directory, syncs files and directories and re-reads the entire tree. This handles non-append edits, renames, truncations and deletions. Network savings do not imply reduced local disk I/O.
 
 Only the final pass runs with the whole database cgroup frozen. Match a separate digest of the files before eviction and on the new mount before process restore. Require the source runtime, cgroup and mount to disappear, then recheck the source against the final catalog and rename it out of the PV path. A recovery from `LocalRevoked` must find both active paths absent, verify the retired catalog again and confirm no mounts before it can install the verified destination directory by rename. Uncertainty about either rename blocks automatic recovery. After the last return, stop PostgreSQL cleanly and require [pg_checksums --check](https://www.postgresql.org/docs/17/app-pgchecksums.html) to succeed inside the restored Pod before accepting its exit and logs.
+
+### Interrupted local renames
+
+The [local worker](../cmd/cmotion-replica/observe.go) runs inside a private root with a single trusted coordinator. These operations assume no administrator, process outside the lab or alternate mount can write the directories. The two static local PVs point at different workers' `active` paths. Before freezing, the journal binds the active directory, the exact PVC and PV UIDs on both workers and the name, UID and worker of the gated replacement. At the frozen pass it verifies the full source and reconstructed target and pins the two directory identities with the digest of the final receipt. The identity covers the Linux boot, mount, device, parent and directory inode. A copy with identical content and a different inode fails. Inode reuse or a hostile worker cannot be excluded by this scheme.
+
+| Durable handoff state | Source path in its own root | Destination path in its own root |
+| --- | --- | --- |
+| Frozen and before retirement | `active` | Transaction's final stage |
+| LocalRevoked | Transaction's retired copy | Transaction's final stage |
+| ReleasedStorage | Transaction's retired copy | `active` |
+
+Each directory may occupy exactly one of these locations on its worker. The guarded publish command requires the pair with the source retired. The worker re-reads the final data and checks the directory identity under the same exclusive lock used for transfer and rename. It syncs the parent directory and confirms the resulting path. The former raw activation and revocation commands are retired. Use matching test and worker builds for a fresh trial.
+
+An interruption may leave a durable rename ahead of its acknowledgement. The [decision journal](../cmd/cmotion-decision/local.go) returns `inspect-local` only with a complete permit, the exact final replica, a retired source task and no restore. The driver first verifies the replacement UID, scheduling gate, actual local mounts, bindings and absence of other claimants. Only the two adjacent states for the permitted operation can be reconciled. A completed rename is checked and synced in place. A missing, duplicate, changed or unclassifiable directory leaves traffic held. The committed directory identity and both bindings must match the next move. An inaccessible worker, unproven process eviction or worker reboot requires intervention.
 
 ### Local and shared media
 

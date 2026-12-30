@@ -112,13 +112,13 @@ func TestCommitEvidence(t *testing.T) {
 
 func TestRecoveryBoundaries(t *testing.T) {
 	for phase, want := range map[string]string{"Paused": "rollback", "Frozen": "rollback", "EvictionDenied": "rollback",
-		"Evicted": "complete-eviction", "StorageStopped": "complete-eviction", "LocalRevoked": "complete-eviction",
+		"Evicted": "complete-eviction", "StorageStopped": "complete-eviction",
 		"Commit": "publish", "Committed": "done", "RolledBack": "done"} {
 		if got, err := (state{Phase: phase}).recovery(); err != nil || got != want {
 			t.Error(phase, got, err)
 		}
 	}
-	for _, phase := range []string{"Freezing", "Evicting", "ReleasingStorage", "RevokingLocal", "StartingStorage",
+	for _, phase := range []string{"Freezing", "Evicting", "ReleasingStorage", "RevokingLocal", "LocalRevoked", "StartingStorage",
 		"ActivatingLocal", "Restoring", "Publishing", "Activated", "unknown"} {
 		s := state{Phase: phase}
 		if _, err := s.recovery(); err == nil || slices.Contains(s.next(), "RollingBack") {

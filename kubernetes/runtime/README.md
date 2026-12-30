@@ -188,9 +188,11 @@ Use Go 1.26 or later and `POSTGRES=1 ATTACH=1` for the [PostgreSQL session](arch
 
 Use `POSTGRES=1 LOCAL_PVC=1` to run the database in a standalone Pod and [replicate its files](architecture.md#replicating-a-postgresql-data-directory) between separate local volumes. The test must also pass an offline page checksum scan after the last migration. Both database variants are restricted to this disposable fixture.
 
+For [interrupted local renames](architecture.md#interrupted-local-renames), use `LOCAL_PVC=1` with `LOCAL_CRASH=before-retire`, `after-retire`, `before-publish` or `after-publish`. The default `released` interrupts at a known point between operations. The companion command `CMOTION_SRC=../C4-Migrate make test-local-recovery` exercises all five boundaries using private directories, actual Go binaries and synthetic Kubernetes observations.
+
 Only the private VM runner may initialize its new guest disks. Never invoke `vm-init` directly. The wrapper launches both machines, checks their distinct boot IDs and tears them down on exit. The two VMs share host hardware. Testing different CPUs, independent physical networks and storage-provider partitions remains necessary.
 
-The application build creates `bin/native-runtime/kubectl-cmotion`, `cmotion-decision` and Linux binaries for the runtime, admission and replication experiments. The runner builds its own matching copies. It installs only the additional runtime handler and leaves the normal runc handler available. No manual changes to Docker Desktop, a workstation kubeconfig or an existing K3s server are required.
+The application build creates `bin/native-runtime/kubectl-cmotion`, `cmotion-decision` and Linux binaries for the runtime, admission, replication and mount inspection experiments. The runner builds its own matching copies. It installs only the additional runtime handler and leaves the normal runc handler available. No manual changes to Docker Desktop, a workstation kubeconfig or an existing K3s server are required.
 
 Read the [design and compatibility matrix](architecture.md) and [validation report](validation.md) for the exact scope.
 

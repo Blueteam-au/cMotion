@@ -73,11 +73,14 @@ func TestFencedReplication(t *testing.T) {
 			t.Fatal(receipt)
 		}
 	}
-	check(t, src.run("revoke", tx, "final", bytes.NewReader(ack), nil))
+	guard := retirePair(t, src, dst, "", ack)
 	if _, err := os.Stat(filepath.Join(src.dir, "active")); !os.IsNotExist(err) {
 		t.Fatal("old path still exposed")
 	}
-	check(t, dst.run("activate", tx, "final", bytes.NewReader(ack), nil))
+	if dst.run("activate", tx, "final", bytes.NewReader(ack), nil) == nil {
+		t.Fatal("unguarded publication")
+	}
+	observe(t, dst, "publish", request{Receipt: ack, Expected: &guard})
 	if dst.run("activate", tx, "final", bytes.NewReader(ack), nil) == nil {
 		t.Fatal("replay")
 	}

@@ -10,6 +10,8 @@ The [placement audit](placement.md) passed offline Go tests and a real kubectl v
 
 The [mount comparison](mounts.md) has offline parser, planner, decision journal and independent replay tests. The kubectl fixture supplied simulated Linux records, including duplicate publications and an orphan stage. None of the first 47 trials used the new two-read observer. Their driver-specific mount checks still apply. Count the additional checks only in results with `mountMoves` and `refusedMountClearances`.
 
+The [interrupted rename exercise](architecture.md#interrupted-local-renames) separately ran the real Go decision and replica code on two private directories with a test controller. Five SIGKILL interruptions covered both sides of each rename and the released state. All five round trips preserved the appended test records. Both extra-directory injections stopped recovery and preserved the existing decision. The test used synthetic mount, runtime, application and Kubernetes records. Its ten directory handoffs are excluded from all live migration totals and latency measurements. The live controller mode is still awaiting validation.
+
 ## Environment and scope
 
 Both ARM64 workers ran K3s v1.34.1+k3s1, containerd 2.1.4-k3s2, runc 1.3.1, CRIU 4.3.1 and GNU tar 1.35. Worker A also hosted the API server. The Docker runs shared a 6.10.14 LinuxKit kernel in an 8 GiB VM. A successful `criu check` also emitted a veth creation error and a missing NSID warning under LinuxKit. The runner joined the new CNI sandbox and verified the network namespace in the restored task. No test attempts to restore the original Pod IP.

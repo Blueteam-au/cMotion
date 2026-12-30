@@ -262,7 +262,7 @@ func (v volume) run(op, tx, round string, in io.Reader, out io.Writer) error {
 	if !ok || !transaction.MatchString(tx) {
 		return errors.New("invalid transaction or copy round")
 	}
-	d, err := os.Open(v.dir)
+	d, err := os.OpenFile(v.dir, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_DIRECTORY, 0)
 	if err != nil {
 		return err
 	}
@@ -274,25 +274,32 @@ func (v volume) run(op, tx, round string, in io.Reader, out io.Writer) error {
 	if err := syscall.Flock(int(d.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		return err
 	}
-	if action, ok := strings.CutPrefix(op, "tree-"); ok {
+	action, tree := strings.CutPrefix(op, "tree-")
+	switch action {
+	case "identify":
+		if round != "initial" {
+			return errors.New("expected initial identity check")
+		}
+		active := filepath.Join(v.dir, "active")
+		if _, err := v.check(active, true); err != nil {
+			return err
+		}
+		key, err := v.identity(active)
+		if err != nil {
+			return err
+		}
+		_, err = io.WriteString(out, key)
+		return err
+	case "inspect-source", "inspect-target", "retire", "publish":
+		return v.reconcile(action, tx, round, tree, in, out)
+	}
+	if tree {
 		return v.copyTree(action, tx, round, prev, in, out)
 	}
 	active := filepath.Join(v.dir, "active")
 	layer := func(label string) string { return filepath.Join(v.dir, tx+"-"+label) }
 	var m frame
 	switch op {
-	case "revoke", "activate":
-		var r receipt
-		if err := decode(in, &r); err != nil {
-			return err
-		}
-		if r.Tx != tx || r.Round != round || round != "final" {
-			return errors.New("expected final receipt")
-		}
-		if op == "revoke" {
-			return v.rename(active, layer("retired"), r.Tree)
-		}
-		return v.rename(layer("final"), active, r.Tree)
 	case "send":
 		tree, data, err := v.read(active)
 		if err != nil {

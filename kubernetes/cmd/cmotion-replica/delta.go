@@ -147,25 +147,7 @@ func (v volume) copyTree(action, tx, round, prev string, in io.Reader, out io.Wr
 			return err
 		}
 		return json.NewEncoder(out).Encode(r)
-	case "revoke", "activate", "revoked":
-		var r treeReceipt
-		if err := decode(in, &r); err != nil {
-			return err
-		}
-		if round != "final" || r.Tx != tx || r.Round != round {
-			return errors.New("missing final tree receipt")
-		}
-		switch action {
-		case "revoke":
-			return v.moveTree(active, layer("retired"), r)
-		case "activate":
-			return v.moveTree(layer("final"), active, r)
-		default:
-			if _, err := os.Lstat(active); !os.IsNotExist(err) {
-				return errors.New("source no longer retired")
-			}
-			return v.verifyTree(layer("retired"), r)
-		}
+
 	}
 	return errors.New("unsupported tree operation")
 }

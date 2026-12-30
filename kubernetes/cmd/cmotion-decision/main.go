@@ -20,18 +20,20 @@ import (
 )
 
 type owner struct {
-	MountScope                       *mountScope        `json:",omitempty"`
-	Routes                           *routing           `json:",omitempty"`
-	SystemdCgroup                    bool               `json:",omitempty"`
-	CRI                              cristatus.Identity `json:",omitzero"`
-	Config                           *configuration     `json:",omitempty"`
-	Share                            *csifence.Share    `json:",omitempty"`
-	Control                          *control           `json:",omitempty"`
-	Pool                             service            `json:",omitzero"`
-	Tree                             tasktree.Receipt   `json:",omitzero"`
-	Placement                        *placementReceipt  `json:",omitempty"`
-	Policy                           *workloadPolicy    `json:",omitempty"`
-	Group                            *groupOwner        `json:",omitempty"`
+	LocalRoot                        string                  `json:",omitempty"`
+	LocalBindings                    map[string]localBinding `json:",omitempty"`
+	MountScope                       *mountScope             `json:",omitempty"`
+	Routes                           *routing                `json:",omitempty"`
+	SystemdCgroup                    bool                    `json:",omitempty"`
+	CRI                              cristatus.Identity      `json:",omitzero"`
+	Config                           *configuration          `json:",omitempty"`
+	Share                            *csifence.Share         `json:",omitempty"`
+	Control                          *control                `json:",omitempty"`
+	Pool                             service                 `json:",omitzero"`
+	Tree                             tasktree.Receipt        `json:",omitzero"`
+	Placement                        *placementReceipt       `json:",omitempty"`
+	Policy                           *workloadPolicy         `json:",omitempty"`
+	Group                            *groupOwner             `json:",omitempty"`
 	Task                             task
 	Service                          service
 	Kind, SubjectUID, Storage, RunID string
@@ -109,6 +111,7 @@ func (l *ledger) record(next json.RawMessage) error {
 			return errors.New("reused transaction")
 		}
 		if exists && (!reflect.DeepEqual(l.currentRoutes(n.App, previous), n.sourceBinding()) ||
+			previous.LocalRoot != n.LocalRoot || !reflect.DeepEqual(previous.LocalBindings, n.localBindings()) ||
 			previous.Task != n.Source || previous.SystemdCgroup != n.SourceRuntime.SystemdCgroup || previous.CRI != n.SourceRuntime.CRI.Identity || previous.Service != n.Service || previous.Kind != n.Kind ||
 			!reflect.DeepEqual(previous.MountScope, n.MountScope) || !reflect.DeepEqual(previous.Config, n.OriginalConfig) ||
 			!reflect.DeepEqual(previous.Control, n.Control) || previous.Pool != n.pool() ||
@@ -144,11 +147,18 @@ func (l *ledger) record(next json.RawMessage) error {
 	if n.Phase == "Committed" || n.Phase == "RolledBack" {
 		identity := n.SourceRuntime.CRI.Identity
 		current, publication, share := n.Source, n.CSISource, n.ShareSource
+		localRoot := n.LocalRoot
 		if n.Phase == "Committed" {
+			if n.Storage == "local" {
+				if n.LocalActivated == nil {
+					return errors.New("missing final local owner")
+				}
+				localRoot = n.LocalActivated.Target.Identity
+			}
 			identity = n.DestinationRuntime.CRI.Identity
 			current, publication, share = n.Destination, n.CSITarget, n.ShareTarget
 		}
-		l.Owners[n.App] = owner{MountScope: n.MountScope, Routes: n.sourceBinding(), SystemdCgroup: n.SourceRuntime.SystemdCgroup, CRI: identity, Task: current, Service: n.Service, Control: n.Control, Pool: n.pool(), Kind: n.Kind, SubjectUID: n.SubjectUID,
+		l.Owners[n.App] = owner{LocalRoot: localRoot, LocalBindings: n.localBindings(), MountScope: n.MountScope, Routes: n.sourceBinding(), SystemdCgroup: n.SourceRuntime.SystemdCgroup, CRI: identity, Task: current, Service: n.Service, Control: n.Control, Pool: n.pool(), Kind: n.Kind, SubjectUID: n.SubjectUID,
 			Storage: n.Storage, RunID: n.Before.RunID, Writes: n.Resumed.Count, Publication: publication, Share: share,
 			Session: n.Before.Session, SessionService: n.SessionService, Group: n.groupOwner(), Policy: n.OriginalPolicy, Placement: n.OriginalPlacement,
 			Tree: n.SourceRuntime.Tree, Config: n.OriginalConfig}

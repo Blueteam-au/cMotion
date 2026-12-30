@@ -77,6 +77,7 @@ type layer struct {
 	Bytes         int64
 }
 type state struct {
+	localJournal
 	MountScope                                                    *mountScope
 	MountChecks                                                   map[string][]mountstate.Receipt
 	AdmissionPreview                                              string
@@ -207,8 +208,20 @@ func (s state) recovery() (string, error) {
 	switch s.Phase {
 	case "Paused", "Frozen", "EvictionDenied":
 		return "rollback", nil
-	case "Evicted", "StorageStopped", "LocalRevoked", "AwaitingDetach", "Detached":
+	case "Evicted":
+		if s.Storage != "local" || s.localBaseline() {
+			return "complete-eviction", nil
+		}
+	case "LocalRevoked":
+		if s.inspectLocal() {
+			return "complete-eviction", nil
+		}
+	case "StorageStopped", "AwaitingDetach", "Detached":
 		return "complete-eviction", nil
+	case "RevokingLocal", "ActivatingLocal":
+		if s.inspectLocal() {
+			return "inspect-local", nil
+		}
 	case "Restoring":
 		if s.inspectable() {
 			return "inspect-restore", nil
@@ -251,6 +264,9 @@ func (s state) inspectable() bool {
 }
 
 func (s state) start() error {
+	if !s.initialLocal() {
+		return errors.New("invalid local bindings or source directory identity")
+	}
 	if !s.beginMounts() {
 		return errors.New("unverified kubelet publication or mount audit scope")
 	}
@@ -404,6 +420,9 @@ func (s state) checkCSI(n state) error {
 }
 
 func (s state) advance(n state) error {
+	if !s.checkLocal(n) {
+		return errors.New("unverified local replica, reservation or handoff")
+	}
 	if !s.checkMounts(n) {
 		return errors.New("missing, stale or conflicting worker mounts")
 	}

@@ -73,9 +73,11 @@ func TestMutableTree(t *testing.T) {
 	check(t, os.Truncate(file, int64(native.BlockSize+3)))
 	check(t, os.WriteFile(filepath.Join(dir, "new"), []byte("update"), 0640))
 	send("final", 9)
-	runTree(t, src, "revoke", "final", prior)
-	runTree(t, src, "revoked", "final", prior)
-	runTree(t, dst, "activate", "final", prior)
+	guard := retirePair(t, src, dst, "tree-", prior)
+	if dst.run("tree-activate", tx, "final", bytes.NewReader(prior), io.Discard) == nil {
+		t.Fatal("unguarded publication")
+	}
+	observe(t, dst, "tree-publish", request{Receipt: prior, Expected: &guard})
 	if _, err = os.Lstat(filepath.Join(src.dir, "active")); !os.IsNotExist(err) {
 		t.Fatal("still exposed")
 	}

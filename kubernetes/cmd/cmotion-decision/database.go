@@ -1,5 +1,11 @@
 package main
 
+import (
+	"encoding/json"
+
+	"github.com/Blueteam-au/cMotion/kubernetes/internal/localproof"
+)
+
 // The test server keeps one advisory lock and a random session setting
 // while connections for individual writes come and go. The physical file
 // inventory must agree before the adapter can start the new process tree.
@@ -20,10 +26,22 @@ func (s state) initialDatabase() bool {
 }
 
 type diskCopy struct {
+	digest  string
 	Receipt struct {
 		Tx, Round, Root, Base string
 		Entries, Size, Bytes  int
 	}
+}
+
+// Bind the worker's complete serialized receipt, including the Redis AOF
+// manifest, while keeping file-specific details out of the decision API.
+func (d *diskCopy) UnmarshalJSON(raw []byte) error {
+	var item struct{ Receipt json.RawMessage }
+	if err := json.Unmarshal(raw, &item); err != nil {
+		return err
+	}
+	d.digest = localproof.Digest(item.Receipt)
+	return json.Unmarshal(item.Receipt, &d.Receipt)
 }
 
 func (s state) localReceipt(index int) bool {
