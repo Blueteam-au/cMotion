@@ -569,3 +569,31 @@ func (i inventory) ownership(p pod, r *PodPlan) {
 		r.block("requires fail-closed admission of controller replacements and a UID-preconditioned eviction")
 	}
 }
+
+// RetainedControllers binds each retained Pod UID to its controller UID.
+// Losing or replacing a driver must be detectable even at the same count.
+func (r Report) RetainedControllers(source, uid string) (map[string]string, bool) {
+	if r.Evacuation == nil || source == "" || uid == "" {
+		return nil, false
+	}
+	expected := map[string]Identity{}
+	for _, p := range r.Evacuation.Retained {
+		if p.Kind != "Pod" || p.UID == "" || p.Namespace == "" || p.Name == "" || expected[p.UID].UID != "" {
+			return nil, false
+		}
+		expected[p.UID] = p
+	}
+	observed := map[string]string{}
+	for _, p := range r.Pods {
+		if p.Strategy != "retain-daemonset" {
+			continue
+		}
+		if p.UID == "" || p.Identity != expected[p.UID] || p.From != source || p.FromUID != uid ||
+			len(p.Blockers) > 0 || len(p.Owners) != 1 || p.Owners[0].Kind != "DaemonSet" ||
+			p.Owners[0].UID == "" || p.Owners[0].Namespace != p.Namespace || observed[p.UID] != "" {
+			return nil, false
+		}
+		observed[p.UID] = p.Owners[0].UID
+	}
+	return observed, len(observed) == len(expected)
+}

@@ -298,6 +298,7 @@ The planner recognizes the [standard EBS and EKS Auto Mode provisioners](https:/
 
 | Component | Tested path or boundary |
 | --- | --- |
+| Control plane | [NativeMigration](requests.md) is a separate lab-only CRD. Each immutable request is reconciled by exact UID with the private recovery journal. The existing host operator ignores these objects. |
 | Workload | One non-root container with one process or a qualified [process tree](#multiple-processes-in-one-container), or the [two-container fixture](#two-running-containers-in-one-pod) with one process per container. Multiple threads allowed, capability drop ALL, no privilege escalation, digest-pinned restore, read-only root, [qualified cgroup class](#pod-resource-classes), no service account projection |
 | Restartable standalone Pods | [Whole-UID retirement](retirement.md) for storage-free catalog and Memcached fixtures. An existing default `Always` Pod and an `OnFailure` Pod have been moved both ways. No ordinary automatic restarts after restore. |
 | Controllers | One stable replica or either member of a two-replica Deployment and StatefulSet with separately routed writes. Moves are serial. Single container only. No competing rollouts, HPAs, multiple owners, other mutating webhooks or jobs |

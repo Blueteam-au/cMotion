@@ -91,9 +91,9 @@ func (k Kubectl) Get(ctx context.Context, name string) (Migration, error) {
 	return result, err
 }
 
-// JSON Patch tests and replacement of the whole status are atomic on the
-// API server, including when a resource is deleted and its name reused.
-func statusPatch(meta Metadata, status any) ([]byte, error) {
+// StatusPatch binds an atomic status replacement to UID and resourceVersion,
+// including when a resource is deleted and its name reused.
+func StatusPatch(meta Metadata, status any) ([]byte, error) {
 	if meta.Name == "" || meta.UID == "" || meta.Version == "" {
 		return nil, errors.New("missing object identity or resourceVersion")
 	}
@@ -105,7 +105,7 @@ func statusPatch(meta Metadata, status any) ([]byte, error) {
 }
 
 func (k Kubectl) patch(ctx context.Context, resource string, meta Metadata, status, result any) error {
-	data, err := statusPatch(meta, status)
+	data, err := StatusPatch(meta, status)
 	if err != nil {
 		return err
 	}

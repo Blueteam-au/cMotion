@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"time"
 
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/plan"
@@ -22,7 +23,8 @@ type member struct {
 }
 
 type evacuation struct {
-	RuntimeAtMS                  int64 `json:",omitempty"`
+	Retained                     map[string]string `json:",omitempty"`
+	RuntimeAtMS                  int64             `json:",omitempty"`
 	ID, From, FromUID, To, ToUID string
 	Queue                        []member
 	Completed                    int
@@ -92,6 +94,9 @@ func (l *ledger) observe(req observation) (evacuation, error) {
 			(len(node.Remaining) == 0 && !sample.NoResidual) {
 			return empty, errors.New("source runtime changed, stale observation or clearance unproven")
 		}
+		if err := e.pinRetained(r); err != nil {
+			return empty, err
+		}
 		e.RuntimeAtMS = sample.ObservedAtMS
 	} else if e.RuntimeAtMS != 0 {
 		return empty, errors.New("missing source runtime inventory for this evacuation")
@@ -106,12 +111,26 @@ func (l *ledger) observe(req observation) (evacuation, error) {
 	if !e.Clear {
 		e.Next = e.Queue[e.Completed].App
 	}
+	if err := l.requestBatch(e); err != nil {
+		return empty, err
+	}
 	if active == nil {
 		l.Evacuations = append(l.Evacuations, e)
 	} else {
 		*active = e
 	}
 	return e, nil
+}
+
+// Runtime counts alone cannot distinguish a retained DaemonSet replacement
+// from the original driver. Pin both the Pod and its controlling UID.
+func (e *evacuation) pinRetained(r plan.Report) error {
+	observed, ok := r.RetainedControllers(e.From, e.FromUID)
+	if !ok || e.RuntimeAtMS != 0 && !maps.Equal(e.Retained, observed) {
+		return errors.New("retained controller or Pod changed during evacuation")
+	}
+	e.Retained = observed
+	return nil
 }
 
 func (e evacuation) validate(l *ledger, r plan.Report) error {

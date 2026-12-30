@@ -40,7 +40,7 @@ printf '%s' '{"kind":"Pod"}'
 
 func TestStatusUsesIdentityAndVersionPreconditions(t *testing.T) {
 	m := Metadata{Name: "test", UID: "one", Version: "2"}
-	data, err := statusPatch(m, Status{Phase: "Running"})
+	data, err := StatusPatch(m, Status{Phase: "Running"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +56,7 @@ func TestStatusUsesIdentityAndVersionPreconditions(t *testing.T) {
 		patch[2].Op != "add" || patch[2].Path != "/status" || patch[2].Value.(map[string]any)["phase"] != "Running" {
 		t.Fatalf("unconditional patch: %s", data)
 	}
-	if _, err := statusPatch(Metadata{Name: "test"}, Status{}); err == nil {
+	if _, err := StatusPatch(Metadata{Name: "test"}, Status{}); err == nil {
 		t.Fatal("patch without object identity")
 	}
 }

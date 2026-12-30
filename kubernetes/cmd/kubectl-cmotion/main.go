@@ -19,11 +19,13 @@ import (
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/kube"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/mountstate"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/native"
+	"github.com/Blueteam-au/cMotion/kubernetes/internal/nativejob"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/plan"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/workerstatus"
 )
 
 type options struct {
+	nativeLab         bool
 	runtimeInventory  string
 	workerEvidence    string
 	csiEvidence       string
@@ -54,7 +56,12 @@ kubectl cmotion plan pod/NAME|deployment/NAME|statefulset/NAME -n NS --to NODE
 kubectl cmotion plan node/NAME (-n NS | --all-namespaces) --to NODE
 kubectl cmotion evacuate node/NAME --dry-run --all-namespaces --to NODE [--audit-volumes]
 
-Native reports persist no changes. --audit-admission and --audit-evictions add
+On a disposable lab with the separate NativeMigration controller only
+kubectl cmotion move pod/NAME|deployment/NAME|statefulset/NAME -n motion-runtime --to NODE --native-lab
+kubectl cmotion evacuate node/NAME --all-namespaces --to NODE --native-lab
+Use kubectl get nativemigrations -n motion-runtime for lab status.
+
+Native inspection reports persist no changes. --audit-admission and --audit-evictions add
 server-side dry runs and require create on the corresponding resource.
 A check with blockers exits nonzero.
 A successful check cannot authorize a move. Checks and move previews use the selected
@@ -63,6 +70,7 @@ Experimental seed/check/move/recover pod/NAME -n cmotion-lab --journal DIR [--to
 Use kubectl get motionworkloads,migrations -n cmotion-system for status.`)
 		f.PrintDefaults()
 	}
+	f.BoolVar(&o.nativeLab, "native-lab", false, "submit an opt-in NativeMigration on the disposable runtime cluster only")
 	f.StringVar(&o.journal, "journal", "", "private controller directory for native Pod experiments")
 	f.StringVar(&o.runtimeInventory, "node-runtime-evidence", "", "compare a private cmotion-cri inventory for an all-namespace source node with the API, from a regular file or -")
 	f.StringVar(&o.workerEvidence, "worker-evidence", "", "compare trusted Linux CPU, kernel and runtime binary observations from a regular file or - for stdin")
@@ -89,7 +97,7 @@ Use kubectl get motionworkloads,migrations -n cmotion-system for status.`)
 	f.StringVar(&o.cmd.Profile, "profile", "", "ultra-low-latency, balanced, availability or maintenance")
 	f.Int64Var(&o.cmd.MaxPauseMS, "max-pause-ms", 0, "tighten the estimated pause ceiling for checks and moves")
 	f.BoolVar(&o.cmd.DryRun, "dry-run", false, "print proposed requests without submitting them")
-	f.BoolVar(&o.cmd.Wait, "wait", true, "wait for a result (required for evacuation)")
+	f.BoolVar(&o.cmd.Wait, "wait", true, "wait for a result (required for host evacuation)")
 	f.DurationVar(&o.timeout, "timeout", 35*time.Minute, "overall wait limit, does not cancel accepted moves")
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
 		f.Usage()
@@ -107,6 +115,13 @@ Use kubectl get motionworkloads,migrations -n cmotion-system for status.`)
 	var invalid string
 	explicitNS := false
 	f.Visit(func(opt *flag.Flag) {
+		if o.nativeLab {
+			switch opt.Name {
+			case "native-lab", "to", "n", "namespace", "context", "kubeconfig", "all-namespaces", "include-volumes", "wait", "timeout", "dry-run":
+			default:
+				invalid = opt.Name
+			}
+		}
 		if opt.Name == "namespace" || opt.Name == "n" {
 			explicitNS = true
 		}
@@ -134,6 +149,19 @@ Use kubectl get motionworkloads,migrations -n cmotion-system for status.`)
 		return o, errors.New("--node-runtime-evidence requires node/NAME and --all-namespaces")
 	}
 	workload := resource && (kind == "pod" || kind == "deployment" || kind == "statefulset")
+	if o.nativeLab {
+		opts := plan.Options{Resource: o.cmd.Name, To: o.cmd.To, AllNamespaces: all}
+		if explicitNS {
+			opts.Namespace = o.client.Namespace
+		}
+		individual := o.cmd.Action == "move" && workload && opts.Namespace == nativejob.Namespace && !all
+		node := o.cmd.Action == "evacuate" && kind == "node" && all && !explicitNS && nativejob.Worker(strings.TrimPrefix(o.cmd.Name, "node/"))
+		if f.NArg() != 0 || o.timeout <= 0 || !nativejob.Worker(o.cmd.To) || !(individual || node) || opts.Validate() != nil {
+			return o, errors.New("--native-lab requires an explicit move in motion-runtime or all-namespace node evacuation between lab workers")
+		}
+		o.client.Namespace = nativejob.Namespace
+		return o, nil
+	}
 	preview := o.journal == "" && workload && (o.cmd.Action == "check" || o.cmd.Action == "move" && o.cmd.DryRun)
 	if workload && o.journal == "" && o.cmd.Action == "move" && !o.cmd.DryRun {
 		return o, errors.New("existing Kubernetes workloads are inspection only, use check or move --dry-run. Supervised Pod moves require --journal")
@@ -196,7 +224,15 @@ func main() {
 		defer stop()
 		ctx, cancel := context.WithTimeout(ctx, o.timeout)
 		defer cancel()
-		if o.inspect != nil {
+		if o.nativeLab {
+			// Pin the selected context before inspection and submission.
+			var client kube.Kubectl
+			client, err = o.client.SelectedNamespace(ctx)
+			if err == nil {
+				client.Namespace = nativejob.Namespace
+				err = nativejob.Run(ctx, client, o.cmd, o.volumes, os.Stdout, os.Stderr)
+			}
+		} else if o.inspect != nil {
 			err = o.inspectWorkload(ctx, os.Stdout)
 		} else if strings.HasPrefix(o.cmd.Name, "pod/") {
 			err = native.Run(ctx, o.client, o.cmd, o.journal, o.volumes, os.Stdout)

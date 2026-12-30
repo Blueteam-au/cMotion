@@ -29,16 +29,18 @@ type claim struct {
 type persistentVolume struct {
 	Metadata meta
 	Spec     struct {
-		Capacity                     map[string]string
-		ClaimRef                     struct{ Name, Namespace, UID string }
-		AccessModes                  []string
-		VolumeMode, StorageClassName string
-		VolumeAttributesClassName    *string
-		NodeAffinity                 struct{ Required *terms }
-		Local, HostPath              *hostSource
-		NFS                          *nfsSource
-		AWSElasticBlockStore         *struct{ VolumeID string }
-		CSI                          *struct {
+		PersistentVolumeReclaimPolicy string
+		MountOptions                  []string
+		Capacity                      map[string]string
+		ClaimRef                      struct{ Name, Namespace, UID string }
+		AccessModes                   []string
+		VolumeMode, StorageClassName  string
+		VolumeAttributesClassName     *string
+		NodeAffinity                  struct{ Required *terms }
+		Local, HostPath               *hostSource
+		NFS                           *nfsSource
+		AWSElasticBlockStore          *struct{ VolumeID string }
+		CSI                           *struct {
 			Driver, VolumeHandle string
 			VolumeAttributes     map[string]string
 			ReadOnly             bool

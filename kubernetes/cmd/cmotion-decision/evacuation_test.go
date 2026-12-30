@@ -323,3 +323,33 @@ func TestEvacuationRuntimeObservation(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestRetainedCSIIdentityCannotChangeAtSameCount(t *testing.T) {
+	e := evacuation{From: "a", FromUID: "worker"}
+	id := plan.Identity{Kind: "Pod", Name: "csi-node", Namespace: "kube-system", UID: "original"}
+	row := plan.PodPlan{Identity: id, Strategy: "retain-daemonset", From: e.From, FromUID: e.FromUID,
+		Owners: []plan.Identity{{Kind: "DaemonSet", Name: "driver", UID: "controller", Namespace: id.Namespace}}}
+	r := plan.Report{Pods: []plan.PodPlan{row}, Evacuation: &plan.Evacuation{Retained: []plan.Identity{id}}}
+	if e.pinRetained(r) != nil || e.Retained[id.UID] != "controller" {
+		t.Fatal("failed to bind driver")
+	}
+	e.RuntimeAtMS = 1
+	if e.pinRetained(r) != nil {
+		t.Fatal("unchanged identity")
+	}
+	r.Pods[0].Owners[0].UID = "changed"
+	if e.pinRetained(r) == nil {
+		t.Fatal("foreign controller")
+	}
+	r.Pods[0].Owners[0].UID = "controller"
+	r.Pods[0].UID = "replacement"
+	r.Evacuation.Retained[0].UID = "replacement"
+	if e.pinRetained(r) == nil {
+		t.Fatal("replaced driver Pod")
+	}
+	r.Evacuation.Retained = nil
+	r.Pods = nil
+	if e.pinRetained(r) == nil {
+		t.Fatal("missing driver")
+	}
+}

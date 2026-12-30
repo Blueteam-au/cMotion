@@ -1,8 +1,8 @@
 # Native workload inspection and PID 1 restore
 
-Two paths are available on this branch. The plugin can inspect an existing Kubernetes workload using read-only API calls. The [disposable lab](#run-the-experiment) can also move real processes with the help of a destination RuntimeClass. Execution is restricted to isolated test fixtures. The host operator and [supervised ledger experiment](../native/README.md) have separate protocols and permissions.
+The plugin can inspect an existing Kubernetes workload using read-only API calls. The [disposable lab](#run-the-experiment) can also move real processes with the help of a destination RuntimeClass. Execution is restricted to isolated test fixtures. The host operator and [supervised ledger experiment](../native/README.md) have separate protocols and permissions.
 
-Read the [first-write recovery protocol](publication.md), [architecture and compatibility matrix](architecture.md#compatibility-and-next-steps), [two-worker EC2 results](ec2.md), [local validation series](validation.md) and [controller and storage timings](local-native.md). The dedicated Debian pair exercised 216 committed moves through containerd, including 18 moves tracing back to applications that were Ready before the Kubernetes RuntimeClass existed.
+Read about [plugin-driven lab requests](requests.md), the [first-write recovery protocol](publication.md), [architecture and compatibility matrix](architecture.md#compatibility-and-next-steps), [two-worker EC2 results](ec2.md), [local validation series](validation.md) and [controller and storage timings](local-native.md). The dedicated Debian pair exercised 216 committed moves through containerd, including 18 moves tracing back to applications that were Ready before the Kubernetes RuntimeClass existed.
 
 ## Inspect an existing workload
 
@@ -26,7 +26,7 @@ For `pod/`, `deployment/` and `statefulset/`, `check` and `move --dry-run` witho
 
 All three commands inspect referenced claims. Review [claim capacity and outstanding operations](claim-state.md) even when both API objects are Bound. In a native check or preview, `--include-volumes` also requests the cluster-wide PV alias audit, just like `--audit-volumes`. Neither flag grants a restore permit. `check` exits nonzero for reported blockers after writing the JSON. An API or argument error can also fail the command without a report. Use `plan` or `move --dry-run` to collect a report regardless of blockers.
 
-A namespace flag gives a subset of the node. Use `--all-namespaces` for a whole-node inventory. The bare `evacuate worker-01` syntax still targets registered Docker workloads. A native `node/` request without `--dry-run` fails before any operation. Live `move pod/` commands still require the supervised lab's journal and namespace.
+A namespace flag gives a subset of the node. Use `--all-namespaces` for a whole-node inventory. The bare `evacuate worker-01` syntax still targets registered Docker workloads. Without the explicit [`--native-lab` request profile](requests.md), a native `node/` request requires `--dry-run` and live `move pod/` commands still require the supervised lab's journal and namespace.
 
 The JSON fixes the observed subject, workers, controllers, Pod UIDs, matching Services and budgets, replica revisions, claim bindings and attachment state. It omits Pod manifests, environment values, credentials and CSI handles. A zero exit from a plan or preview means the inventory was read. A zero exit from a check also means the planner found no blockers in the visible data. **Every report has `executable: false`.** Inspect `requirements`, `blockers`, and the per-Pod and per-volume results. A successful list cannot reserve scheduler capacity, an eviction slot, a provider lease or an uninterrupted client path. Independent API reads can race a rollout. A missing object or denied API request can fail the entire inventory.
 

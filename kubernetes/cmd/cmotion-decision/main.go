@@ -17,6 +17,7 @@ import (
 	"github.com/Blueteam-au/cMotion/internal/migration"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/cristatus"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/csifence"
+	"github.com/Blueteam-au/cMotion/kubernetes/internal/nativejob"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/plan"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/postexit"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/tasktree"
@@ -51,8 +52,10 @@ type owner struct {
 	SessionService                   sessionService        `json:",omitzero"`
 }
 type ledger struct {
-	Submitting  string           `json:",omitempty"`
-	PostExit    *postexit.Permit `json:",omitempty"`
+	Request     *request           `json:",omitempty"`
+	Requests    []nativejob.Object `json:",omitempty"`
+	Submitting  string             `json:",omitempty"`
+	PostExit    *postexit.Permit   `json:",omitempty"`
 	Namespace   string
 	Owners      map[string]owner
 	Seen        map[string]bool
@@ -155,6 +158,9 @@ func (l *ledger) record(next json.RawMessage) error {
 		previous.Session != n.Before.Session || !previous.Group.continues(n.Group)) {
 		return errors.New("process or write history changed between moves")
 	}
+	if err := l.recordRequest(n); err != nil {
+		return err
+	}
 	if e := l.active(); e != nil {
 		if err := e.advance(n); err != nil {
 			return err
@@ -190,8 +196,9 @@ func (l *ledger) record(next json.RawMessage) error {
 func run(args []string, in io.Reader, out io.Writer) error {
 	observing := len(args) == 2 && (args[0] == "record" || args[0] == "evacuate" || postexit.Enabled && args[0] == "after-exit")
 	addressed := len(args) == 3 && (args[0] == "recover" || args[0] == "witness-eviction" || args[0] == "prepare-pod" || args[0] == "audit-service") && txID.MatchString(args[2])
-	if !observing && !addressed || !filepath.IsAbs(args[1]) {
-		return errors.New("expected record DIR, evacuate DIR, prepare-pod DIR TX, audit-service DIR TX, recover DIR TX or witness-eviction DIR TX")
+	requesting := len(args) == 3 && (args[0] == "start-request" || args[0] == "finish-request") && nativejob.ValidName(args[2])
+	if !observing && !addressed && !requesting || !filepath.IsAbs(args[1]) {
+		return errors.New("expected record DIR, evacuate DIR, start-request DIR NAME, finish-request DIR NAME, prepare-pod DIR TX, audit-service DIR TX, recover DIR TX or witness-eviction DIR TX")
 	}
 	dir := args[1]
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -209,7 +216,7 @@ func run(args []string, in io.Reader, out io.Writer) error {
 	var l ledger
 	data, err := os.ReadFile(path)
 	if err == nil {
-		if err = json.Unmarshal(data, &l); err != nil || len(l.Current) == 0 || l.Namespace == "" {
+		if err = json.Unmarshal(data, &l); err != nil || !l.hasHistory() {
 			return errors.New("invalid ownership journal")
 		}
 	} else if !os.IsNotExist(err) {
@@ -245,6 +252,20 @@ func run(args []string, in io.Reader, out io.Writer) error {
 	data, err = io.ReadAll(io.LimitReader(in, max+1))
 	if err != nil || len(data) > max {
 		return errors.New("invalid journal size")
+	}
+	if requesting {
+		var j nativejob.Object
+		if json.Unmarshal(data, &j) != nil || !j.Valid() || args[2] != j.Metadata.Name {
+			return errRequest
+		}
+		progress, err := l.requestTransition(j, args[0] == "finish-request")
+		if err != nil {
+			return err
+		}
+		if err = migration.SaveJournal(path, l); err != nil {
+			return err
+		}
+		return json.NewEncoder(out).Encode(progress)
 	}
 	if args[0] == "after-exit" {
 		evidence, err := postexit.Decode[postexit.Evidence](data)

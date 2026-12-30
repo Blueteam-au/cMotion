@@ -1,0 +1,119 @@
+# Optional, disposable K3s executor only. Omitted from deploy/install.yaml.
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: nativemigrations.cmotion.blueteam.au
+spec:
+  group: cmotion.blueteam.au
+  names:
+    kind: NativeMigration
+    plural: nativemigrations
+    singular: nativemigration
+  scope: Namespaced
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      subresources:
+        status: {}
+      additionalPrinterColumns:
+        - name: Action
+          type: string
+          jsonPath: .spec.action
+        - name: Subject
+          type: string
+          jsonPath: .spec.subject.name
+        - name: To
+          type: string
+          jsonPath: .spec.destination.name
+        - name: Phase
+          type: string
+          jsonPath: .status.phase
+        - name: Moved
+          type: integer
+          jsonPath: .status.completed
+        - name: Verified
+          type: boolean
+          jsonPath: .status.continuityVerified
+      schema:
+        openAPIV3Schema:
+          type: object
+          required: [spec]
+          x-kubernetes-validations:
+            - rule: "!has(oldSelf.status) || (has(self.status) && (oldSelf.status.phase == 'Running' || self.status == oldSelf.status))"
+              message: A terminal native result cannot be changed or removed.
+            - rule: "!has(self.status) || self.status.continuityVerified == (self.status.phase == 'Committed')"
+              message: Only a committed migration may report continuity.
+            - rule: "!has(self.status) || self.status.evacuationClear == (self.status.phase == 'Committed' && self.spec.action == 'Evacuate')"
+              message: Only a committed evacuation may report clearance.
+            - rule: "!has(self.status) || self.status.phase != 'Committed' || self.status.completed == size(self.spec.members)"
+              message: A committed migration must account for every member.
+          properties:
+            spec:
+              type: object
+              x-kubernetes-validations:
+                - rule: self == oldSelf
+                  message: A native migration cannot change its subject or scope.
+              required: [action, namespaceUID, runtimeClassUID, subject, source, destination, members, includeVolumes]
+              properties:
+                action: {type: string, enum: [Move, Evacuate]}
+                namespaceUID: &uid
+                  type: string
+                  pattern: '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+                  maxLength: 36
+                runtimeClassUID: *uid
+                subject:
+                  type: object
+                  required: [kind, name, uid]
+                  properties:
+                    kind: {type: string, enum: [Pod, Deployment, StatefulSet, Node]}
+                    name: &name
+                      type: string
+                      minLength: 1
+                      maxLength: 253
+                    uid: *uid
+                source: &node
+                  type: object
+                  required: [name, uid]
+                  properties:
+                    name: {type: string, enum: [worker-a, worker-b]}
+                    uid: *uid
+                destination: *node
+                includeVolumes: {type: boolean}
+                members:
+                  type: array
+                  minItems: 1
+                  maxItems: 16
+                  items:
+                    type: object
+                    required: [name, uid]
+                    properties:
+                      name: *name
+                      uid: *uid
+                      claimUID: *uid
+                      volumeUID: *uid
+                      targetClaimUID: *uid
+                      targetVolumeUID: *uid
+            status:
+              type: object
+              required: [observedGeneration, phase, completed, continuityVerified, evacuationClear]
+              x-kubernetes-validations:
+                - rule: "self.completed == (has(self.moves) ? size(self.moves) : 0)"
+                  message: Move receipts must match the reported count.
+              properties:
+                observedGeneration: {type: integer, enum: [1]}
+                phase: {type: string, maxLength: 16, enum: [Running, Committed, Refused, RolledBack, Blocked]}
+                completed: {type: integer, minimum: 0, maximum: 16}
+                continuityVerified: {type: boolean}
+                evacuationClear: {type: boolean}
+                moves:
+                  type: array
+                  maxItems: 16
+                  items:
+                    type: object
+                    required: [sourceUID, destinationUID, holdMillis, durationMillis]
+                    properties:
+                      sourceUID: *uid
+                      destinationUID: *uid
+                      holdMillis: {type: integer, minimum: 1}
+                      durationMillis: {type: integer, minimum: 1}

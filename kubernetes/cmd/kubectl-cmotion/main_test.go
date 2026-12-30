@@ -292,3 +292,30 @@ func TestNodeRuntimeEvidenceScope(t *testing.T) {
 		}
 	}
 }
+
+func TestOptInNativeRequest(t *testing.T) {
+	for _, args := range []string{
+		"move pod/cache -n motion-runtime --to worker-b --native-lab",
+		"move deployment/frontend --namespace=motion-runtime --to worker-a --wait=false --native-lab",
+		"move statefulset/db -n motion-runtime --to worker-a --native-lab --include-volumes --dry-run",
+		"evacuate node/worker-b --all-namespaces --to worker-a --native-lab --wait=false",
+	} {
+		o, err := parse(strings.Fields(args))
+		if err != nil || !o.nativeLab || o.inspect != nil || o.client.Namespace != "motion-runtime" {
+			t.Fatalf("invalid %s %v", args, err)
+		}
+	}
+	for _, args := range []string{
+		"move pod/cache", "move pod/cache -n default", "move pod/cache -n motion-runtime --profile balanced",
+		"move deployment/app -n motion-runtime --max-pause-ms 50", "move pod/cache -n motion-runtime --audit-admission",
+		"move pod/cache -n motion-runtime --journal /tmp/authority", "move demo -n motion-runtime",
+		"move pod/ -n motion-runtime", "check pod/test -n motion-runtime", "plan node/worker-b --all-namespaces",
+		"evacuate node/worker-a --all-namespaces", "evacuate node/worker-b -n motion-runtime",
+		"evacuate node/worker-b --all-namespaces -n motion-runtime", "evacuate worker-b --all-namespaces",
+		"move pod/a -n motion-runtime --cri-evidence -", "move pod/a -n motion-runtime --all-namespaces",
+	} {
+		if _, err := parse(strings.Fields(args + " --native-lab --to worker-a")); err == nil {
+			t.Fatalf("accepted %s", args)
+		}
+	}
+}

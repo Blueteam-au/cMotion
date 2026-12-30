@@ -1,0 +1,110 @@
+# Optional disposable cluster. Scope the two API clients separately.
+# Cluster-wide list is needed to prove evacuation and account for aliases.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: cmotion-requester
+  namespace: motion-runtime
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: cmotion-reporter
+  namespace: motion-runtime
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: cmotion-lab-observer
+rules:
+  - apiGroups: [""]
+    resources: [namespaces]
+    resourceNames: [motion-runtime]
+    verbs: [get]
+  - apiGroups: [node.k8s.io]
+    resources: [runtimeclasses]
+    resourceNames: [cmotion]
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [nodes]
+    resourceNames: [worker-a, worker-b]
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [pods, services, persistentvolumeclaims]
+    verbs: [list]
+  - apiGroups: [""]
+    resources: [persistentvolumes]
+    verbs: [get, list]
+  - apiGroups: [apps]
+    resources: [deployments, replicasets, statefulsets, daemonsets]
+    verbs: [list]
+  - apiGroups: [discovery.k8s.io]
+    resources: [endpointslices]
+    verbs: [list]
+  - apiGroups: [policy]
+    resources: [poddisruptionbudgets]
+    verbs: [list]
+  - apiGroups: [storage.k8s.io]
+    resources: [csinodes, csidrivers, volumeattachments]
+    verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: cmotion-lab-observer
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: cmotion-lab-observer
+subjects:
+  - {kind: ServiceAccount, name: cmotion-requester, namespace: motion-runtime}
+  - {kind: ServiceAccount, name: cmotion-reporter, namespace: motion-runtime}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: cmotion-requester
+  namespace: motion-runtime
+rules:
+  - apiGroups: [cmotion.blueteam.au]
+    resources: [nativemigrations]
+    verbs: [create, get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: cmotion-reporter
+  namespace: motion-runtime
+rules:
+  - apiGroups: [cmotion.blueteam.au]
+    resources: [nativemigrations]
+    verbs: [get]
+  - apiGroups: [cmotion.blueteam.au]
+    resources: [nativemigrations/status]
+    verbs: [get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: cmotion-requester
+  namespace: motion-runtime
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: cmotion-requester
+subjects:
+  - {kind: ServiceAccount, name: cmotion-requester, namespace: motion-runtime}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: cmotion-reporter
+  namespace: motion-runtime
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: cmotion-reporter
+subjects:
+  - {kind: ServiceAccount, name: cmotion-reporter, namespace: motion-runtime}

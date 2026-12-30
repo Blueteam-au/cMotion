@@ -40,6 +40,10 @@ The [plugin](../internal/plan/node_runtime.go) checks the Node UID, boot, contai
 
 The optional [journal check](../cmd/cmotion-decision/evacuation.go) requires a strictly newer observation on each queue read after the first checked inventory. Inactive records are counted while other workloads are moving. At final clearance even a NotReady sandbox or an exited container blocks the runtime check. This conservative policy can require waiting for kubelet garbage collection. Some retained workloads can keep old records indefinitely. Never delete a sandbox or force garbage collection to make a check pass.
 
+The first journaled runtime check records the UID of each retained DaemonSet Pod and its controller. A driver replacement blocks clearance even when the Pod and container counts remain the same. A replacement under the same Pod UID also changes the runtime task identity. In the NFS qualification run, the independent checker compares the exact sandbox and each of the three task IDs at every observation.
+
+For a [NativeMigration](requests.md) evacuation the coordinator checks the all-namespace API inventory again after the final journal update and before publishing success. It requires the original driver identities and refuses extra Pod, volume or EndpointSlice references. The runtime sample and the API reads remain separate in time. Once published, status describes the completed checks. A later maintenance decision requires fresh evidence.
+
 ## Diagnosing a refusal
 
 Check `evacuation.runtime`. Look for `unmatchedObservations`, `conflictingPods` or `createdOrUnknownContainers` first. Inspect the source with the node administrator and repeat the complete collection after kubelet has reconciled. If only `notReadySandboxes` or `exitedContainers` remain, allow normal cleanup and take a new sample. Missing `evacuation.runtime` means no runtime audit took place. A successful command can still report blockers.

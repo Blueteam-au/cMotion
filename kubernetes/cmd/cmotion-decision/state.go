@@ -14,6 +14,7 @@ import (
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/csifence"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/csistatus"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/mountstate"
+	"github.com/Blueteam-au/cMotion/kubernetes/internal/nativejob"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/plan"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/tasktree"
 )
@@ -84,8 +85,10 @@ type layer struct {
 	PageBytes                                int64
 }
 type state struct {
-	LiveTemplate *templateReceipt `json:",omitempty"`
-	ClaimState   *plan.ClaimState `json:",omitempty"`
+	NativeRequest *nativejob.Scope `json:"nativeRequest,omitempty"`
+	HoldMs        float64          `json:"holdMs,omitempty"`
+	LiveTemplate  *templateReceipt `json:",omitempty"`
+	ClaimState    *plan.ClaimState `json:",omitempty"`
 	podRetirement
 	executionLayout
 	restoreControl

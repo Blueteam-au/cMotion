@@ -39,6 +39,7 @@ native-lab:
 native-runtime:
 	go build -trimpath -buildvcs=false -o bin/native-runtime/kubectl-cmotion ./kubernetes/cmd/kubectl-cmotion
 	go build -trimpath -buildvcs=false -o bin/native-runtime/cmotion-decision ./kubernetes/cmd/cmotion-decision
+	go build -trimpath -buildvcs=false -o bin/native-runtime/cmotion-request ./kubernetes/cmd/cmotion-request
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(NATIVE_ARCH) go build -trimpath -buildvcs=false -o bin/native-runtime/linux-$(NATIVE_ARCH)/cmotion-runc ./kubernetes/cmd/cmotion-runc
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(NATIVE_ARCH) go build -trimpath -buildvcs=false -o bin/native-runtime/linux-$(NATIVE_ARCH)/cmotion-gate ./kubernetes/cmd/cmotion-gate
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(NATIVE_ARCH) go build -trimpath -buildvcs=false -o bin/native-runtime/linux-$(NATIVE_ARCH)/cmotion-replica ./kubernetes/cmd/cmotion-replica
