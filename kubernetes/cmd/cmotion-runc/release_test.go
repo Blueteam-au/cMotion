@@ -102,3 +102,29 @@ func TestReleaseRefusal(t *testing.T) {
 		})
 	}
 }
+
+func TestControllerReleaseProfile(t *testing.T) {
+	_, _, input := releaseFixture(t)
+	input.Replica, input.DirectCRI = true, true
+	input.Target.Pod, input.Target.Image, input.Target.ConfigDigest = "store-0", redisImage, strings.Repeat("d", 64)
+	if err := input.validate(input.Target); err != nil {
+		t.Fatal(err)
+	}
+	for _, edit := range []func(*ticket){
+		func(t *ticket) { t.Replica = false },
+		func(t *ticket) { t.Target.Pod = "unrelated" },
+		func(t *ticket) { t.Transfer = "" },
+		func(t *ticket) { t.DirectCRI = false },
+		func(t *ticket) { t.Target.Image = "changed" },
+		func(t *ticket) { t.Target.ConfigDigest = "" },
+		func(t *ticket) { t.Target.CSI = true },
+		func(t *ticket) { t.Target.SystemdCgroup = true },
+		func(t *ticket) { t.DirtyPages = true },
+	} {
+		bad := input
+		edit(&bad)
+		if bad.validate(bad.Target) == nil {
+			t.Fatal("unqualified replica transfer")
+		}
+	}
+}

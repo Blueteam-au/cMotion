@@ -147,3 +147,46 @@ func TestServiceIsolation(t *testing.T) {
 		t.Fatal("changed stage identity")
 	}
 }
+
+func TestReplicaReleaseRequiresEvictionAndAdmission(t *testing.T) {
+	s := retirementTrial()
+	s.RuntimeFirst = true
+	s.OriginalConfig = &configuration{UID: "config", Version: "1", Digest: tx, Files: 2, Immutable: true}
+	s.Profile.ConfigDigest = tx
+	if !s.initialSelection() {
+		t.Fatal("refused controller profile")
+	}
+	s.Phase = "Restoring"
+	s.FreezingConfig, s.ReservedConfig, s.RestoreConfig = s.OriginalConfig, s.OriginalConfig, s.OriginalConfig
+	s.SourceRetired = true
+	s.Retirement = &retirement{Method: "cri", UID: s.Source.UID, ID: s.Source.ID, UntilGoneMS: 300, StopMS: 150}
+	s.Candidate.UID, s.Candidate.ID = dst.UID, dst.ID
+	s.Control.ServiceAccountUID, s.Control.WebhookUID, s.Control.WebhookVersion = creatorUID, webhookUID, "12"
+	s.Admitted = admittedPod{UID: dst.UID, Marker: "controller:" + creatorUID + ":" + s.Tx, Closed: true}
+	s.AdmissionPreview = "preview:" + creatorUID + ":" + s.Tx
+	s.Rounds = []layer{{}, {}, {Layer: "final", Digest: src.ID}}
+	n := s
+	n.Phase = "Commit"
+	n.Release = &runtimeRelease{dst.UID, dst.ID, s.Tx, src.ID}
+	if !s.isolatedBeforeRestore() || !s.checkRelease(n) {
+		t.Fatal("missing gated release")
+	}
+	for _, edit := range []func(*state){
+		func(s *state) { s.Admitted.Marker = s.AdmissionPreview },
+		func(s *state) { s.Admitted.UID = "other" },
+		func(s *state) { s.Admitted.Closed = false },
+		func(s *state) { s.Retirement = nil },
+		func(s *state) { s.SourceRetired = false },
+		func(s *state) { s.RetirementMode = "kubelet" },
+		func(s *state) { s.Storage = "nfs" },
+		func(s *state) { s.OriginalConfig = nil },
+		func(s *state) { s.RestoreConfig = nil },
+		func(s *state) { s.Phase = "SandboxReady" },
+	} {
+		altered := s
+		edit(&altered)
+		if altered.isolatedBeforeRestore() || altered.checkRelease(n) {
+			t.Fatal("lost replica fence")
+		}
+	}
+}

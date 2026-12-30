@@ -23,6 +23,7 @@ import (
 const redisImage = "docker.io/library/redis@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2"
 
 type ticket struct {
+	Replica    bool             `json:"replica,omitempty"`
 	DirtyPages bool             `json:"dirtyPages,omitempty"`
 	DirectCRI  bool             `json:"directCRI,omitempty"`
 	Tree       tasktree.Receipt `json:"tree,omitzero"`
@@ -46,10 +47,17 @@ func (t ticket) validate(actual profile) error {
 	if t.DirectCRI && t.Transfer == "" {
 		return errors.New("direct observation requires a transfer ticket")
 	}
+	// A replica has a readiness gate and a pinned immutable ConfigMap.
+	// Retain the original, disjoint contract for an isolated standalone Pod.
+	if t.Replica && (!t.DirectCRI || actual.SystemdCgroup || actual.Image != redisImage ||
+		actual.Container != "redis" || actual.ConfigDigest == "" ||
+		!strings.HasPrefix(actual.Pod, "web-") && actual.Pod != "store-0" && actual.Pod != "store-1") {
+		return errors.New("unqualified controller transfer")
+	}
 	if t.Transfer != "" && (!idPattern.MatchString(t.Transfer) || t.Tree != (tasktree.Receipt{}) ||
-		t.SessionIP != "" || actual.CSI || actual.LocalPV != "" || actual.ConfigDigest != "" ||
+		t.SessionIP != "" || actual.CSI || actual.LocalPV != "" || (actual.ConfigDigest != "") != t.Replica ||
 		actual.QoS != "Burstable" || actual.Container != "redis" && actual.Container != "memcached") {
-		return errors.New("unqualified standalone transfer")
+		return errors.New("unqualified transfer")
 	}
 	if actual.ConfigDigest != "" && (!idPattern.MatchString(actual.ConfigDigest) || actual.Container != "redis" ||
 		t.SessionIP != "" || t.Tree != (tasktree.Receipt{})) {

@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"slices"
 
+	"github.com/Blueteam-au/cMotion/kubernetes/internal/admission"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/tasktree"
 )
 
@@ -23,8 +24,23 @@ const routeLabel = "cmotion.blueteam.au/route"
 
 type runtimeRelease struct{ UID, ID, Tx, Digest string }
 
+// The imported controller fixture keeps its readiness gate throughout
+// validation. Concurrent runtime observation never grants Service readiness.
+func (s state) replicaProfile() bool {
+	return s.RetirementMode == "cri" && s.retirementProfile() && s.validConfig() && !s.ServiceIsolation
+}
+
+func (s state) replicaPermit() bool {
+	return s.Phase == "Restoring" && s.replicaProfile() && s.sealedConfig() && s.SourceRetired &&
+		s.Retirement != nil && s.Retirement.UID == s.Source.UID && s.Retirement.ID == s.Source.ID &&
+		s.Admitted.Closed && s.Admitted.UID == s.Candidate.UID && s.Admitted.UID != "" && s.Admitted.Marker != "" &&
+		admission.ValidIdentities(s.Control.ServiceAccountUID, s.Control.WebhookUID, s.Control.WebhookVersion) &&
+		s.Admitted.Marker == admission.Marker(s.Control.ServiceAccountUID, s.Tx, false) &&
+		s.AdmissionPreview == admission.Marker(s.Control.ServiceAccountUID, s.Tx, true)
+}
+
 func (s state) initialSelection() bool {
-	return s.Release == nil && (!s.RuntimeFirst || s.ServiceIsolation) &&
+	return s.Release == nil && (!s.RuntimeFirst || s.ServiceIsolation || s.replicaProfile()) &&
 		s.ReservedRoute == nil && s.RestoreRoute == nil && s.VerifiedRoute == nil && s.PublishingRoute == nil &&
 		s.ActiveRoute == nil && s.FinalRoute == nil && (!s.ServiceIsolation ||
 		s.Kind == "Pod" && s.Storage == "none" && s.Source.IP != "" && s.Source.QoS == "Burstable" &&
@@ -63,7 +79,7 @@ func (s state) selectionMatches(o *selection, phase string) bool {
 }
 
 func (s state) isolatedBeforeRestore() bool {
-	return s.Release == nil && (!s.RuntimeFirst || s.ServiceIsolation) &&
+	return s.Release == nil && (!s.RuntimeFirst || s.ServiceIsolation || s.replicaPermit()) &&
 		s.selectionMatches(s.ReservedRoute, "Reserved") && s.selectionMatches(s.RestoreRoute, "Restoring")
 }
 
@@ -74,7 +90,7 @@ func (s state) checkRelease(n state) bool {
 	if !s.RuntimeFirst || n.Phase != "Commit" {
 		return reflect.DeepEqual(s.Release, n.Release)
 	}
-	return s.ServiceIsolation && s.Release == nil && n.Release != nil && len(s.Rounds) == 3 &&
+	return (s.ServiceIsolation || s.replicaPermit()) && s.Release == nil && n.Release != nil && len(s.Rounds) == 3 &&
 		*n.Release == (runtimeRelease{s.Candidate.UID, s.Candidate.ID, s.Tx, s.Rounds[2].Digest})
 }
 
