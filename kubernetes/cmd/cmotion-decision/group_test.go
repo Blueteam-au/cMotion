@@ -70,7 +70,7 @@ func TestBothProcessesRequired(t *testing.T) {
 		func(s *state) { s.Group.Destination.Image = "changed" },
 		func(s *state) { s.Group.Destination.ID = s.Group.Source.ID },
 		func(s *state) { s.Group.Destination.IP = "changed" },
-		func(s *state) { s.Rounds = []layer{{"initial", tx, 23}} },
+		func(s *state) { s.Rounds = []layer{{Layer: "initial", Digest: tx, Bytes: 23}} },
 	} {
 		bad, copy := n, peer
 		bad.Group = &copy

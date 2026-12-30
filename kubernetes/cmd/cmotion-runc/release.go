@@ -76,7 +76,7 @@ func (r release) install(base string, t ticket) error {
 			return errRelease
 		}
 	}
-	if sum, err := digest(image); err != nil || sum != r.Digest {
+	if sum, err := checkpointDigest(image, t.DirtyPages); err != nil || sum != r.Digest {
 		return errRelease
 	}
 	raw, err := json.Marshal(r)

@@ -21,17 +21,21 @@ import (
 )
 
 type ticket struct {
-	DirectCRI bool             `json:"directCRI,omitempty"`
-	Tree      tasktree.Receipt `json:"tree,omitzero"`
-	Target    profile          `json:"target"`
-	SourceUID string           `json:"sourceUID"`
-	SessionIP string           `json:"sessionIP,omitempty"`
-	Transfer  string           `json:"transfer,omitempty"`
+	DirtyPages bool             `json:"dirtyPages,omitempty"`
+	DirectCRI  bool             `json:"directCRI,omitempty"`
+	Tree       tasktree.Receipt `json:"tree,omitzero"`
+	Target     profile          `json:"target"`
+	SourceUID  string           `json:"sourceUID"`
+	SessionIP  string           `json:"sessionIP,omitempty"`
+	Transfer   string           `json:"transfer,omitempty"`
 }
 
 func (t ticket) validate(actual profile) error {
 	if !uidPattern.MatchString(t.SourceUID) || t.SourceUID == actual.UID || t.Target != actual {
 		return errors.New("missing or mismatched source identity or destination OCI contract")
+	}
+	if t.DirtyPages && (t.Tree != (tasktree.Receipt{}) || t.SessionIP != "" || actual.CSI || actual.LocalPV != "" || actual.ConfigDigest != "" || actual.Container != "redis" && actual.Container != "memcached") {
+		return errors.New("pre-dumps require a qualified memory-only process")
 	}
 	if t.DirectCRI && t.Transfer == "" {
 		return errors.New("direct observation requires a transfer ticket")
@@ -120,7 +124,7 @@ func run(args []string) error {
 		}
 		return json.NewEncoder(os.Stdout).Encode(p)
 	}
-	if len(args) == 3 && (args[0] == "cmotion-send" || args[0] == "cmotion-receive") {
+	if len(args) == 3 && slices.Contains([]string{"cmotion-send", "cmotion-receive", "cmotion-send-tracked", "cmotion-receive-tracked"}, args[0]) {
 		return transfer(args[0], args[1], args[2], os.Stdin, os.Stdout)
 	}
 	n, err := shimOperation(args)
@@ -209,7 +213,7 @@ func (s spec) create(id string, globals, options []string, t ticket) error {
 		if _, err := os.Stat(filepath.Join(d, "cancel")); !errors.Is(err, os.ErrNotExist) {
 			return errors.New("restore cancelled")
 		}
-		err := verifySeal(d)
+		err := verifyCheckpoint(d, t.DirtyPages)
 		if err == nil {
 			break
 		}
@@ -362,7 +366,9 @@ func (s spec) checkCredentials(fields map[string]string) error {
 
 // Hash an unambiguous sorted sequence of (name, length, bytes). Images are
 // private node inputs. Never follow links or accept device files.
-func digest(dir string) (string, error) {
+func digest(dir string) (string, error) { return flatDigest(dir, false) }
+
+func flatDigest(dir string, skipParent bool) (string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return "", err
@@ -370,6 +376,9 @@ func digest(dir string) (string, error) {
 	h := sha256.New()
 	inventory := false
 	for _, e := range entries {
+		if skipParent && e.Name() == "parent" {
+			continue
+		}
 		info, err := e.Info()
 		if err != nil || !info.Mode().IsRegular() {
 			return "", errors.New("unexpected checkpoint entry")

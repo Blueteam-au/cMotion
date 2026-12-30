@@ -73,10 +73,13 @@ func (p progress) socketDigest(endpoint string, fd int64) string {
 }
 
 type layer struct {
-	Layer, Digest string
-	Bytes         int64
+	Layer, Digest        string
+	Bytes                int64
+	Method, ParentDigest string
+	PageBytes            int64
 }
 type state struct {
+	DirtyPages bool
 	localJournal
 	MountScope                                                    *mountScope
 	MountChecks                                                   map[string][]mountstate.Receipt
@@ -240,7 +243,7 @@ func (s state) recovery() (string, error) {
 // endpoint on this decision. It still needs a normal gated Commit.
 func (s state) inspectable() bool {
 	c := s.Candidate
-	if !s.isolatedBeforeRestore() {
+	if !s.isolatedBeforeRestore() || !s.validTracking() {
 		return false
 	}
 	if !s.sealedConfig() || s.Group != nil || s.DirectTCP || s.VerificationGated || s.RouteVerified ||
@@ -263,7 +266,40 @@ func (s state) inspectable() bool {
 	return s.Source.Container != "postgres" || s.AttachedDatabase == s.FrozenDatabase && txID.MatchString(s.AttachedDatabase)
 }
 
+// Bind each incremental round to the preceding verified image. Keep the
+// full-image protocol separate, including when inspecting a lost response.
+func (s state) validTracking() bool {
+	if s.DirtyPages && (s.Storage != "none" || s.DirectTCP || s.Group != nil || s.Profile.ConfigDigest != "" ||
+		s.SourceRuntime.Tree != (tasktree.Receipt{}) || s.Source.Container != "redis" && s.Source.Container != "memcached") {
+		return false
+	}
+	if len(s.Rounds) > 3 {
+		return false
+	}
+	parent := ""
+	seen := map[string]bool{}
+	for i, r := range s.Rounds {
+		if !s.DirtyPages {
+			if r.Method != "" || r.ParentDigest != "" || r.PageBytes != 0 {
+				return false
+			}
+			continue
+		}
+		if r.Method != []string{"pre-dump", "pre-dump", "incremental"}[i] || r.Layer != []string{"initial", "delta", "final"}[i] ||
+			r.ParentDigest != parent || !txID.MatchString(r.Digest) || seen[r.Digest] || r.PageBytes <= 0 || r.PageBytes > 24<<20 ||
+			r.PageBytes%4096 != 0 || r.Bytes < 0 || r.Bytes == 0 && i != 1 {
+			return false
+		}
+		seen[r.Digest] = true
+		parent = r.Digest
+	}
+	return true
+}
+
 func (s state) start() error {
+	if !s.validTracking() {
+		return errors.New("unsupported incremental checkpoint profile")
+	}
 	if !s.initialLocal() {
 		return errors.New("invalid local bindings or source directory identity")
 	}
@@ -420,6 +456,9 @@ func (s state) checkCSI(n state) error {
 }
 
 func (s state) advance(n state) error {
+	if n.DirtyPages != s.DirtyPages || !n.validTracking() {
+		return errors.New("changed pre-copy mode or invalid CRIU ancestry")
+	}
 	if !s.checkLocal(n) {
 		return errors.New("unverified local replica, reservation or handoff")
 	}
@@ -492,7 +531,7 @@ func (s state) advance(n state) error {
 		return errors.New("missing local replica delta")
 	}
 	for i, r := range n.Rounds {
-		if r.Layer != []string{"initial", "delta", "final"}[i] || !txID.MatchString(r.Digest) || r.Bytes <= 0 {
+		if r.Layer != []string{"initial", "delta", "final"}[i] || !txID.MatchString(r.Digest) || r.Bytes <= 0 && !n.DirtyPages {
 			return errors.New("unverified memory layer")
 		}
 		if n.Storage == "local" && !n.localReceipt(i) {

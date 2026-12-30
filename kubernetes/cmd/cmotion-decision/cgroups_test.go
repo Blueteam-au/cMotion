@@ -14,7 +14,7 @@ func TestCgroupDriverPinned(t *testing.T) {
 	}
 	n := s
 	n.Phase = "Copying"
-	n.Rounds = []layer{{"initial", tx, 1}}
+	n.Rounds = []layer{{Layer: "initial", Digest: tx, Bytes: 1}}
 	if err := s.advance(n); err != nil {
 		t.Fatal(err)
 	}

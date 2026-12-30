@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strings"
 
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/native"
 )
@@ -29,15 +31,33 @@ func transfer(op, tx, round string, in io.Reader, out io.Writer) error {
 // runc stores stdio bindings separately from CRIU images. Include them in
 // each sealed layer and keep CRIU logs in a different work directory.
 func layer(base, op, round string, in io.Reader, out io.Writer) error {
-	previous, ok := map[string]string{"initial": "", "delta": "initial", "final": "delta"}[round]
-	if !ok {
+	index := slices.Index(rounds[:], round)
+	if index < 0 {
 		return errors.New("invalid checkpoint round")
 	}
 	dir := filepath.Join(base, round)
 	tx := filepath.Base(base)
+	op, tracked := strings.CutSuffix(op, "-tracked")
+	onlyPages := tracked && index < 2
+	wire := round
+	if tracked {
+		wire = "tracked-" + round
+	}
+	seal := func(path string, source bool) (trackedReceipt, error) {
+		if tracked {
+			return trackedSeal(path, index, source)
+		}
+		sum, err := digest(path)
+		return trackedReceipt{receipt: receipt{Digest: sum}}, err
+	}
 	var prior map[string][]byte
-	if previous != "" {
-		_, blocks, _, err := native.Capture(filepath.Join(base, previous), nil)
+	var previous string
+	if index > 0 {
+		previous = filepath.Join(base, rounds[index-1])
+		if info, err := os.Lstat(previous); err != nil || !info.IsDir() {
+			return errChain
+		}
+		_, blocks, _, err := native.Capture(previous, nil)
 		if err != nil {
 			return err
 		}
@@ -45,20 +65,30 @@ func layer(base, op, round string, in io.Reader, out io.Writer) error {
 	}
 	switch op {
 	case "cmotion-send":
+		if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
+			return errChain
+		}
 		im, _, sent, err := native.Capture(dir, prior)
 		if err != nil {
 			return err
 		}
-		fds, err := os.ReadFile(filepath.Join(dir, "descriptors.json"))
+		var fds []byte
+		if !onlyPages {
+			path := filepath.Join(dir, "descriptors.json")
+			if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() || info.Size() > 1024 {
+				return errors.New("invalid stdio descriptors file")
+			}
+			fds, err = os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+		}
+		proof, err := seal(dir, true)
 		if err != nil {
 			return err
 		}
-		sum, err := digest(dir)
-		if err != nil {
-			return err
-		}
-		return native.Send(out, native.Message{Op: round, Tx: tx, Image: im, Descriptors: fds,
-			Bytes: sent + int64(len(fds)), ImageDigest: sum})
+		return native.Send(out, native.Message{Op: wire, Tx: tx, Image: im, Descriptors: fds,
+			Bytes: sent + int64(len(fds)), ImageDigest: proof.Digest})
 	case "cmotion-receive":
 		m, err := native.Receive(in)
 		if err != nil {
@@ -71,9 +101,12 @@ func layer(base, op, round string, in io.Reader, out io.Writer) error {
 			return errors.New("trailing checkpoint data or incomplete stream close")
 		}
 		var descriptors []string
-		if m.Tx != tx || m.Op != round || m.Image == nil || !idPattern.MatchString(m.ImageDigest) ||
-			len(m.Descriptors) > 1024 || json.Unmarshal(m.Descriptors, &descriptors) != nil || len(descriptors) != 3 ||
-			descriptors[0] != "/dev/null" || !pipe.MatchString(descriptors[1]) || !pipe.MatchString(descriptors[2]) {
+		validFDs := len(m.Descriptors) == 0
+		if !onlyPages {
+			validFDs = len(m.Descriptors) <= 1024 && json.Unmarshal(m.Descriptors, &descriptors) == nil && len(descriptors) == 3 &&
+				descriptors[0] == "/dev/null" && pipe.MatchString(descriptors[1]) && pipe.MatchString(descriptors[2])
+		}
+		if m.Tx != tx || m.Op != wire || m.Image == nil || !idPattern.MatchString(m.ImageDigest) || !validFDs {
 			return errors.New("unexpected OCI layer or stdio descriptors")
 		}
 		tmp, err := os.MkdirTemp(base, "receive-")
@@ -81,7 +114,11 @@ func layer(base, op, round string, in io.Reader, out io.Writer) error {
 			return err
 		}
 		defer os.RemoveAll(tmp)
-		installed, err := m.Image.Install(tmp, prior)
+		install := m.Image.Install
+		if onlyPages {
+			install = m.Image.InstallPreDump
+		}
+		installed, err := install(tmp, prior)
 		if err != nil {
 			return err
 		}
@@ -95,17 +132,28 @@ func layer(base, op, round string, in io.Reader, out io.Writer) error {
 		if count != m.Bytes {
 			return errors.New("checkpoint transfer length mismatch")
 		}
-		if err = os.WriteFile(filepath.Join(tmp, "descriptors.json"), m.Descriptors, 0600); err != nil {
-			return err
+		if !onlyPages {
+			if err = os.WriteFile(filepath.Join(tmp, "descriptors.json"), m.Descriptors, 0600); err != nil {
+				return err
+			}
 		}
-		sum, err := digest(tmp)
-		if err != nil || sum != m.ImageDigest {
+		if tracked {
+			if err = installParent(tmp, previous, index); err != nil {
+				return err
+			}
+		}
+		proof, err := seal(tmp, false)
+		if err != nil || proof.Digest != m.ImageDigest {
 			return errors.New("checkpoint verification failed")
 		}
 		if err = os.Rename(tmp, dir); err != nil {
 			return err
 		}
-		return json.NewEncoder(out).Encode(receipt{m.Bytes, sum})
+		proof.Bytes = m.Bytes
+		if tracked {
+			return json.NewEncoder(out).Encode(proof)
+		}
+		return json.NewEncoder(out).Encode(proof.receipt)
 	}
 	return fmt.Errorf("unsupported transfer operation %q", op)
 }

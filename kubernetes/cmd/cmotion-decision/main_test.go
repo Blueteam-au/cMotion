@@ -40,7 +40,7 @@ func TestCommitEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, label := range []string{"initial", "delta"} {
-		transition(t, &s, "Copying", func(n *state) { n.Rounds = append(n.Rounds, layer{label, tx, 12}) })
+		transition(t, &s, "Copying", func(n *state) { n.Rounds = append(n.Rounds, layer{Layer: label, Digest: tx, Bytes: 12}) })
 	}
 	transition(t, &s, "Reserved", func(n *state) { n.Candidate.Name = dst.Name; n.Candidate.UID = dst.UID })
 	transition(t, &s, "SandboxReady", func(n *state) { n.Candidate.ID = dst.ID })
@@ -50,7 +50,7 @@ func TestCommitEvidence(t *testing.T) {
 		n.Before = witness{RunID: strings.Repeat("e", 40), Count: n.Held.Count, Chain: n.Held.Chain, Hostname: "original"}
 	})
 	transition(t, &s, "Paused", nil)
-	transition(t, &s, "Frozen", func(n *state) { n.Rounds = append(n.Rounds, layer{"final", tx, 7}) })
+	transition(t, &s, "Frozen", func(n *state) { n.Rounds = append(n.Rounds, layer{Layer: "final", Digest: tx, Bytes: 7}) })
 	transition(t, &s, "Restoring", nil)
 	if action, err := s.recovery(); err != nil || action != "inspect-restore" || !slices.Equal(s.next(), []string{"Commit"}) {
 		t.Fatal("unconfirmed runtime must only be inspected", action, err)

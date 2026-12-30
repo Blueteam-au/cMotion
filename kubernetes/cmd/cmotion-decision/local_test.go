@@ -22,7 +22,7 @@ func diskPass(t *testing.T, s *state, round string) {
 	if err := json.Unmarshal(data, &d); err != nil {
 		t.Fatal(err)
 	}
-	s.Rounds = append(s.Rounds, layer{round, tx, 7})
+	s.Rounds = append(s.Rounds, layer{Layer: round, Digest: tx, Bytes: 7})
 	s.DiskCopies = append(s.DiskCopies, d)
 }
 

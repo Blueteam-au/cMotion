@@ -95,7 +95,7 @@ func (s state) checkGroup(n state) error {
 		return errors.New("changed group identity, route, retirement or transfer")
 	}
 	for i, r := range g.Rounds {
-		if r.Layer != n.Rounds[i].Layer || !txID.MatchString(r.Digest) || r.Bytes < 1 {
+		if r.Method != "" || r.ParentDigest != "" || r.PageBytes != 0 || r.Layer != n.Rounds[i].Layer || !txID.MatchString(r.Digest) || r.Bytes < 1 {
 			return errors.New("missing second container image")
 		}
 	}

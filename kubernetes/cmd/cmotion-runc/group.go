@@ -28,7 +28,7 @@ func (s spec) reservation(raw []byte) (*reservation, error) {
 	for i, t := range g.Tickets {
 		p := t.Target
 		if p.UID != s.uid || p.Pod != s.name || p.Container != []string{"memcached", "redis"}[i] ||
-			p.CSI || p.LocalPV != "" || t.SessionIP != "" || t.Transfer != "" || t.Tree != (tasktree.Receipt{}) || !ocistatus.Pinned(p.Image) ||
+			t.DirtyPages || p.CSI || p.LocalPV != "" || t.SessionIP != "" || t.Transfer != "" || t.Tree != (tasktree.Receipt{}) || !ocistatus.Pinned(p.Image) ||
 			!idPattern.MatchString(p.Digest) || t.validate(p) != nil || t.SourceUID != g.Tickets[0].SourceUID {
 			return nil, errors.New("incorrect member in Pod reservation")
 		}
@@ -57,12 +57,14 @@ func (s spec) ticket() (ticket, error) {
 	return t, err
 }
 
-func verifySeal(d string) error {
+func verifySeal(d string) error { return verifyCheckpoint(d, false) }
+
+func verifyCheckpoint(d string, tracked bool) error {
 	seal, err := os.ReadFile(filepath.Join(d, "digest"))
 	if err != nil {
 		return err
 	}
-	sum, err := digest(filepath.Join(d, "images"))
+	sum, err := checkpointDigest(filepath.Join(d, "images"), tracked)
 	if err != nil || sum != strings.TrimSpace(string(seal)) {
 		return errors.New("checkpoint digest mismatch")
 	}

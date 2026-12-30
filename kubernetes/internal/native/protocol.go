@@ -191,6 +191,27 @@ func Capture(dir string, previous map[string][]byte) (*Image, map[string][]byte,
 }
 
 func (im *Image) Install(dir string, previous map[string][]byte) (map[string][]byte, error) {
+	return im.install(dir, previous, false)
+}
+
+// InstallPreDump accepts only the three memory images observed for one
+// process in a private PID namespace. It cannot install a restorable tree.
+// Full checkpoint consumers always require pstree.img through Install.
+func (im *Image) InstallPreDump(dir string, previous map[string][]byte) (map[string][]byte, error) {
+	if im == nil || len(im.Files) != 3 {
+		return nil, errors.New("expected a single-process CRIU pre-dump")
+	}
+	for _, f := range im.Files {
+		switch f.Name {
+		case "inventory.img", "pages-1.img", "pagemap-1.img":
+		default:
+			return nil, errors.New("unexpected memory image")
+		}
+	}
+	return im.install(dir, previous, true)
+}
+
+func (im *Image) install(dir string, previous map[string][]byte, memoryOnly bool) (map[string][]byte, error) {
 	if im == nil || len(im.Files) > 512 {
 		return nil, errors.New("invalid image")
 	}
@@ -227,7 +248,7 @@ func (im *Image) Install(dir string, previous map[string][]byte) (map[string][]b
 			return nil, errors.New("checkpoint readback failed")
 		}
 	}
-	if !seen["inventory.img"] || !seen["pstree.img"] {
+	if !seen["inventory.img"] || !memoryOnly && !seen["pstree.img"] {
 		return nil, errors.New("incomplete checkpoint")
 	}
 	return next, nil
