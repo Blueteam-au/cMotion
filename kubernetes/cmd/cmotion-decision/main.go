@@ -28,6 +28,7 @@ type owner struct {
 	Control                          *control           `json:",omitempty"`
 	Pool                             service            `json:",omitzero"`
 	Tree                             tasktree.Receipt   `json:",omitzero"`
+	Placement                        *placementReceipt  `json:",omitempty"`
 	Policy                           *workloadPolicy    `json:",omitempty"`
 	Group                            *groupOwner        `json:",omitempty"`
 	Task                             task
@@ -110,7 +111,7 @@ func (l *ledger) record(next json.RawMessage) error {
 			previous.Task != n.Source || previous.SystemdCgroup != n.SourceRuntime.SystemdCgroup || previous.CRI != n.SourceRuntime.CRI.Identity || previous.Service != n.Service || previous.Kind != n.Kind ||
 			!reflect.DeepEqual(previous.Config, n.OriginalConfig) ||
 			!reflect.DeepEqual(previous.Control, n.Control) || previous.Pool != n.pool() ||
-			!reflect.DeepEqual(previous.Policy, n.OriginalPolicy) || previous.Tree != n.SourceRuntime.Tree ||
+			!reflect.DeepEqual(previous.Placement, n.OriginalPlacement) || !reflect.DeepEqual(previous.Policy, n.OriginalPolicy) || previous.Tree != n.SourceRuntime.Tree ||
 			previous.Storage != n.Storage || n.Kind != "Pod" && previous.SubjectUID != n.SubjectUID ||
 			!reflect.DeepEqual(n.ShareSource, previous.Share) || !reflect.DeepEqual(n.CSISource, previous.Publication) || n.DirectTCP != (previous.Session != "") ||
 			n.SessionService != previous.SessionService || !previous.Group.matches(n.Group)) {
@@ -148,7 +149,7 @@ func (l *ledger) record(next json.RawMessage) error {
 		}
 		l.Owners[n.App] = owner{Routes: n.sourceBinding(), SystemdCgroup: n.SourceRuntime.SystemdCgroup, CRI: identity, Task: current, Service: n.Service, Control: n.Control, Pool: n.pool(), Kind: n.Kind, SubjectUID: n.SubjectUID,
 			Storage: n.Storage, RunID: n.Before.RunID, Writes: n.Resumed.Count, Publication: publication, Share: share,
-			Session: n.Before.Session, SessionService: n.SessionService, Group: n.groupOwner(), Policy: n.OriginalPolicy,
+			Session: n.Before.Session, SessionService: n.SessionService, Group: n.groupOwner(), Policy: n.OriginalPolicy, Placement: n.OriginalPlacement,
 			Tree: n.SourceRuntime.Tree, Config: n.OriginalConfig}
 	}
 	l.Current = next

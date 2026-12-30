@@ -19,10 +19,10 @@ type reader interface {
 // Options has no journal, approval or force switch. A namespace-scoped
 // inventory must never be confused with a whole-node evacuation.
 type Options struct {
-	EBS                                                 *EBSEvidence
-	CRI                                                 []cristatus.Receipt
-	Resource, Namespace, To                             string
-	AllNamespaces, Snapshots, AuditVolumes, AuditRoutes bool
+	EBS                                                                 *EBSEvidence
+	CRI                                                                 []cristatus.Receipt
+	Resource, Namespace, To                                             string
+	AllNamespaces, Snapshots, AuditVolumes, AuditRoutes, AuditPlacement bool
 }
 
 var label = regexp.MustCompile("^[a-z0-9]([-a-z0-9]*[a-z0-9])?$")
@@ -128,24 +128,25 @@ type containerStatus struct {
 type pod struct {
 	Metadata meta
 	Spec     struct {
-		SecurityContext                                                 struct{ RunAsUser, RunAsGroup *int64 }
-		SetHostnameAsFQDN                                               bool
-		Overhead                                                        map[string]string
-		Resources                                                       struct{ Requests map[string]string }
-		NodeName, RestartPolicy, RuntimeClassName, SchedulerName        string
-		NodeSelector                                                    map[string]string
-		HostNetwork, HostPID, HostIPC, ShareProcessNamespace            bool
-		Containers, InitContainers                                      []container
-		EphemeralContainers, SchedulingGates, TopologySpreadConstraints []any
-		ReadinessGates                                                  []struct{ ConditionType string }
-		Volumes                                                         []volume
-		Tolerations                                                     []struct {
+		SecurityContext                                          struct{ RunAsUser, RunAsGroup *int64 }
+		SetHostnameAsFQDN                                        bool
+		Overhead                                                 map[string]string
+		Resources                                                struct{ Requests map[string]string }
+		NodeName, RestartPolicy, RuntimeClassName, SchedulerName string
+		NodeSelector                                             map[string]string
+		HostNetwork, HostPID, HostIPC, ShareProcessNamespace     bool
+		Containers, InitContainers                               []container
+		EphemeralContainers, SchedulingGates                     []any
+		TopologySpreadConstraints                                []spreadConstraint
+		ReadinessGates                                           []struct{ ConditionType string }
+		Volumes                                                  []volume
+		Tolerations                                              []struct {
 			Key, Value, Operator, Effect string
 			TolerationSeconds            *int64
 		}
 		Affinity struct {
 			NodeAffinity                 struct{ RequiredDuringSchedulingIgnoredDuringExecution *terms }
-			PodAffinity, PodAntiAffinity any
+			PodAffinity, PodAntiAffinity *podAffinity
 		}
 	}
 	Status struct {
@@ -208,6 +209,7 @@ type node struct {
 	}
 }
 type inventory struct {
+	topology *topologyInventory
 	routes   *routeIndex
 	evidence runtimeEvidence
 	Options
@@ -231,8 +233,11 @@ func get(ctx context.Context, k reader, kind, name string, dest any) error {
 
 func list[T any](ctx context.Context, k reader, all bool, resource string, dest *[]T) error {
 	var l struct {
-		Metadata struct{ Continue string }
-		Items    []T
+		Metadata struct {
+			Continue           string
+			RemainingItemCount int64
+		}
+		Items []T
 	}
 	args := []string{"get", resource}
 	if all {
@@ -241,7 +246,7 @@ func list[T any](ctx context.Context, k reader, all bool, resource string, dest 
 	if err := k.Resource(ctx, nil, &l, args...); err != nil {
 		return fmt.Errorf("inventory %s: %w", resource, err)
 	}
-	if l.Items == nil || l.Metadata.Continue != "" {
+	if l.Items == nil || l.Metadata.Continue != "" || l.Metadata.RemainingItemCount != 0 {
 		return fmt.Errorf("inventory %s: missing or incomplete list", resource)
 	}
 	*dest = l.Items
@@ -259,7 +264,11 @@ func Inspect(ctx context.Context, k reader, o Options) (Report, error) {
 	}
 	i := inventory{Options: o, nodes: map[string]node{}}
 	kind, name, _ := strings.Cut(o.Resource, "/")
-	if err := list(ctx, k, o.AllNamespaces, "pods", &i.pods); err != nil {
+	if o.AuditPlacement {
+		if err := i.readTopology(ctx, k); err != nil {
+			return Report{}, err
+		}
+	} else if err := list(ctx, k, o.AllNamespaces, "pods", &i.pods); err != nil {
 		return Report{}, err
 	}
 	needRS, needSets, needDaemons := kind == "deployment", kind == "statefulset", false
@@ -318,7 +327,20 @@ func Inspect(ctx context.Context, k reader, o Options) (Report, error) {
 			names = append(names, n)
 		}
 	}
+	if i.topology != nil {
+		for _, p := range selected {
+			if migrating(p) {
+				i.topology.moving[p.Metadata.UID] = true
+			}
+		}
+	}
 	for _, n := range names {
+		if i.topology != nil {
+			if _, ok := i.nodes[n]; !ok {
+				return Report{}, fmt.Errorf("missing node identity for %s", n)
+			}
+			continue
+		}
 		var v node
 		if err := get(ctx, k, "nodes", n, &v); err != nil {
 			return Report{}, err

@@ -150,7 +150,11 @@ func units(x *big.Rat) string {
 
 func (i inventory) capacity(r *Report, selected []pod) {
 	var resident, incoming []pod
-	for _, p := range i.pods {
+	pods := i.pods
+	if i.topology != nil {
+		pods = i.topology.pods
+	}
+	for _, p := range pods {
 		if p.Spec.NodeName == i.To && p.Status.Phase != "Succeeded" && p.Status.Phase != "Failed" {
 			resident = append(resident, p)
 		}

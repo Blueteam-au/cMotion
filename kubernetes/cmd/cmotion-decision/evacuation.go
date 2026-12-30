@@ -131,6 +131,9 @@ func (e evacuation) validate(l *ledger, r plan.Report) error {
 			return errors.New("unregistered or repeated evacuation owner")
 		}
 		seen[m.App] = true
+		if !o.Placement.matchesQueue(e, r.PlacementAudited) {
+			return errors.New("missing placement audit or changed worker identity")
+		}
 		if index < e.Completed {
 			if !l.Seen[m.Tx] || m.DestinationUID != o.Task.UID || o.Task.Node != e.To {
 				return errors.New("committed evacuation owner changed")
@@ -146,7 +149,7 @@ func (e evacuation) validate(l *ledger, r plan.Report) error {
 		delete(remaining, m.SourceUID)
 		// All pending UIDs have a recorded owner. Only an original
 		// lab pin may be replaced, after checking every other constraint.
-		if p.NodeFit != plan.SourceHostname {
+		if p.NodeFit != plan.SourceHostname || !o.Placement.matchesRow(p.Placement) {
 			return errors.New("destination constraints or recorded placement pin changed")
 		}
 		if !o.matchesInputs(p) {

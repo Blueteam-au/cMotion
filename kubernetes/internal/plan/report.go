@@ -23,18 +23,19 @@ func ref(kind string, m meta) Identity {
 }
 
 type Report struct {
-	RoutesAudited  bool              `json:"routesAudited,omitempty"`
-	Evacuation     *Evacuation       `json:"evacuation,omitempty"`
-	DriverCapacity []DriverCapacity  `json:"driverCapacity,omitempty"`
-	Capacity       []Capacity        `json:"capacity,omitempty"`
-	Scope          string            `json:"scope"`
-	Subject        Identity          `json:"subject"`
-	Destination    Identity          `json:"destination"`
-	Allocatable    map[string]string `json:"destinationAllocatable"`
-	Executable     bool              `json:"executable"`
-	Requirements   []string          `json:"requirements"`
-	Blockers       []string          `json:"blockers,omitempty"`
-	Pods           []PodPlan         `json:"pods"`
+	PlacementAudited bool              `json:"placementAudited,omitempty"`
+	RoutesAudited    bool              `json:"routesAudited,omitempty"`
+	Evacuation       *Evacuation       `json:"evacuation,omitempty"`
+	DriverCapacity   []DriverCapacity  `json:"driverCapacity,omitempty"`
+	Capacity         []Capacity        `json:"capacity,omitempty"`
+	Scope            string            `json:"scope"`
+	Subject          Identity          `json:"subject"`
+	Destination      Identity          `json:"destination"`
+	Allocatable      map[string]string `json:"destinationAllocatable"`
+	Executable       bool              `json:"executable"`
+	Requirements     []string          `json:"requirements"`
+	Blockers         []string          `json:"blockers,omitempty"`
+	Pods             []PodPlan         `json:"pods"`
 }
 
 // InventoryClear describes one cordoned, all-namespace observation. It is
@@ -95,6 +96,7 @@ type ContainerPlan struct {
 }
 
 type PodPlan struct {
+	Placement  *PlacementAudit `json:"placement,omitempty"`
 	Routes     *RoutePlan      `json:"routes,omitempty"`
 	QoSClass   string          `json:"qosClass,omitempty"`
 	NodeFit    NodeFit         `json:"nodeFit,omitempty"`
@@ -123,7 +125,7 @@ func (r *PodPlan) block(s string) {
 
 func (i inventory) report(selected []pod, kind, name string) (Report, error) {
 	dst := i.nodes[i.To]
-	r := Report{RoutesAudited: i.AuditRoutes, Scope: i.Namespace, Destination: ref("Node", dst.Metadata), Allocatable: dst.Status.Allocatable, Pods: []PodPlan{},
+	r := Report{PlacementAudited: i.topology != nil, RoutesAudited: i.AuditRoutes, Scope: i.Namespace, Destination: ref("Node", dst.Metadata), Allocatable: dst.Status.Allocatable, Pods: []PodPlan{},
 		Requirements: []string{
 			"inspection only, with no runtime or storage handoff authorized",
 			"revalidate identities, scheduler capacity, placement, admission and disruption budgets before each move",
@@ -171,6 +173,9 @@ func (i inventory) report(selected []pod, kind, name string) (Report, error) {
 		if len(v.Blockers) > 0 {
 			r.Blockers = append(r.Blockers, fmt.Sprintf("%s/%s has blockers", v.Namespace, v.Name))
 		}
+	}
+	if i.topology != nil {
+		r.Requirements = append(r.Requirements, "cross-namespace placement assumes unchanged labels and serial moves. Recheck the admitted spec and require a real scheduler binding")
 	}
 	if i.AuditRoutes {
 		r.Requirements = append(r.Requirements, "probe each live traffic path and rule out direct clients, stale connections and consumers outside the selected EndpointSlice scope")

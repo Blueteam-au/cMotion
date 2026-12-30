@@ -97,6 +97,7 @@ type state struct {
 	TreeProbeBefore, TreeProbeAfter                                progress
 	FrozenDatabase, AttachedDatabase                               string
 	OriginalPolicy, ReservedPolicy, ReadyPolicy, PublishedPolicy   *workloadPolicy
+	OriginalPlacement, EvictionPlacement                           *placementReceipt
 	Group                                                          *group
 	SourceRuntime, DestinationRuntime                              process
 	App, Kind, Namespace, SubjectUID, Tx, Phase, Target, Storage   string

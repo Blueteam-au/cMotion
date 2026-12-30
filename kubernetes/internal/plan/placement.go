@@ -94,6 +94,20 @@ func accepts(t *terms, n node) bool {
 	return false
 }
 
+// The scheduler includes nodes with a finite NoExecute toleration for
+// spread. For the actual destination require a durable toleration.
+func tolerates(p *pod, key, value, effect string, durable bool) bool {
+	for _, t := range p.Spec.Tolerations {
+		if t.Effect != "" && t.Effect != effect || t.Key != "" && t.Key != key || durable && effect == "NoExecute" && t.TolerationSeconds != nil {
+			continue
+		}
+		if t.Operator == "Exists" || (t.Operator == "Equal" || t.Operator == "") && t.Key == key && t.Value == value {
+			return true
+		}
+	}
+	return false
+}
+
 func (i inventory) placement(p pod, r *PodPlan) {
 	from, to := i.nodes[r.From], i.nodes[i.To]
 	info := to.Status.NodeInfo
@@ -121,7 +135,9 @@ func (i inventory) placement(p pod, r *PodPlan) {
 		}
 		r.block("node selector or required node affinity excludes the destination")
 	}
-	if s.Affinity.PodAffinity != nil || s.Affinity.PodAntiAffinity != nil || len(s.TopologySpreadConstraints) > 0 {
+	if i.topology != nil {
+		i.auditTopology(p, r)
+	} else if s.Affinity.PodAffinity != nil || s.Affinity.PodAntiAffinity != nil || len(s.TopologySpreadConstraints) > 0 {
 		r.NodeFit = NodeBlocked
 		r.block("Pod affinity or topology spread requires scheduler evaluation")
 	}
@@ -129,17 +145,7 @@ func (i inventory) placement(p pod, r *PodPlan) {
 		if taint.Effect == "PreferNoSchedule" {
 			continue
 		}
-		ok := false
-		for _, t := range s.Tolerations {
-			if t.Effect != "" && t.Effect != taint.Effect || t.Key != "" && t.Key != taint.Key || taint.Effect == "NoExecute" && t.TolerationSeconds != nil {
-				continue
-			}
-			if t.Operator == "Exists" || (t.Operator == "Equal" || t.Operator == "") && t.Key == taint.Key && t.Value == taint.Value {
-				ok = true
-				break
-			}
-		}
-		if !ok {
+		if !tolerates(&p, taint.Key, taint.Value, taint.Effect, true) {
 			r.NodeFit = NodeBlocked
 			r.block("untolerated destination taint: " + taint.Key)
 		}
