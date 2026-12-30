@@ -77,6 +77,8 @@ CMOTION_SRC="$PWD" PEERS=1 LOCAL_PVC=1 ../cMotion-testing/tests/runtime/vm.sh /t
 CMOTION_SRC="$PWD" PEERS=1 LOCAL_PVC=1 POLICY=1 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-policy
 CMOTION_SRC="$PWD" ATTACH=1 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-disk
 CMOTION_SRC="$PWD" TREE=1 ATTACH=1 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-tree
+CMOTION_SRC="$PWD" POSTGRES=1 ATTACH=1 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-sql
+CMOTION_SRC="$PWD" POSTGRES=1 ATTACH=1 ACCESS_MODE=ReadWriteOncePod ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-sql-rwop
 CMOTION_SRC="$PWD" ATTACH=1 ACCESS_MODE=ReadWriteOncePod ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-disk-rwop
 CMOTION_SRC="$PWD" DIRECT=1 ROUNDS=2 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-socket
 CMOTION_SRC="$PWD" DIRECT=service ROUNDS=2 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-service
@@ -93,6 +95,8 @@ Use `GROUP=regular` or `GROUP=sidecar` by itself to exercise [two processes in o
 Use `POLICY=1` to exercise [TCP readiness and scheduling rules](architecture.md#preserving-readiness-and-placement). It is incompatible with the direct connection and multiple-container exercises. The runner changes only its disposable cluster. It needs permission to reject new SYN packets in the private Pod network namespace during capture.
 
 Use Go 1.26 or later for the optional [process tree](architecture.md#multiple-processes-in-one-container) trial. `TREE=1` keeps a shell as PID 1 and runs the unmodified Redis server as a child. The adapter refuses tree observation on an older toolchain or a non-Linux runtime. Check pidfd support, process states, cgroup v2 membership and executable digests if this trial is refused.
+
+Use Go 1.26 or later and `POSTGRES=1 ATTACH=1` for the [PostgreSQL session](architecture.md#postgresql-session-on-a-statefulset) test. It initializes a disposable database and keeps one SQL session open across both changes of owner. The test uses trust authentication on the private link. Never supply an existing data directory or expose the Service outside the two guests.
 
 Only the private VM runner may initialize its new guest disks. Never invoke `vm-init` directly. The wrapper launches both machines, checks their distinct boot IDs and tears them down on exit. The two VMs share host hardware. Testing different CPUs, independent physical networks and storage-provider partitions remains necessary.
 
@@ -112,5 +116,6 @@ Read the [design and compatibility matrix](architecture.md) and [validation repo
 | The CSI Pod cannot propagate mounts | Verify the disposable worker's private kubelet mount is shared. Do not change the workstation mount table |
 | The virtual disk remains detached or a CSI RPC stalls | Inspect the exact attachment UID, worker registration, permitted owner, driver logs, guest mount tables and hypervisor state. Never replay an unknown hot-unplug or force attachment |
 | Restore cannot reopen a file | Compare the mount, client ACL, export identity mapping, file owner, write access, checksum and offset. Never open both workers for concurrent writes |
+| Database tree or file evidence differs | Check for outstanding SQL clients, changes in process membership and extra image volumes. The only writable data mount must be the verified ordinal PVC at `/var/lib/postgresql/data`. Do not initialize a second database or bypass the hash check |
 | A budget denies eviction | Keep the original writer fenced until the source UID, absence of a serving candidate and unchanged data are verified. Never use force deletion |
 | The controller lost a response | Treat the result as unknown. A repeat of the last API call may create a second owner. Use the recorded decision and the proven recovery boundaries only |

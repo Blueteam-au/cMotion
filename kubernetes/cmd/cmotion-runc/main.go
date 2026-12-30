@@ -31,7 +31,11 @@ func (t ticket) validate(actual profile) error {
 	if !uidPattern.MatchString(t.SourceUID) || t.SourceUID == actual.UID || t.Target != actual {
 		return errors.New("missing or mismatched source identity or destination OCI contract")
 	}
-	if t.Tree != (tasktree.Receipt{}) && (!treeSupported || !t.Tree.Valid() || t.SessionIP != "" || actual.Container != "redis") {
+	if actual.Container == "postgres" && (!actual.CSI || t.Tree.Count != 7) {
+		return errors.New("database requires its complete process tree and attached filesystem")
+	}
+	if t.Tree != (tasktree.Receipt{}) && (!treeSupported || !t.Tree.Valid() || t.SessionIP != "" ||
+		actual.Container != "redis" && actual.Container != "postgres") {
 		return errors.New("unsupported process tree or omitted task identity")
 	}
 	if t.SessionIP != "" && (t.SessionIP != "10.80.2.21" && t.SessionIP != "10.42.250.21" ||

@@ -127,6 +127,38 @@ func TestProcessTreeReservation(t *testing.T) {
 	}
 }
 
+func TestDatabaseNeedsAttachedTree(t *testing.T) {
+	const home = "/var/lib/postgresql/data"
+	raw := strings.Replace(bundle(dstUID), `"server"`, `"postgres"`, 1)
+	p, err := contract(strings.Replace(raw, `"/data"`, `"`+home+`"`, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{
+		raw,
+		strings.Replace(bundle(dstUID), `"/data"`, `"`+home+`"`, 1),
+		strings.Replace(strings.Replace(raw, `"/data"`, `"`+home+`"`, 1),
+			"volumes/kubernetes.io~csi/disk/mount", "volumes/kubernetes.io~local-volume/cmotion-worker-a", 1),
+	} {
+		if _, err := contract(bad); err == nil {
+			t.Fatal("unqualified database mount")
+		}
+	}
+	tc := ticket{SourceUID: srcUID, Target: p, Tree: tasktree.Receipt{Count: 7, Digest: strings.Repeat("a", 64)}}
+	if (tc.validate(p) == nil) != treeSupported {
+		t.Fatal("unexpected database capability")
+	}
+	tc.Tree.Count = 6
+	if tc.validate(p) == nil {
+		t.Fatal("partial server tree")
+	}
+	tc.Tree.Count = 7
+	tc.Target.CSI = false
+	if tc.validate(tc.Target) == nil {
+		t.Fatal("missing CSI mount")
+	}
+}
+
 func TestNoFallback(t *testing.T) {
 	for _, bad := range [][]string{
 		{"run", "id"}, {"create", "--bundle", "/tmp", "id"},

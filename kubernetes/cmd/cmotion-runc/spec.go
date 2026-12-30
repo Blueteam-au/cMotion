@@ -237,11 +237,14 @@ func (s spec) fingerprint(id string) (profile, error) {
 			if src != root+"/io.containerd.grpc.v1.cri/sandboxes/"+s.sandbox+"/"+filepath.Base(dest) {
 				return profile{}, errors.New("unexpected sandbox mount")
 			}
-		case "/data":
+		case "/data", "/var/lib/postgresql/data":
+			if (container == "postgres") != (dest == "/var/lib/postgresql/data") || csi || localPV != "" {
+				return profile{}, errors.New("unexpected or repeated data mount")
+			}
 			// Only these two dedicated local volumes may change PV name.
 			// The destination ticket pins the new, separately verified PV.
 			localDir := podDir + "volumes/kubernetes.io~local-volume/"
-			if src == localDir+"cmotion-worker-a" || src == localDir+"cmotion-worker-b" {
+			if container != "postgres" && (src == localDir+"cmotion-worker-a" || src == localDir+"cmotion-worker-b") {
 				localPV = filepath.Base(src)
 				m["source"] = "volumes/kubernetes.io~local-volume/"
 				continue

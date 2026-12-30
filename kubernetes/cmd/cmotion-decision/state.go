@@ -48,13 +48,15 @@ func (s sessionService) target() string {
 }
 
 type witness struct {
-	AppPID                                int `json:",omitempty"`
+	BackendPID, PostmasterUS              int64 `json:",omitempty"`
+	AppPID                                int   `json:",omitempty"`
 	RunID, Chain, StorageSHA256, Hostname string
 	Count, FD, Offset                     int64
 	Session, SocketPeer                   string
 	SocketFD                              int64
 }
 type progress struct {
+	DatabaseToken                        string `json:",omitempty"`
 	Count                                int64
 	Chain                                string
 	DirectName, DirectAddr, DirectTarget string
@@ -73,6 +75,8 @@ type layer struct {
 	Bytes         int64
 }
 type state struct {
+	TreeProbeBefore, TreeProbeAfter                                progress
+	FrozenDatabase, AttachedDatabase                               string
 	OriginalPolicy, ReservedPolicy, ReadyPolicy, PublishedPolicy   *workloadPolicy
 	Group                                                          *group
 	SourceRuntime, DestinationRuntime                              process
@@ -191,11 +195,15 @@ func (s state) recovery() (string, error) {
 }
 
 func (s state) start() error {
+	if !s.initialDatabase() {
+		return errors.New("unverified database identity or storage")
+	}
 	if s.DestinationRuntime.Tree != (tasktree.Receipt{}) || s.Before.AppPID != 0 || s.After.AppPID != 0 {
 		return errors.New("premature process tree observations")
 	}
 	if tree := s.SourceRuntime.Tree; tree != (tasktree.Receipt{}) && (!tree.Valid() || s.DirectTCP ||
-		s.Group != nil || s.Source.Container != "redis" || !txID.MatchString(s.SourceRuntime.Sandbox) || s.SourceRuntime.PID < 2) {
+		s.Group != nil || s.Source.Container != "redis" && s.Source.Container != "postgres" ||
+		!txID.MatchString(s.SourceRuntime.Sandbox) || s.SourceRuntime.PID < 2) {
 		return errors.New("unqualified process tree")
 	}
 	if !s.initialPolicy() {
@@ -312,6 +320,9 @@ func (s state) checkCSI(n state) error {
 }
 
 func (s state) advance(n state) error {
+	if !s.checkDatabase(n) {
+		return errors.New("unverified database session, writes or on-disk image")
+	}
 	if !s.checkTree(n) {
 		return errors.New("unverified process tree or child execution")
 	}
