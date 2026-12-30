@@ -23,6 +23,7 @@ func ref(kind string, m meta) Identity {
 }
 
 type Report struct {
+	RoutesAudited  bool              `json:"routesAudited,omitempty"`
 	Evacuation     *Evacuation       `json:"evacuation,omitempty"`
 	DriverCapacity []DriverCapacity  `json:"driverCapacity,omitempty"`
 	Capacity       []Capacity        `json:"capacity,omitempty"`
@@ -39,6 +40,7 @@ type Report struct {
 // InventoryClear describes one cordoned, all-namespace observation. It is
 // never permission to terminate a worker. DaemonSets can still be serving.
 type Evacuation struct {
+	Routes         *NodeRoutes  `json:"routes,omitempty"`
 	Storage        *NodeStorage `json:"storage,omitempty"`
 	WholeNode      bool         `json:"wholeNode"`
 	Cordoned       bool         `json:"cordoned"`
@@ -62,6 +64,10 @@ func (i inventory) evacuation(name string, rows []PodPlan) *Evacuation {
 		}
 	}
 	e.InventoryClear = e.WholeNode && e.Cordoned && ready(n.Status.Conditions) && n.Metadata.DeletionTimestamp == "" && len(e.Remaining) == 0
+	if i.routes != nil && i.AllNamespaces {
+		e.Routes = i.auditNodeRoutes(name, e.Retained)
+		e.InventoryClear = e.InventoryClear && e.Routes.NoSourceReferences
+	}
 	if i.nodeAudit() {
 		e.Storage = i.audit(name, rows)
 		e.InventoryClear = e.InventoryClear && e.Storage.NoReportedVolumes
@@ -89,6 +95,7 @@ type ContainerPlan struct {
 }
 
 type PodPlan struct {
+	Routes     *RoutePlan      `json:"routes,omitempty"`
 	QoSClass   string          `json:"qosClass,omitempty"`
 	NodeFit    NodeFit         `json:"nodeFit,omitempty"`
 	Containers []ContainerPlan `json:"containers,omitempty"`
@@ -116,7 +123,7 @@ func (r *PodPlan) block(s string) {
 
 func (i inventory) report(selected []pod, kind, name string) (Report, error) {
 	dst := i.nodes[i.To]
-	r := Report{Scope: i.Namespace, Destination: ref("Node", dst.Metadata), Allocatable: dst.Status.Allocatable, Pods: []PodPlan{},
+	r := Report{RoutesAudited: i.AuditRoutes, Scope: i.Namespace, Destination: ref("Node", dst.Metadata), Allocatable: dst.Status.Allocatable, Pods: []PodPlan{},
 		Requirements: []string{
 			"inspection only, with no runtime or storage handoff authorized",
 			"revalidate identities, scheduler capacity, placement, admission and disruption budgets before each move",
@@ -157,10 +164,16 @@ func (i inventory) report(selected []pod, kind, name string) (Report, error) {
 	for _, p := range selected {
 		v := i.assess(p)
 		i.compareEvidence(p, &v)
+		if i.routes != nil {
+			i.routes.compare(p, &v)
+		}
 		r.Pods = append(r.Pods, v)
 		if len(v.Blockers) > 0 {
 			r.Blockers = append(r.Blockers, fmt.Sprintf("%s/%s has blockers", v.Namespace, v.Name))
 		}
+	}
+	if i.AuditRoutes {
+		r.Requirements = append(r.Requirements, "probe each live traffic path and rule out direct clients, stale connections and consumers outside the selected EndpointSlice scope")
 	}
 	if i.EBS != nil {
 		if err := i.checkEBSScope(&r); err != nil {
@@ -178,6 +191,14 @@ func (i inventory) report(selected []pod, kind, name string) (Report, error) {
 	slices.SortFunc(r.Pods, func(a, b PodPlan) int { return strings.Compare(a.Namespace+"/"+a.Name, b.Namespace+"/"+b.Name) })
 	if kind == "node" {
 		r.Evacuation = i.evacuation(name, r.Pods)
+		if routes := r.Evacuation.Routes; routes != nil {
+			if routes.Unmatched > 0 || routes.InvalidNetwork {
+				r.Blockers = append(r.Blockers, "unmatched source endpoints or invalid Node network data")
+			}
+			if routes.RetainedObservations > 0 {
+				r.Blockers = append(r.Blockers, "retained DaemonSets have observed endpoints on the source")
+			}
+		}
 		if a := r.Evacuation.Storage; a == nil {
 			r.Requirements = append(r.Requirements, "use --all-namespaces --audit-volumes to check source attachments during evacuation")
 		} else {

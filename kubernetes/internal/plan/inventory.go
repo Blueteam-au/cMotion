@@ -19,10 +19,10 @@ type reader interface {
 // Options has no journal, approval or force switch. A namespace-scoped
 // inventory must never be confused with a whole-node evacuation.
 type Options struct {
-	EBS                                    *EBSEvidence
-	CRI                                    []cristatus.Receipt
-	Resource, Namespace, To                string
-	AllNamespaces, Snapshots, AuditVolumes bool
+	EBS                                                 *EBSEvidence
+	CRI                                                 []cristatus.Receipt
+	Resource, Namespace, To                             string
+	AllNamespaces, Snapshots, AuditVolumes, AuditRoutes bool
 }
 
 var label = regexp.MustCompile("^[a-z0-9]([-a-z0-9]*[a-z0-9])?$")
@@ -114,7 +114,10 @@ type container struct {
 	}
 	VolumeDevices                                          []any
 	LivenessProbe, Lifecycle, StartupProbe, ReadinessProbe any
-	Ports                                                  []struct{ HostPort int }
+	Ports                                                  []struct {
+		Name, Protocol          string
+		HostPort, ContainerPort int
+	}
 }
 type containerStatus struct {
 	Name, ContainerID, ImageID string
@@ -147,6 +150,7 @@ type pod struct {
 	}
 	Status struct {
 		Phase, PodIP, QoSClass                   string
+		PodIPs                                   []struct{ IP string }
 		Conditions                               []condition
 		ContainerStatuses, InitContainerStatuses []containerStatus
 	}
@@ -178,19 +182,24 @@ type pdb struct {
 type service struct {
 	Metadata meta
 	Spec     struct {
-		ClusterIP                string
-		Selector                 map[string]string
-		PublishNotReadyAddresses bool
+		ClusterIP, Type, SessionAffinity, InternalTrafficPolicy, TrafficDistribution string
+		ClusterIPs, IPFamilies, ExternalIPs                                          []string
+		Ports                                                                        []servicePort
+		Selector                                                                     map[string]string
+		PublishNotReadyAddresses                                                     bool
 	}
 }
 type node struct {
 	Metadata meta
 	Spec     struct {
+		PodCIDR       string
+		PodCIDRs      []string
 		ProviderID    string
 		Unschedulable bool
 		Taints        []struct{ Key, Value, Effect string }
 	}
 	Status struct {
+		Addresses       []struct{ Type, Address string }
 		VolumesAttached []struct{ Name string }
 		VolumesInUse    []string
 		NodeInfo        struct{ Architecture, OperatingSystem, KernelVersion, ContainerRuntimeVersion, KubeletVersion string }
@@ -199,6 +208,7 @@ type node struct {
 	}
 }
 type inventory struct {
+	routes   *routeIndex
 	evidence runtimeEvidence
 	Options
 	pods                                 []pod
@@ -286,6 +296,13 @@ func Inspect(ctx context.Context, k reader, o Options) (Report, error) {
 	}
 	if err := list(ctx, k, o.AllNamespaces, "services", &i.services); err != nil {
 		return Report{}, err
+	}
+	if o.AuditRoutes {
+		var slices []endpointSlice
+		if err := list(ctx, k, o.AllNamespaces, "endpointslices.discovery.k8s.io", &slices); err != nil {
+			return Report{}, err
+		}
+		i.routes = indexRoutes(i.pods, i.services, slices)
 	}
 	names := []string{o.To}
 	if kind == "node" {

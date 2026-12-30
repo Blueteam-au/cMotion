@@ -144,3 +144,17 @@ func TestEvidenceFile(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestRouteAuditScope(t *testing.T) {
+	for _, line := range []string{"check pod/db", "move deployment/web --dry-run", "plan statefulset/db", "evacuate node/a --dry-run"} {
+		o, err := parse(strings.Fields(line + " -n ns --to b --audit-routes"))
+		if err != nil || o.inspect == nil || !o.inspect.AuditRoutes {
+			t.Fatal(line, err)
+		}
+	}
+	for _, line := range []string{"check db", "move pod/db", "move pod/ledger --journal ledger", "evacuate a"} {
+		if _, err := parse(strings.Fields(line + " -n ns --to b --audit-routes")); err == nil {
+			t.Fatal("unexpected route option", line)
+		}
+	}
+}

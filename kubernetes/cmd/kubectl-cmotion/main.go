@@ -34,7 +34,7 @@ type options struct {
 
 func parse(args []string) (options, error) {
 	var o options
-	var all, snapshots, audit bool
+	var all, snapshots, audit, routes bool
 	f := flag.NewFlagSet("kubectl cmotion", flag.ContinueOnError)
 	f.Usage = func() {
 		fmt.Fprintln(f.Output(), `kubectl cmotion check WORKLOAD [--to NODE] [options]
@@ -58,6 +58,7 @@ Use kubectl get motionworkloads,migrations -n cmotion-system for status.`)
 	f.StringVar(&o.evidence, "cri-evidence", "", "compare trusted cmotion-cri JSON receipts from a regular file or - for stdin")
 	f.BoolVar(&all, "all-namespaces", false, "include all namespaces in a node plan")
 	f.BoolVar(&snapshots, "snapshot-classes", false, "also list matching CSI snapshot classes in a plan")
+	f.BoolVar(&routes, "audit-routes", false, "reconcile selector Services with observed Pod endpoints and detect additional EndpointSlice references")
 	f.BoolVar(&audit, "audit-volumes", false, "look for duplicate CSI handles and audit source attachments on whole-node plans")
 	f.BoolVar(&o.volumes, "include-volumes", false, "audit CSI volume aliases in a native check or preview, or include the supervised lab PVCs")
 	f.StringVar(&o.client.Kubeconfig, "kubeconfig", "", "kubeconfig path (defaults to kubectl configuration)")
@@ -112,7 +113,7 @@ Use kubectl get motionworkloads,migrations -n cmotion-system for status.`)
 		if f.NArg() != 0 || o.timeout <= 0 || (o.volumes && !preview) || o.journal != "" || !o.cmd.Wait || o.cmd.Profile != "" || o.cmd.MaxPauseMS != 0 {
 			return o, errors.New("unexpected plan argument or execution option")
 		}
-		o.inspect = &plan.Options{Resource: o.cmd.Name, To: o.cmd.To, AllNamespaces: all, Snapshots: snapshots, AuditVolumes: audit || o.volumes || o.ebsEvidence != ""}
+		o.inspect = &plan.Options{Resource: o.cmd.Name, To: o.cmd.To, AllNamespaces: all, Snapshots: snapshots, AuditRoutes: routes, AuditVolumes: audit || o.volumes || o.ebsEvidence != ""}
 		if explicitNS {
 			o.inspect.Namespace = o.client.Namespace
 		} else if preview {
@@ -125,7 +126,7 @@ Use kubectl get motionworkloads,migrations -n cmotion-system for status.`)
 		}
 		return o, o.inspect.Validate()
 	}
-	if all || snapshots || audit || o.evidence != "" || o.ebsEvidence != "" {
+	if all || snapshots || audit || routes || o.evidence != "" || o.ebsEvidence != "" {
 		return o, errors.New("use inventory options with a native plan, check or dry run")
 	}
 	pod := strings.HasPrefix(o.cmd.Name, "pod/")
