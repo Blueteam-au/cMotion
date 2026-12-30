@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/Blueteam-au/cMotion/kubernetes/internal/cristatus"
 )
 
 type reader interface {
@@ -17,6 +19,7 @@ type reader interface {
 // Options has no journal, approval or force switch. A namespace-scoped
 // inventory must never be confused with a whole-node evacuation.
 type Options struct {
+	CRI                                    []cristatus.Receipt
 	Resource, Namespace, To                string
 	AllNamespaces, Snapshots, AuditVolumes bool
 }
@@ -116,7 +119,7 @@ type containerStatus struct {
 	Name, ContainerID, ImageID string
 	Ready                      bool
 	RestartCount               int
-	State                      struct{ Running *struct{} }
+	State                      struct{ Running *struct{ StartedAt string } }
 }
 type pod struct {
 	Metadata meta
@@ -194,6 +197,7 @@ type node struct {
 	}
 }
 type inventory struct {
+	evidence runtimeEvidence
 	Options
 	pods                                 []pod
 	deployments, replicas, sets, daemons []workload
@@ -301,6 +305,9 @@ func Inspect(ctx context.Context, k reader, o Options) (Report, error) {
 			return Report{}, fmt.Errorf("missing node identity for %s", n)
 		}
 		i.nodes[n] = v
+	}
+	if err := i.prepareEvidence(ctx, k, selected); err != nil {
+		return Report{}, err
 	}
 	if err := i.readStorage(ctx, k, selected); err != nil {
 		return Report{}, err

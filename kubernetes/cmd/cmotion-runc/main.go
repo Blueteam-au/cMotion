@@ -21,6 +21,7 @@ import (
 )
 
 type ticket struct {
+	DirectCRI bool             `json:"directCRI,omitempty"`
 	Tree      tasktree.Receipt `json:"tree,omitzero"`
 	Target    profile          `json:"target"`
 	SourceUID string           `json:"sourceUID"`
@@ -31,6 +32,9 @@ type ticket struct {
 func (t ticket) validate(actual profile) error {
 	if !uidPattern.MatchString(t.SourceUID) || t.SourceUID == actual.UID || t.Target != actual {
 		return errors.New("missing or mismatched source identity or destination OCI contract")
+	}
+	if t.DirectCRI && t.Transfer == "" {
+		return errors.New("direct observation requires a transfer ticket")
 	}
 	if t.Transfer != "" && (!idPattern.MatchString(t.Transfer) || t.Tree != (tasktree.Receipt{}) ||
 		t.SessionIP != "" || actual.CSI || actual.LocalPV != "" || actual.ConfigDigest != "" ||

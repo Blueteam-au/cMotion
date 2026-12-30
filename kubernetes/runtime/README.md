@@ -56,6 +56,34 @@ Kubernetes list permissions expose entire resources to the identity even when th
 
 `fileInputs` describes mounted ConfigMaps, Secrets, projected volumes and downward API files from Pod references alone. It identifies a projected service account token and counts mounts explicitly declared read-only. It omits referenced object names, key names, mount paths and contents. No ConfigMap reads are required by the plugin. Even a simple ConfigMap remains a blocker until a separate verifier checks the immutable object and actual mounted files.
 
+### Compare with containerd on the source worker
+
+The optional [Go CRI client](../cri) can inspect a running container without a runtime change, application hook or Pod exec. It sends only four read RPC types over a local Unix socket. The binary has no daemon, checkpoint or migration command. Access to the socket can control the node. Keep that privilege with the worker administrator. Never mount the socket into a workload or expose it on the network.
+
+Build for the correct Linux CPU. The separate module uses pinned CRI v1 and gRPC dependencies. Keep the accompanying notices with the binary.
+
+```sh
+make check-cri native-cri NATIVE_ARCH=arm64
+kubectl -n sales get pod postgres-0 -o jsonpath='{.metadata.uid}{"\n"}{.spec.nodeName}{"\n"}{range .status.containerStatuses[*]}{.name}{" "}{.containerID}{"\n"}{end}'
+```
+
+On that worker use the full UID and container ID. Transfer only the trusted binary from `bin/native-cri/linux-arm64` and use your normal secure channel for returning the private result. The default socket is `/run/containerd/containerd.sock`. For K3s run the following from the directory containing the binary.
+
+```sh
+umask 077
+./cmotion-cri inspect --socket /run/k3s/containerd/containerd.sock \
+  --pod-uid "$POD_UID" --container-id "$CONTAINER_ID" > observation.json
+```
+
+For a larger inventory, concatenate one object per ordinary running container and native sidecar. Sidecar IDs are in `status.initContainerStatuses`. Omit retained DaemonSets and terminal Pods. Give the plugin a regular file or use `--cri-evidence -` for standard input. The client accepts a bare ID or a `containerd://` ID.
+
+```sh
+kubectl cmotion check pod/postgres-0 -n sales --to worker-02 --cri-evidence observation.json
+kubectl cmotion plan deployment/web -n sales --to worker-02 --cri-evidence - < web.jsonl
+```
+
+A container's `cri` result is `match`, `conflict` or `missing`. Missing or conflicting evidence adds a blocker. Unknown, duplicate, out-of-scope or malformed records fail the read. A named RuntimeClass requires `get` on that `runtimeclasses.node.k8s.io` object. The plugin reports only the comparison. It cannot authenticate the supplied file or establish that its process is still running. A match clears no other blockers. The input limit is 4,096 records and 8 MiB.
+
 ## Run the experiment
 
 Use a trusted Docker engine on a dedicated disposable machine, Go 1.25+, kubectl, Python 3.11+, Bash, curl, shasum and outbound registry access. The companion checkout must include `tests/runtime` from the matching feature branch. Use a new absolute output path for each run.
@@ -94,6 +122,8 @@ CMOTION_SRC="$PWD" LOCAL_API=1 ROUNDS=2 ../cMotion-testing/tests/runtime/vm.sh /
 CMOTION_SRC="$PWD" LOCAL_API=1 SERVICE_ISOLATION=1 ROUNDS=2 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-selection
 CMOTION_SRC="$PWD" LOCAL_API=1 SERVICE_ISOLATION=1 RUNTIME_FIRST=1 ROUNDS=2 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-release
 CMOTION_SRC="$PWD" LOCAL_API=1 SERVICE_ISOLATION=1 RUNTIME_FIRST=1 RESTORE_CRASH=1 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-release-recovery
+CMOTION_SRC="$PWD" DIRECT_CRI=1 LOCAL_API=1 SERVICE_ISOLATION=1 RUNTIME_FIRST=1 RESTORE_CRASH=1 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-cri
+CMOTION_SRC="$PWD" DIRECT_CRI=1 LOCAL_API=1 CSI=0 GROUP=sidecar ../cMotion-testing/tests/runtime/local.sh /tmp/cmotion-cri-sidecar
 CMOTION_SRC="$PWD" EVENTED=1 ROUNDS=2 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-events
 CMOTION_SRC="$PWD" MIXED_QOS=1 TREE=1 ATTACH=1 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-qos
 CMOTION_SRC="$PWD" LOCAL_PVC=1 ROUNDS=2 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-local
@@ -121,6 +151,8 @@ Use `LOCAL_API=1 SERVICE_ISOLATION=1` on the default memory fixtures to exercise
 
 Add `RUNTIME_FIRST=1` to bind the final transfer to the waiting container and verify it in parallel with kubelet readiness. The option applies only to the two isolated standalone Pods. It requires a single-use release receipt. If interrupted, inspect the existing task and receipt. Never replay the release. The read-only route probe can retry before traffic resumes. The client still stops on an ambiguous write.
 
+Use `DIRECT_CRI=1` in either runner to build the optional Go client in the application checkout. This requires access to the pinned Go modules at build time. The worker matches the sandbox and running task to the OCI bundle and kernel. The plugin also compares each source receipt to a separate API read before Preparing. A new trial must use the same observation mode throughout. The guest runner checks the standard CoreDNS container and exercises a wrong Pod UID and a stale start time. No migration is attempted on CoreDNS.
+
 Use `MOUNT_CONFIG=1` to exercise [read-only ConfigMap directories](architecture.md#immutable-configuration-files) with Redis. This excludes group, tree, PostgreSQL and direct socket trials. The private controller reads only the specific synthetic configuration objects. A replaced object, altered link or digest mismatch stops the test even if the application reports the same setting.
 
 Use the [socket tests](architecture.md#preserving-one-redis-connection) on their own. Both use one additional Redis connection and a secondary guest-only address. The Service variant creates an in-cluster observer, a dedicated ClusterIP, an EndpointSlice and a temporary NAT exception for one connection. It also submits a real write while the old and new endpoints are fenced. Connections to arbitrary Pod IPs and ordinary selector-backed Services remain outside this experiment.
@@ -147,6 +179,8 @@ Read the [design and compatibility matrix](architecture.md) and [validation repo
 
 | Observation | Action |
 | --- | --- |
+| The CRI client fails | Check local access to the selected socket, full current UID and ID, containerd CRI v1, runc v2 task metadata, digest, ready sandbox and container stats. Only a Created container can use the brief `--wait-start` wait |
+| The comparison conflicts | Re-read the Pod, container ID, current IP, RuntimeClass handler, image digest, restart count, start time and Node runtime version. Never reuse a file after a restart or replacement |
 | The plan cannot list a resource | Check the verb, API group, namespace and context. Omit snapshot discovery on a cluster without the snapshot CRDs |
 | The runtime cannot create the workload | Check the K3s containerd v3 template, actual bundle directory, shim arguments, digest pin, OCI fingerprint, reservation and Pod UID. A rejected create consumes its ticket |
 | Established connection refused or reset | Check both guest CIDRs, the reserved address and route, CRI sandbox identity and the client port. In Service mode compare the observer's address to the peer in Redis. End the trial on any reset. A redial cannot establish continuity |

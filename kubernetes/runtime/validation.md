@@ -252,6 +252,18 @@ From the restore decision, the eight isolated moves took a median 518.5 ms to ob
 
 The separate recovery run verified 13,294 writes and eight commits, with a median hold of 3,905.6 ms. It inspected three running replacements after controller loss in Restoring, including the isolated Memcached replacement. A recovered task has no early witness timing. Across both trials there were six deliberate rollbacks, 11 controller interruptions, two interrupted receivers, no application dial retries and no detected integrity failures. See `docs/results/2026-12-30-runtime-release-{trials,moves}.csv`.
 
+## Direct CRI trials
+
+Three trials checked 79 [CRI observations](architecture.md#read-only-cri-v1-observations) against runtime and ownership evidence. They committed 32 moves and deliberately rolled back ten transactions, with 17 controller interruptions, three receiver interruptions, no application dial retries and no detected integrity failures. The first attempt to launch the new client was missing its initramfs entry. It failed before the first transfer and is excluded. The runner now includes the client when requested.
+
+| Trial | Commits | Primary writes | Additional sidecar writes | CRI observations | Median hold (ms) | Maximum request latency (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Guest memory, two rounds | 16 | 24,268 | 0 | 35 | 5,033.7 | 8,036.631 |
+| Docker, native sidecar | 8 | 28,320 | 7,185 | 25 | 7,989.9 | 21,840.413 |
+| Guest memory, interruption after restore | 8 | 14,788 | 0 | 19 | 3,675.85 | 7,096.377 |
+
+The two-round trial had a 1,696.25 ms median hold for the eight isolated standalone Pods. The longest of these holds was 6,957.3 ms. The source witness alone took 4,102.9 ms in that move. Host memory pressure was high. These results do not establish a speedup. The recovery trial verified three already-started destinations after controller loss. It also made 11 independent source comparisons in the plugin, matched the guest's ordinary CoreDNS Pod, blocked a simulated one-second discrepancy and refused a foreign UID on the worker. The full observations remain private. See `docs/results/2026-12-30-runtime-cri-{trials,moves}.csv`.
+
 ## What counted as a commit
 
 - Kubernetes and containerd identified a new Pod UID, sandbox, container ID, cgroup and shim on the requested worker. The image digest stayed constant. The shim owned the restored process. Its security settings, sandbox namespaces, hostname and stats were checked. A final controlled shutdown had to produce a clean kubelet exit event and logs for Redis.

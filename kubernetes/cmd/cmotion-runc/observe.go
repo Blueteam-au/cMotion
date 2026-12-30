@@ -12,21 +12,23 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Blueteam-au/cMotion/kubernetes/internal/cristatus"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/tasktree"
 )
 
 // Collect the runtime and kernel observations in one worker invocation.
 // Never return the raw OCI or CRI response, which can include the environment.
 type observation struct {
-	QoS         string           `json:"qos,omitempty"`
-	Tree        tasktree.Receipt `json:"tree,omitzero"`
-	Sandbox     string           `json:"sandbox,omitempty"`
-	Gone        bool             `json:"gone,omitempty"`
-	PID         int              `json:"pid,omitempty"`
-	Shim        int              `json:"shim,omitempty"`
-	Image       string           `json:"image,omitempty"`
-	MemoryBytes int64            `json:"memoryBytes,omitempty"`
-	CPUNs       int64            `json:"cpuNs,omitempty"`
+	CRI         *cristatus.Receipt `json:"cri,omitempty"`
+	QoS         string             `json:"qos,omitempty"`
+	Tree        tasktree.Receipt   `json:"tree,omitzero"`
+	Sandbox     string             `json:"sandbox,omitempty"`
+	Gone        bool               `json:"gone,omitempty"`
+	PID         int                `json:"pid,omitempty"`
+	Shim        int                `json:"shim,omitempty"`
+	Image       string             `json:"image,omitempty"`
+	MemoryBytes *int64             `json:"memoryBytes,omitempty"`
+	CPUNs       *int64             `json:"cpuNs,omitempty"`
 }
 
 func query(ctx context.Context, dst any, bin string, args ...string) error {
@@ -43,7 +45,11 @@ func observe(uid, id, mode string) (observation, error) {
 
 func observeContainer(uid, id, mode string, starting bool) (observation, error) {
 	var out observation
+	mode, direct := strings.CutPrefix(mode, "cri-")
 	mode, tree := strings.CutPrefix(mode, "tree-")
+	if direct && mode != "running" {
+		return out, errors.New("direct CRI observation requires a running container")
+	}
 	if tree && (!treeSupported || mode == "retired") {
 		return out, errors.New("unsupported process tree observation")
 	}
@@ -146,6 +152,25 @@ func observeContainer(uid, id, mode string, starting bool) (observation, error) 
 	if mode == "paused" {
 		return out, nil
 	}
+	if direct {
+		args := []string{"inspect", "--socket", "/run/k3s/containerd/containerd.sock", "--pod-uid", uid, "--container-id", id}
+		if starting {
+			args = append(args, "--wait-start")
+		}
+		var receipt cristatus.Receipt
+		if err = query(ctx, &receipt, "/opt/cmotion/cmotion-cri", args...); err != nil {
+			return out, err
+		}
+		if !receipt.Valid() || receipt.UID != uid || receipt.ID != id || receipt.Namespace != ns || receipt.Name != s.name ||
+			receipt.Container != s.annotations[cri+"container-name"] || receipt.Sandbox != s.sandbox || receipt.PID != out.PID ||
+			receipt.Attempt != 0 || receipt.SandboxAttempt != 0 || !imagePattern.MatchString(receipt.Image) ||
+			starting && receipt.Handler != "cmotion" {
+			return out, errors.New("CRI task or sandbox disagrees with the OCI or kernel identity")
+		}
+		out.CRI = &receipt
+		out.Image, out.CPUNs, out.MemoryBytes = receipt.Image, &receipt.CPUNs, &receipt.MemoryBytes
+		return out, nil
+	}
 	var inspect struct {
 		Info   struct{ PID json.Number }
 		Status struct{ ID, ImageRef, State string }
@@ -180,10 +205,11 @@ func observeContainer(uid, id, mode string, starting bool) (observation, error) 
 	if len(stats.Stats) != 1 || stats.Stats[0].Attributes.ID != id {
 		return out, errors.New("missing CRI resource stats")
 	}
-	out.MemoryBytes, err = stats.Stats[0].Memory.WorkingSetBytes.Value.Int64()
+	memory, err := stats.Stats[0].Memory.WorkingSetBytes.Value.Int64()
 	if err != nil {
 		return out, err
 	}
-	out.CPUNs, err = stats.Stats[0].CPU.UsageCoreNanoSeconds.Value.Int64()
+	cpu, err := stats.Stats[0].CPU.UsageCoreNanoSeconds.Value.Int64()
+	out.MemoryBytes, out.CPUNs = &memory, &cpu
 	return out, err
 }

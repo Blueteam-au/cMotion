@@ -75,6 +75,7 @@ type layer struct {
 	Bytes         int64
 }
 type state struct {
+	DirectCRI                                                      bool
 	RuntimeFirst                                                   bool
 	Release                                                        *runtimeRelease
 	ServiceIsolation                                               bool
@@ -239,6 +240,9 @@ func (s state) inspectable() bool {
 }
 
 func (s state) start() error {
+	if !s.initialCRI() {
+		return errors.New("unverified initial CRI identity")
+	}
 	if !s.initialSelection() {
 		return errors.New("unsupported initial Service isolation")
 	}
@@ -380,6 +384,9 @@ func (s state) checkCSI(n state) error {
 }
 
 func (s state) advance(n state) error {
+	if !s.checkCRI(n) {
+		return errors.New("unverified or changed CRI task or sandbox")
+	}
 	if !s.checkSelection(n) {
 		return errors.New("service selector, endpoint or isolation proof changed")
 	}

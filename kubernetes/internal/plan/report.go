@@ -77,6 +77,7 @@ type Budget struct {
 
 // ContainerPlan preserves spec order but only exposes scheduling and readiness fields.
 type ContainerPlan struct {
+	CRI       string            `json:"cri,omitempty"`
 	Readiness string            `json:"readinessProbe,omitempty"`
 	Name      string            `json:"name"`
 	Role      string            `json:"role"`
@@ -155,10 +156,17 @@ func (i inventory) report(selected []pod, kind, name string) (Report, error) {
 	}
 	for _, p := range selected {
 		v := i.assess(p)
+		i.compareEvidence(p, &v)
 		r.Pods = append(r.Pods, v)
 		if len(v.Blockers) > 0 {
 			r.Blockers = append(r.Blockers, fmt.Sprintf("%s/%s has blockers", v.Namespace, v.Name))
 		}
+	}
+	if i.CRI != nil {
+		if len(i.evidence.tasks) != 0 {
+			return Report{}, fmt.Errorf("CRI evidence outside the selected workload or running container set")
+		}
+		r.Requirements = append(r.Requirements, "compare fresh trusted worker observations again before cutover, supplied CRI data cannot prove ownership")
 	}
 	i.capacity(&r, selected)
 	i.driverCapacity(&r)

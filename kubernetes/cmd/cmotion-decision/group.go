@@ -4,6 +4,7 @@ import (
 	"errors"
 	"slices"
 
+	"github.com/Blueteam-au/cMotion/kubernetes/internal/cristatus"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/tasktree"
 )
 
@@ -21,6 +22,7 @@ type group struct {
 }
 
 type process struct {
+	CRI     cristatus.Receipt `json:",omitzero"`
 	QoS     string
 	Sandbox string
 	PID     int
@@ -28,6 +30,7 @@ type process struct {
 }
 
 type groupOwner struct {
+	CRI           cristatus.Identity `json:",omitzero"`
 	Layout, RunID string
 	Task          task
 	Writes        int64
@@ -37,7 +40,7 @@ func (o *groupOwner) matches(g *group) bool {
 	if o == nil || g == nil {
 		return o == nil && g == nil
 	}
-	return g.Layout == o.Layout && g.Source == o.Task
+	return g.Layout == o.Layout && g.Source == o.Task && g.SourceRuntime.CRI.Identity == o.CRI
 }
 
 func (o *groupOwner) continues(g *group) bool {
@@ -49,11 +52,11 @@ func (s state) groupOwner() *groupOwner {
 	if g == nil {
 		return nil
 	}
-	current := g.Source
+	current, identity := g.Source, g.SourceRuntime.CRI.Identity
 	if s.Phase == "Committed" {
-		current = g.Destination
+		current, identity = g.Destination, g.DestinationRuntime.CRI.Identity
 	}
-	return &groupOwner{Layout: g.Layout, Task: current, RunID: g.Before.RunID, Writes: g.Resumed.Count}
+	return &groupOwner{CRI: identity, Layout: g.Layout, Task: current, RunID: g.Before.RunID, Writes: g.Resumed.Count}
 }
 
 func together(a, b task, first, second process) bool {

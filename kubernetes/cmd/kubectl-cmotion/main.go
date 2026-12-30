@@ -14,12 +14,14 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Blueteam-au/cMotion/kubernetes/internal/cristatus"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/kube"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/native"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/plan"
 )
 
 type options struct {
+	evidence          string
 	client            kube.Kubectl
 	cmd               kube.Command
 	timeout           time.Duration
@@ -51,6 +53,7 @@ Use kubectl get motionworkloads,migrations -n cmotion-system for status.`)
 		f.PrintDefaults()
 	}
 	f.StringVar(&o.journal, "journal", "", "private controller directory for native Pod experiments")
+	f.StringVar(&o.evidence, "cri-evidence", "", "compare trusted cmotion-cri JSON receipts from a regular file or - for stdin")
 	f.BoolVar(&all, "all-namespaces", false, "include all namespaces in a node plan")
 	f.BoolVar(&snapshots, "snapshot-classes", false, "also list matching CSI snapshot classes in a plan")
 	f.BoolVar(&audit, "audit-volumes", false, "look for duplicate CSI handles and audit source attachments on whole-node plans")
@@ -117,7 +120,7 @@ Use kubectl get motionworkloads,migrations -n cmotion-system for status.`)
 		}
 		return o, o.inspect.Validate()
 	}
-	if all || snapshots || audit {
+	if all || snapshots || audit || o.evidence != "" {
 		return o, errors.New("use inventory options with a native plan, check or dry run")
 	}
 	pod := strings.HasPrefix(o.cmd.Name, "pod/")
@@ -166,6 +169,29 @@ func main() {
 
 func (o options) inspectWorkload(ctx context.Context, out io.Writer) error {
 	opts := *o.inspect
+	if o.evidence != "" {
+		file := os.Stdin
+		if o.evidence != "-" {
+			before, err := os.Lstat(o.evidence)
+			if err != nil || !before.Mode().IsRegular() {
+				return errors.New("CRI evidence requires a readable regular file or - for stdin")
+			}
+			file, err = os.Open(o.evidence)
+			if err != nil {
+				return err
+			}
+			defer file.Close()
+			now, err := file.Stat()
+			if err != nil || !os.SameFile(before, now) {
+				return errors.New("CRI evidence file changed during open")
+			}
+		}
+		rows, err := cristatus.Read(file)
+		if err != nil {
+			return err
+		}
+		opts.CRI = rows
+	}
 	if o.selectedNamespace {
 		client, err := o.client.SelectedNamespace(ctx)
 		if err != nil {

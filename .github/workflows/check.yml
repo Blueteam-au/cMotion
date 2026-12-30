@@ -15,3 +15,4 @@ jobs:
           go-version-file: go.mod
           cache: false
       - run: make check build kubernetes kubernetes-linux native-runtime
+      - run: make check-cri native-cri

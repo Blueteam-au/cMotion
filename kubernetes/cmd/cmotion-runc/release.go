@@ -148,7 +148,11 @@ func (r release) installAndObserve() (installation, error) {
 		case <-time.After(5 * time.Millisecond):
 		}
 	}
-	out.Runtime, err = observeContainer(r.UID, r.ID, "running", true)
+	mode := "running"
+	if t.DirectCRI {
+		mode = "cri-running"
+	}
+	out.Runtime, err = observeContainer(r.UID, r.ID, mode, true)
 	if err != nil || out.Runtime.Image != t.Target.Image || out.Runtime.Sandbox != s.sandbox || out.Runtime.QoS != t.Target.QoS {
 		return installation{}, errRelease
 	}

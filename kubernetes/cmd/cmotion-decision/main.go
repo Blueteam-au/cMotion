@@ -14,18 +14,20 @@ import (
 	"reflect"
 
 	"github.com/Blueteam-au/cMotion/internal/migration"
+	"github.com/Blueteam-au/cMotion/kubernetes/internal/cristatus"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/csifence"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/tasktree"
 )
 
 type owner struct {
-	Config                           *configuration   `json:",omitempty"`
-	Share                            *csifence.Share  `json:",omitempty"`
-	Control                          *control         `json:",omitempty"`
-	Pool                             service          `json:",omitzero"`
-	Tree                             tasktree.Receipt `json:",omitzero"`
-	Policy                           *workloadPolicy  `json:",omitempty"`
-	Group                            *groupOwner      `json:",omitempty"`
+	CRI                              cristatus.Identity `json:",omitzero"`
+	Config                           *configuration     `json:",omitempty"`
+	Share                            *csifence.Share    `json:",omitempty"`
+	Control                          *control           `json:",omitempty"`
+	Pool                             service            `json:",omitzero"`
+	Tree                             tasktree.Receipt   `json:",omitzero"`
+	Policy                           *workloadPolicy    `json:",omitempty"`
+	Group                            *groupOwner        `json:",omitempty"`
 	Task                             task
 	Service                          service
 	Kind, SubjectUID, Storage, RunID string
@@ -102,7 +104,7 @@ func (l *ledger) record(next json.RawMessage) error {
 		if l.Seen[n.Tx] {
 			return errors.New("reused transaction")
 		}
-		if exists && (previous.Task != n.Source || previous.Service != n.Service || previous.Kind != n.Kind ||
+		if exists && (previous.Task != n.Source || previous.CRI != n.SourceRuntime.CRI.Identity || previous.Service != n.Service || previous.Kind != n.Kind ||
 			!reflect.DeepEqual(previous.Config, n.OriginalConfig) ||
 			!reflect.DeepEqual(previous.Control, n.Control) || previous.Pool != n.pool() ||
 			!reflect.DeepEqual(previous.Policy, n.OriginalPolicy) || previous.Tree != n.SourceRuntime.Tree ||
@@ -135,11 +137,13 @@ func (l *ledger) record(next json.RawMessage) error {
 		}
 	}
 	if n.Phase == "Committed" || n.Phase == "RolledBack" {
+		identity := n.SourceRuntime.CRI.Identity
 		current, publication, share := n.Source, n.CSISource, n.ShareSource
 		if n.Phase == "Committed" {
+			identity = n.DestinationRuntime.CRI.Identity
 			current, publication, share = n.Destination, n.CSITarget, n.ShareTarget
 		}
-		l.Owners[n.App] = owner{Task: current, Service: n.Service, Control: n.Control, Pool: n.pool(), Kind: n.Kind, SubjectUID: n.SubjectUID,
+		l.Owners[n.App] = owner{CRI: identity, Task: current, Service: n.Service, Control: n.Control, Pool: n.pool(), Kind: n.Kind, SubjectUID: n.SubjectUID,
 			Storage: n.Storage, RunID: n.Before.RunID, Writes: n.Resumed.Count, Publication: publication, Share: share,
 			Session: n.Before.Session, SessionService: n.SessionService, Group: n.groupOwner(), Policy: n.OriginalPolicy,
 			Tree: n.SourceRuntime.Tree, Config: n.OriginalConfig}

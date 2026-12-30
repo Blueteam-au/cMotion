@@ -94,3 +94,17 @@ func TestNativeWorkloadPreview(t *testing.T) {
 		}
 	}
 }
+
+func TestEvidenceScope(t *testing.T) {
+	for _, line := range []string{"check pod/db", "move deployment/web --dry-run", "plan statefulset/db", "evacuate node/a --dry-run"} {
+		o, err := parse(strings.Fields(line + " -n ns --to b --cri-evidence -"))
+		if err != nil || o.inspect == nil || o.evidence != "-" {
+			t.Fatal(line, err)
+		}
+	}
+	for _, line := range []string{"check db", "move pod/db", "move pod/ledger --journal ledger", "evacuate a", "recover pod/db --journal j"} {
+		if _, err := parse(strings.Fields(line + " -n ns --to b --cri-evidence file")); err == nil {
+			t.Fatal("unexpected execution option", line)
+		}
+	}
+}
