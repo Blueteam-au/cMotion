@@ -71,6 +71,8 @@ type layer struct {
 	Bytes         int64
 }
 type state struct {
+	Group                                                          *group
+	SourceRuntime, DestinationRuntime                              process
 	App, Kind, Namespace, SubjectUID, Tx, Phase, Target, Storage   string
 	Source, Destination                                            task
 	Service                                                        service
@@ -186,6 +188,9 @@ func (s state) recovery() (string, error) {
 }
 
 func (s state) start() error {
+	if err := s.beginGroup(); err != nil {
+		return err
+	}
 	if s.Phase != "Preparing" || !txID.MatchString(s.Tx) || s.App == "" || s.SubjectUID == "" || s.Namespace == "" ||
 		s.Service.UID == "" || s.Service.IP == "" || !txID.MatchString(s.Source.ID) || s.Source.UID == "" || s.Source.Name == "" ||
 		s.Source.Image == "" || s.Source.Node == "" || s.Target == "" || s.Target == s.Source.Node || len(s.Rounds) > 0 ||
@@ -303,6 +308,9 @@ func (s state) advance(n state) error {
 		return err
 	}
 	if err := s.checkSession(n); err != nil {
+		return err
+	}
+	if err := s.checkGroup(n); err != nil {
 		return err
 	}
 	if n.StorageFenced != s.StorageFenced && (n.Phase != "ReleasedStorage" || !n.StorageFenced) ||

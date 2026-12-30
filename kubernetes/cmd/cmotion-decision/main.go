@@ -18,6 +18,7 @@ import (
 )
 
 type owner struct {
+	Group                            *groupOwner `json:",omitempty"`
 	Task                             task
 	Service                          service
 	Kind, SubjectUID, Storage, RunID string
@@ -41,6 +42,11 @@ func pin(old, next json.RawMessage) error {
 	}
 	for k, v := range a {
 		switch k {
+		case "group":
+			if err := pin(v, b[k]); err != nil {
+				return err
+			}
+			continue
 		case "phase", "durationMs", "candidate", "rounds", "diskCopies", "dumpMs":
 			continue
 		}
@@ -89,7 +95,7 @@ func (l *ledger) record(next json.RawMessage) error {
 		if exists && (previous.Task != n.Source || previous.Service != n.Service || previous.Kind != n.Kind ||
 			previous.Storage != n.Storage || n.Kind != "Pod" && previous.SubjectUID != n.SubjectUID ||
 			!reflect.DeepEqual(n.CSISource, previous.Publication) || n.DirectTCP != (previous.Session != "") ||
-			n.SessionService != previous.SessionService) {
+			n.SessionService != previous.SessionService || !previous.Group.matches(n.Group)) {
 			return errors.New("recorded owner, workload or Service changed")
 		}
 		if l.Current == nil {
@@ -107,7 +113,7 @@ func (l *ledger) record(next json.RawMessage) error {
 		}
 	}
 	if exists && n.Phase == "Freezing" && (previous.RunID != n.Before.RunID || previous.Writes > n.Before.Count ||
-		previous.Session != n.Before.Session) {
+		previous.Session != n.Before.Session || !previous.Group.continues(n.Group)) {
 		return errors.New("process or write history changed between moves")
 	}
 	if e := l.active(); e != nil {
@@ -122,7 +128,7 @@ func (l *ledger) record(next json.RawMessage) error {
 		}
 		l.Owners[n.App] = owner{Task: current, Service: n.Service, Kind: n.Kind, SubjectUID: n.SubjectUID,
 			Storage: n.Storage, RunID: n.Before.RunID, Writes: n.Resumed.Count, Publication: publication,
-			Session: n.Before.Session, SessionService: n.SessionService}
+			Session: n.Before.Session, SessionService: n.SessionService, Group: n.groupOwner()}
 	}
 	l.Current = next
 	return nil

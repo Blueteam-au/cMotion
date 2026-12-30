@@ -37,6 +37,7 @@ type spec struct {
 	raw                      object
 	annotations              object
 	name, uid, sandbox, kind string
+	group                    *reservation
 }
 type profile struct {
 	LocalPV   string `json:"localPV,omitempty"`
@@ -48,7 +49,13 @@ type profile struct {
 	Digest    string `json:"digest"`
 }
 
-func (s spec) dir() string  { return filepath.Join(state, s.uid) }
+func (s spec) dir() string {
+	d := filepath.Join(state, s.uid)
+	if s.group != nil {
+		return filepath.Join(d, s.group.slot)
+	}
+	return d
+}
 func (s spec) conf() string { return filepath.Join(s.dir(), "restore.conf") }
 
 func (s spec) credentials() (string, string, error) {

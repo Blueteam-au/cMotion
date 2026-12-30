@@ -87,9 +87,9 @@ type volume struct {
 	}
 }
 type container struct {
-	Name, Image     string
-	TTY, Stdin      bool
-	SecurityContext struct {
+	Name, Image, RestartPolicy string
+	TTY, Stdin                 bool
+	SecurityContext            struct {
 		Privileged, ReadOnlyRootFilesystem bool
 		RunAsUser, RunAsGroup              *int64
 		AllowPrivilegeEscalation           *bool
@@ -104,21 +104,27 @@ type container struct {
 	LivenessProbe, Lifecycle, StartupProbe, ReadinessProbe any
 	Ports                                                  []struct{ HostPort int }
 }
+type containerStatus struct {
+	Name, ContainerID, ImageID string
+	Ready                      bool
+	RestartCount               int
+	State                      struct{ Running *struct{} }
+}
 type pod struct {
 	Metadata meta
 	Spec     struct {
-		SecurityContext                                                                 struct{ RunAsUser, RunAsGroup *int64 }
-		SetHostnameAsFQDN                                                               bool
-		Overhead                                                                        map[string]string
-		Resources                                                                       struct{ Requests map[string]string }
-		NodeName, RestartPolicy, RuntimeClassName, SchedulerName                        string
-		NodeSelector                                                                    map[string]string
-		HostNetwork, HostPID, HostIPC, ShareProcessNamespace                            bool
-		Containers                                                                      []container
-		InitContainers, EphemeralContainers, SchedulingGates, TopologySpreadConstraints []any
-		ReadinessGates                                                                  []struct{ ConditionType string }
-		Volumes                                                                         []volume
-		Tolerations                                                                     []struct {
+		SecurityContext                                                 struct{ RunAsUser, RunAsGroup *int64 }
+		SetHostnameAsFQDN                                               bool
+		Overhead                                                        map[string]string
+		Resources                                                       struct{ Requests map[string]string }
+		NodeName, RestartPolicy, RuntimeClassName, SchedulerName        string
+		NodeSelector                                                    map[string]string
+		HostNetwork, HostPID, HostIPC, ShareProcessNamespace            bool
+		Containers, InitContainers                                      []container
+		EphemeralContainers, SchedulingGates, TopologySpreadConstraints []any
+		ReadinessGates                                                  []struct{ ConditionType string }
+		Volumes                                                         []volume
+		Tolerations                                                     []struct {
 			Key, Value, Operator, Effect string
 			TolerationSeconds            *int64
 		}
@@ -128,14 +134,9 @@ type pod struct {
 		}
 	}
 	Status struct {
-		Phase, PodIP      string
-		Conditions        []condition
-		ContainerStatuses []struct {
-			Name, ContainerID, ImageID string
-			Ready                      bool
-			RestartCount               int
-			State                      struct{ Running *struct{} }
-		}
+		Phase, PodIP                             string
+		Conditions                               []condition
+		ContainerStatuses, InitContainerStatuses []containerStatus
 	}
 }
 type workload struct {

@@ -69,9 +69,22 @@ type Budget struct {
 	DisruptionsAllowed int  `json:"disruptionsAllowed"`
 	Current            bool `json:"current"`
 }
+
+// ContainerPlan preserves spec order but only exposes scheduling and readiness fields.
+type ContainerPlan struct {
+	Name     string            `json:"name"`
+	Role     string            `json:"role"`
+	Ready    bool              `json:"ready"`
+	Restarts int               `json:"restarts"`
+	Pinned   bool              `json:"digestPinned"`
+	Requests map[string]string `json:"requests,omitempty"`
+	Limits   map[string]string `json:"limits,omitempty"`
+}
+
 type PodPlan struct {
-	FromUID  string `json:"fromUID,omitempty"`
-	Revision string `json:"revision,omitempty"`
+	Containers []ContainerPlan `json:"containers,omitempty"`
+	FromUID    string          `json:"fromUID,omitempty"`
+	Revision   string          `json:"revision,omitempty"`
 	Identity
 	From     string            `json:"from"`
 	Strategy string            `json:"strategy"`
@@ -150,6 +163,91 @@ func (i inventory) report(selected []pod, kind, name string) (Report, error) {
 
 var pinnedImage = regexp.MustCompile(`@sha256:[a-f0-9]{64}$`)
 
+func (r *PodPlan) containers(p pod) {
+	s := p.Spec
+	if len(s.EphemeralContainers) != 0 {
+		r.block("ephemeral containers require an independent lifecycle")
+	}
+	if len(s.Containers) == 0 || len(s.Containers) != len(p.Status.ContainerStatuses) || len(s.InitContainers) != len(p.Status.InitContainerStatuses) {
+		r.block("missing or unexpected container status")
+	}
+	if len(s.Containers)+len(s.InitContainers) > 1 {
+		r.block("all running containers require coordinated freeze, restore, readiness and handoff")
+	} else if len(s.Containers) == 1 {
+		r.Requests, r.Limits = s.Containers[0].Resources.Requests, s.Containers[0].Resources.Limits
+	}
+	seen := map[string]bool{}
+	ids := map[string]bool{}
+	check := func(c container, role string, states []containerStatus) {
+		var st containerStatus
+		for _, candidate := range states {
+			if c.Name == candidate.Name {
+				if st.Name != "" {
+					r.block("ambiguous container status")
+				}
+				st = candidate
+			}
+		}
+		if c.Name == "" || seen[c.Name] || st.ContainerID != "" && ids[st.ContainerID] {
+			r.block("ambiguous container identity")
+		}
+		seen[c.Name], ids[st.ContainerID] = true, true
+		r.Containers = append(r.Containers, ContainerPlan{
+			Name: c.Name, Role: role, Ready: st.Ready, Restarts: st.RestartCount,
+			Pinned: pinnedImage.MatchString(c.Image), Requests: c.Resources.Requests, Limits: c.Resources.Limits,
+		})
+		if role == "init" {
+			r.block("ordinary init containers may repeat initialization")
+			return
+		}
+		if !pinnedImage.MatchString(c.Image) {
+			r.block("image must be pinned by digest")
+		}
+		security := c.SecurityContext
+		user := security.RunAsUser
+		if user == nil {
+			user = s.SecurityContext.RunAsUser
+		}
+		group := security.RunAsGroup
+		if group == nil {
+			group = s.SecurityContext.RunAsGroup
+		}
+		if user == nil || *user <= 0 || group == nil || *group <= 0 || !security.ReadOnlyRootFilesystem || security.AllowPrivilegeEscalation == nil ||
+			*security.AllowPrivilegeEscalation || len(security.Capabilities.Add) > 0 || !slices.Contains(security.Capabilities.Drop, "ALL") {
+			r.block("runtime lab requires a non-root UID and GID, read-only image, no capabilities and no privilege escalation")
+		}
+		if !st.Ready || st.Name != c.Name || st.State.Running == nil || st.RestartCount != 0 || !strings.HasPrefix(st.ContainerID, "containerd://") || st.ImageID == "" {
+			r.block("container identity, restart history or readiness is incompatible")
+		}
+		if c.Stdin || c.TTY || c.SecurityContext.Privileged || c.LivenessProbe != nil || c.ReadinessProbe != nil || c.StartupProbe != nil || c.Lifecycle != nil {
+			r.block("terminal, privileged container or lifecycle can interfere with fencing")
+		}
+		for _, port := range c.Ports {
+			if port.HostPort != 0 {
+				r.block("host port requires an external traffic handoff")
+			}
+		}
+		if len(c.VolumeDevices) > 0 {
+			r.block("raw block devices are unsupported")
+		}
+		for _, mount := range c.VolumeMounts {
+			if mount.SubPath != "" || mount.SubPathExpr != "" {
+				r.block("subPath mount needs explicit remapping")
+			}
+		}
+	}
+	for _, c := range s.InitContainers {
+		role := "init"
+		if c.RestartPolicy == "Always" {
+			role = "sidecar"
+		}
+		check(c, role, p.Status.InitContainerStatuses)
+	}
+	for _, c := range s.Containers {
+		check(c, "app", p.Status.ContainerStatuses)
+	}
+}
+
 func (i inventory) assess(p pod) PodPlan {
 	m, s := p.Metadata, p.Spec
 	r := PodPlan{Identity: ref("Pod", m), From: s.NodeName, FromUID: i.nodes[s.NodeName].Metadata.UID, Strategy: "replace-standalone"}
@@ -191,47 +289,7 @@ func (i inventory) assess(p pod) PodPlan {
 	if s.RuntimeClassName != "" {
 		r.block("existing RuntimeClass requires a qualified runtime adapter")
 	}
-	if len(s.Containers) != 1 || len(s.InitContainers)+len(s.EphemeralContainers) > 0 || len(p.Status.ContainerStatuses) != 1 {
-		r.block("requires a single container without init, sidecar or ephemeral containers")
-	} else {
-		c, st := s.Containers[0], p.Status.ContainerStatuses[0]
-		r.Requests, r.Limits = c.Resources.Requests, c.Resources.Limits
-		if !pinnedImage.MatchString(c.Image) {
-			r.block("image must be pinned by digest")
-		}
-		security := c.SecurityContext
-		user := security.RunAsUser
-		if user == nil {
-			user = s.SecurityContext.RunAsUser
-		}
-		group := security.RunAsGroup
-		if group == nil {
-			group = s.SecurityContext.RunAsGroup
-		}
-		if user == nil || *user <= 0 || group == nil || *group <= 0 || !security.ReadOnlyRootFilesystem || security.AllowPrivilegeEscalation == nil ||
-			*security.AllowPrivilegeEscalation || len(security.Capabilities.Add) > 0 || !slices.Contains(security.Capabilities.Drop, "ALL") {
-			r.block("runtime lab requires a non-root UID and GID, read-only image, no capabilities and no privilege escalation")
-		}
-		if !st.Ready || st.Name != c.Name || st.State.Running == nil || st.RestartCount != 0 || !strings.HasPrefix(st.ContainerID, "containerd://") || st.ImageID == "" {
-			r.block("container identity, restart history or readiness is incompatible")
-		}
-		if c.Stdin || c.TTY || c.SecurityContext.Privileged || c.LivenessProbe != nil || c.ReadinessProbe != nil || c.StartupProbe != nil || c.Lifecycle != nil {
-			r.block("terminal, privileged container or lifecycle can interfere with fencing")
-		}
-		for _, port := range c.Ports {
-			if port.HostPort != 0 {
-				r.block("host port requires an external traffic handoff")
-			}
-		}
-		if len(c.VolumeDevices) > 0 {
-			r.block("raw block devices are unsupported")
-		}
-		for _, mount := range c.VolumeMounts {
-			if mount.SubPath != "" || mount.SubPathExpr != "" {
-				r.block("subPath mount needs explicit remapping")
-			}
-		}
-	}
+	r.containers(p)
 	i.placement(p, &r)
 	for _, svc := range i.services {
 		if svc.Metadata.Namespace == m.Namespace && len(svc.Spec.Selector) > 0 && matches(&selector{MatchLabels: svc.Spec.Selector}, m.Labels) {

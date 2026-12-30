@@ -37,6 +37,8 @@ Use existing read credentials or grant only the following verbs as needed. The o
 
 CPU and memory figures are in cores and bytes. Read `capacity` as lower bounds from visible requests, including Pod overhead. A namespaced inventory omits other tenants. `driverCapacity` compares known incoming PVs, visible resident volumes and attachments against the [CSINode volume limit](https://kubernetes.io/docs/reference/kubernetes-api/storage/csi-node-v1/). The audit compares [driver and volume handle](https://kubernetes.io/docs/concepts/storage/volumes/#csi) pairs across PVs. Two distinct handles can still alias one backend directory. Provider verification remains necessary.
 
+Each Pod's `containers` array reports ordinary containers, restartable sidecars and other init containers in spec order within each list. Status lookup uses container names. CPU and memory estimates include concurrent native sidecars, the peak during sequential init, Pod-level requests where supplied, and overhead. This follows the [Kubernetes v1.34 resource calculation](https://github.com/kubernetes/kubernetes/blob/v1.34.1/staging/src/k8s.io/component-helpers/resource/helpers.go) for these fields. In-place resizing and scheduler-specific reservations can change actual requirements.
+
 Kubernetes list permissions expose entire resources to the identity even when the output omits fields. Keep reports private. No Secret reads, Pod exec, status edits, scheduling, eviction, cordon or storage mutations are used by the planner.
 
 ## Run the experiment
@@ -70,11 +72,15 @@ CMOTION_SRC="$PWD" ATTACH=1 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-
 CMOTION_SRC="$PWD" ATTACH=1 ACCESS_MODE=ReadWriteOncePod ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-disk-rwop
 CMOTION_SRC="$PWD" DIRECT=1 ROUNDS=2 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-socket
 CMOTION_SRC="$PWD" DIRECT=service ROUNDS=2 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-service
+CMOTION_SRC="$PWD" GROUP=regular ROUNDS=2 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-regular
+CMOTION_SRC="$PWD" GROUP=sidecar ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-sidecar
 ```
 
 With `ATTACH=1`, the runner builds a separate test-only Go module and loads two digest-pinned upstream CSI sidecars. It creates a 128 MiB data disk with one ext4 filesystem. The [provider and journal checks](architecture.md#attachment-and-release) require verified release before the second guest gets access. This option is incompatible with peer, local PV and NFS tests.
 
 Use the [socket tests](architecture.md#preserving-one-redis-connection) on their own. Both use one additional Redis connection and a secondary guest-only address. The Service variant creates an in-cluster observer, a dedicated ClusterIP, an EndpointSlice and a temporary NAT exception for one connection. It also submits a real write while the old and new endpoints are fenced. Connections to arbitrary Pod IPs and ordinary selector-backed Services remain outside this experiment.
+
+Use `GROUP=regular` or `GROUP=sidecar` by itself to exercise [two processes in one Pod](architecture.md#two-running-containers-in-one-pod). Both modes add a second independent write stream to the Memcached Pod and exercise controller failures at the frozen and commit boundaries.
 
 Only the private VM runner may initialize its new guest disks. Never invoke `vm-init` directly. The wrapper launches both machines, checks their distinct boot IDs and tears them down on exit. The two VMs share host hardware. Testing different CPUs, independent physical networks and storage-provider partitions remains necessary.
 

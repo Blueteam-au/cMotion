@@ -51,7 +51,19 @@ func loadSpec(id string) (spec, error) {
 	if err != nil {
 		return spec{}, err
 	}
-	return parseSpec(data, id)
+	s, err := parseSpec(data, id)
+	if err != nil || s.kind != "container" {
+		return s, err
+	}
+	g, err := os.ReadFile(filepath.Join(state, s.uid, "group.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return s, nil
+	}
+	if err != nil {
+		return spec{}, err
+	}
+	s.group, err = s.reservation(g)
+	return s, err
 }
 
 func run(args []string) error {
@@ -105,8 +117,7 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
-	var t ticket
-	data, err := os.ReadFile(filepath.Join(s.dir(), "ticket.json"))
+	t, err := s.ticket()
 	if errors.Is(err, os.ErrNotExist) && op == "create" {
 		// Keep an explicit, node-private refusal receipt. Kubelet can
 		// otherwise collapse different failures into the same StartError.
@@ -116,9 +127,6 @@ func run(args []string) error {
 		return errors.New("no runtime reservation for this Pod UID")
 	}
 	if err != nil {
-		return err
-	}
-	if err = json.Unmarshal(data, &t); err != nil {
 		return err
 	}
 	if err = t.validate(p); err != nil {
@@ -154,21 +162,22 @@ func (s spec) create(id string, args []string, established bool) error {
 		if _, err := os.Stat(filepath.Join(d, "cancel")); !errors.Is(err, os.ErrNotExist) {
 			return errors.New("restore cancelled")
 		}
-		seal, err := os.ReadFile(filepath.Join(d, "digest"))
+		err := verifySeal(d)
 		if err == nil {
-			sum, err := digest(filepath.Join(d, "images"))
-			if err != nil {
-				return err
-			}
-			if sum != strings.TrimSpace(string(seal)) {
-				return errors.New("checkpoint digest mismatch")
-			}
 			break
 		}
-		if !errors.Is(err, os.ErrNotExist) || time.Now().After(deadline) {
+		if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if time.Now().After(deadline) {
 			return errors.New("no sealed checkpoint")
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+	if s.group != nil {
+		if err := s.group.ready(filepath.Dir(d), s.sandbox); err != nil {
+			return err
+		}
 	}
 	if err := os.WriteFile(s.conf(), []byte("leave-stopped\n"), 0600); err != nil {
 		return err

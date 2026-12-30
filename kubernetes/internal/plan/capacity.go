@@ -7,8 +7,8 @@ import (
 	"strings"
 )
 
-// Lower bounds from the visible Pods only. Scheduler plugins, init container
-// overlap, in-place resizing, projected overhead and future Pods can require
+// Lower bounds from the visible Pods only. Scheduler plugins, in-place
+// resizing, projected overhead and future Pods can require
 // more capacity. A positive remainder must never be treated as a reservation.
 type Capacity struct {
 	Resource         string `json:"resource"`
@@ -51,37 +51,66 @@ func quantity(q string) (*big.Rat, bool) {
 	return n.Mul(n, scale), true
 }
 
+func request(resources map[string]string, resource string) (*big.Rat, bool) {
+	if value, found := resources[resource]; found {
+		return quantity(value)
+	}
+	return new(big.Rat), true
+}
+
+// An ordinary init container overlaps only already-started native sidecars.
+// Every restartable init container also overlaps all ordinary containers.
+// Mirror the v1.34 PodRequests calculation for CPU and memory.
+func podRequest(p pod, resource string) (*big.Rat, bool) {
+	if value, set := p.Spec.Resources.Requests[resource]; set {
+		return quantity(value)
+	}
+	peak, running := new(big.Rat), new(big.Rat)
+	for _, c := range p.Spec.InitContainers {
+		x, ok := request(c.Resources.Requests, resource)
+		if !ok {
+			return nil, false
+		}
+		x.Add(x, running)
+		if x.Cmp(peak) > 0 {
+			peak.Set(x)
+		}
+		if c.RestartPolicy == "Always" {
+			running.Set(x)
+		} else if c.RestartPolicy != "" {
+			return nil, false
+		}
+	}
+	for _, c := range p.Spec.Containers {
+		x, ok := request(c.Resources.Requests, resource)
+		if !ok {
+			return nil, false
+		}
+		running.Add(running, x)
+	}
+	if running.Cmp(peak) > 0 {
+		peak.Set(running)
+	}
+	return peak, true
+}
+
 func total(pods []pod, resource string) (*big.Rat, bool) {
 	total := new(big.Rat)
-	add := func(s string) bool {
-		if s == "" {
-			return true
-		}
-		x, ok := quantity(s)
-		if ok {
-			total.Add(total, x)
-		}
-		return ok
-	}
 	for _, p := range pods {
 		if resource == "pods" {
 			total.Add(total, big.NewRat(1, 1))
 			continue
 		}
-		if !add(p.Spec.Overhead[resource]) {
+		overhead, ok := request(p.Spec.Overhead, resource)
+		if !ok {
 			return nil, false
 		}
-		if request, ok := p.Spec.Resources.Requests[resource]; ok {
-			if !add(request) {
-				return nil, false
-			}
-			continue
+		needed, ok := podRequest(p, resource)
+		if !ok {
+			return nil, false
 		}
-		for _, c := range p.Spec.Containers {
-			if !add(c.Resources.Requests[resource]) {
-				return nil, false
-			}
-		}
+		total.Add(total, overhead)
+		total.Add(total, needed)
 	}
 	return total, true
 }

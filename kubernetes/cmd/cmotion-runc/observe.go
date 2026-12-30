@@ -16,6 +16,7 @@ import (
 // Collect the runtime and kernel observations in one worker invocation.
 // Never return the raw OCI or CRI response, which can include the environment.
 type observation struct {
+	Sandbox     string `json:"sandbox,omitempty"`
 	Gone        bool   `json:"gone,omitempty"`
 	PID         int    `json:"pid,omitempty"`
 	Shim        int    `json:"shim,omitempty"`
@@ -108,6 +109,7 @@ func observe(uid, id, mode string) (observation, error) {
 		return out, err
 	}
 	out.PID = state.Pid
+	out.Sandbox = s.sandbox
 	out.Shim, err = strconv.Atoi(fields["PPid"])
 	if err != nil || out.Shim < 2 {
 		return out, errors.New("missing shim parent")
