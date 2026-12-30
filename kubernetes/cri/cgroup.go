@@ -51,14 +51,17 @@ func (r request) checkGroups(tree fs.FS) error {
 			return errScope
 		}
 		child, err := populated(tree, leaf)
-		if err != nil || child != parent {
+		// A waiting Pod has one populated sandbox parent but no
+		// processes in the claimed application leaf. This observation
+		// alone cannot rule out a later start.
+		if err != nil || r.state == "waiting" && child || r.state != "waiting" && child != parent {
 			return errScope
 		}
-		if child {
+		if parent {
 			live++
 		}
 	}
-	if r.state == "active" && live == 1 || r.state == "retired" && live == 0 {
+	if (r.state == "active" || r.state == "waiting") && live == 1 || r.state == "retired" && live == 0 {
 		return nil
 	}
 	return errScope

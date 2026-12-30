@@ -23,7 +23,19 @@ var errScope = errors.New("single-container Pod, sandbox, local runtime or cgrou
 // different attempt under the original UID blocks retirement even when
 // the old container has gone. containerd may retain stopped metadata.
 func (r request) scope(ctx context.Context, c scopeObserver) error {
-	live := r.state == "active"
+	// While the shim's create call is blocked, the sandbox must
+	// be Ready and the sole application container still Created.
+	live := r.state == "active" || r.state == "waiting"
+	want := v1.ContainerState_CONTAINER_EXITED
+	switch r.state {
+	case "waiting":
+		want = v1.ContainerState_CONTAINER_CREATED
+	case "active":
+		want = v1.ContainerState_CONTAINER_RUNNING
+	case "retired":
+	default:
+		return errScope
+	}
 	selector := map[string]string{podUID: r.uid}
 	for _, filter := range []*v1.PodSandboxFilter{{LabelSelector: selector}, {Id: r.sandbox}} {
 		out, err := c.ListPodSandbox(ctx, &v1.ListPodSandboxRequest{Filter: filter})
@@ -45,8 +57,7 @@ func (r request) scope(ctx context.Context, c scopeObserver) error {
 		}
 		for _, task := range out.Containers {
 			if task.GetId() != r.id || task.PodSandboxId != r.sandbox || task.Metadata == nil || task.Metadata.Attempt != 0 ||
-				task.Labels[podUID] != r.uid || live && task.State != v1.ContainerState_CONTAINER_RUNNING ||
-				!live && task.State != v1.ContainerState_CONTAINER_EXITED {
+				task.Labels[podUID] != r.uid || task.State != want {
 				return errScope
 			}
 		}
@@ -57,7 +68,7 @@ func (r request) scope(ctx context.Context, c scopeObserver) error {
 func (r request) retirement(ctx context.Context, c scopeObserver, local func(request) (string, error)) (cristatus.PodScope, error) {
 	var empty, first cristatus.PodScope
 	if !cristatus.Target(r.uid, r.id) || !cristatus.Target(r.uid, r.sandbox) || r.id == r.sandbox ||
-		r.state != "active" && r.state != "retired" {
+		r.state != "active" && r.state != "retired" && r.state != "waiting" {
 		return empty, errScope
 	}
 	for pass := 0; pass < 2; pass++ {

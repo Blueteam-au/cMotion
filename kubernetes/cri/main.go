@@ -53,7 +53,7 @@ func parse(args []string) (request, error) {
 		r.auditExecution = true
 	case "retirement":
 		f.StringVar(&r.sandbox, "sandbox-id", "", "complete Pod sandbox ID")
-		f.StringVar(&r.state, "state", "", "active or retired")
+		f.StringVar(&r.state, "state", "", "active, waiting or retired")
 	default:
 		return request{}, errors.New(usage)
 	}
@@ -71,7 +71,7 @@ func parse(args []string) (request, error) {
 			return request{}, errors.New(usage)
 		}
 	}
-	if args[0] == "retirement" && (!cristatus.Target(r.uid, r.sandbox) || r.id == r.sandbox || r.state != "active" && r.state != "retired") {
+	if args[0] == "retirement" && (!cristatus.Target(r.uid, r.sandbox) || r.id == r.sandbox || r.state != "active" && r.state != "retired" && r.state != "waiting") {
 		return request{}, errors.New(usage)
 	}
 	return r, nil

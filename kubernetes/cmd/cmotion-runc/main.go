@@ -24,6 +24,7 @@ import (
 const redisImage = "docker.io/library/redis@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2"
 
 type ticket struct {
+	GuardTx    string           `json:"guardTx,omitempty"`
 	Layout     string           `json:"layout,omitempty"`
 	Replica    bool             `json:"replica,omitempty"`
 	DirtyPages bool             `json:"dirtyPages,omitempty"`
@@ -36,6 +37,11 @@ type ticket struct {
 }
 
 func (t ticket) validate(actual profile) error {
+	if t.GuardTx != "" && (!idPattern.MatchString(t.GuardTx) || t.Layout == "" || t.DirtyPages ||
+		actual.Pod != "copy-"+t.GuardTx[:12] || actual.CSI || actual.LocalPV != "" || actual.ConfigDigest != "" ||
+		t.Transfer != "" || t.Replica || t.DirectCRI || t.SessionIP != "") {
+		return errChoice
+	}
 	if t.Layout != "" && (!idPattern.MatchString(t.Layout) || t.SessionIP != "" || t.Transfer != "" || t.Tree != (tasktree.Receipt{})) {
 		return errLayout
 	}
@@ -116,6 +122,14 @@ func loadSpec(id string) (spec, error) {
 func run(args []string) error {
 	if len(args) == 1 && args[0] == "cmotion-check-tools" {
 		return restoreTools()
+	}
+	if len(args) == 6 && args[0] == "cmotion-restore-choice" {
+		proof := release{UID: args[1], ID: args[2], Tx: args[3], Digest: args[4]}
+		result, err := proof.choose(state, args[5])
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(result)
 	}
 	if len(args) == 5 && args[0] == "cmotion-release" {
 		proof := release{UID: args[1], ID: args[2], Tx: args[3], Digest: args[4]}
@@ -234,6 +248,12 @@ func (s spec) create(id string, globals, options []string, t ticket) error {
 			return err
 		}
 	}
+	guard := s.guard(id, t)
+	if t.GuardTx != "" {
+		if err := recordClaim(d, guard); err != nil {
+			return err
+		}
+	}
 	if err := os.WriteFile(filepath.Join(d, "claimed", "id"), []byte(id), 0600); err != nil {
 		return err
 	}
@@ -242,7 +262,13 @@ func (s spec) create(id string, globals, options []string, t ticket) error {
 		if _, err := os.Stat(filepath.Join(d, "cancel")); !errors.Is(err, os.ErrNotExist) {
 			return errors.New("restore cancelled")
 		}
-		err := verifyCheckpoint(d, t.DirtyPages)
+		var err error
+		if t.GuardTx != "" {
+			err = checkChoice(d, guard)
+		}
+		if err == nil {
+			err = verifyCheckpoint(d, t.DirtyPages)
+		}
 		if err == nil {
 			break
 		}
@@ -314,6 +340,9 @@ func (s spec) start(id string, globals []string, t ticket) error {
 	}
 	if _, err = os.Stat(filepath.Join(d, "cancel")); !errors.Is(err, os.ErrNotExist) {
 		return errors.New("restore cancelled")
+	}
+	if err := checkChoice(d, s.guard(id, t)); err != nil {
+		return err
 	}
 	if err := s.confirmLayout(t, id, n); err != nil {
 		return err

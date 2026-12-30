@@ -172,3 +172,51 @@ func TestRetirementInput(t *testing.T) {
 		}
 	}
 }
+
+func TestWaitingContainer(t *testing.T) {
+	args := []string{"retirement", "--pod-uid", testUID, "--container-id", testID, "--sandbox-id", testSandbox, "--state", "waiting"}
+	r, err := parse(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, f := scopeTest(true)
+	ctx := t.Context()
+	if r.scope(ctx, f) == nil {
+		t.Fatal("running task")
+	}
+	f.containers[0].State = v1.ContainerState_CONTAINER_CREATED
+	sample, err := r.retirement(ctx, f, func(request) (string, error) { return testID, nil })
+	if err != nil || sample.State != "waiting" {
+		t.Fatal(err)
+	}
+	for i, mutate := range []func(*scopeFixture){
+		func(f *scopeFixture) { f.containers = nil },
+		func(f *scopeFixture) { f.containers = append(f.containers, f.containers[0]) },
+		func(f *scopeFixture) { f.boxes = nil },
+		func(f *scopeFixture) { f.boxes[0].State = v1.PodSandboxState_SANDBOX_NOTREADY },
+		func(f *scopeFixture) { f.containers[0].State = v1.ContainerState_CONTAINER_EXITED },
+		func(f *scopeFixture) { f.containers[0].Metadata.Attempt = 1 },
+	} {
+		_, f := scopeTest(true)
+		f.containers[0].State = v1.ContainerState_CONTAINER_CREATED
+		mutate(f)
+		if r.scope(ctx, f) == nil {
+			t.Fatal("unconfirmed waiting task", i)
+		}
+	}
+	base := "kubepods/burstable/pod" + testUID
+	on := &fstest.MapFile{Data: []byte("populated 1\n")}
+	tree := fstest.MapFS{"cgroup.controllers": {}, base + "/cgroup.events": on}
+	if err := r.checkGroups(tree); err != nil {
+		t.Fatal(err)
+	}
+	tree[base+"/"+testID+"/cgroup.events"] = on
+	if r.checkGroups(tree) == nil {
+		t.Fatal("populated application leaf")
+	}
+	delete(tree, base+"/"+testID+"/cgroup.events")
+	delete(tree, base+"/cgroup.events")
+	if r.checkGroups(tree) == nil {
+		t.Fatal("no sandbox cgroup")
+	}
+}

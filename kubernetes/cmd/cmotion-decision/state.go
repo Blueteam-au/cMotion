@@ -86,6 +86,7 @@ type state struct {
 	ClaimState *plan.ClaimState `json:",omitempty"`
 	podRetirement
 	executionLayout
+	restoreControl
 	ToFrozenMS, ToPodEvictedMS             float64              `json:",omitempty"`
 	SupervisedRelay                        bool                 `json:",omitempty"`
 	ResumeRoutes                           *plan.RoutePlan      `json:",omitempty"`
@@ -213,6 +214,9 @@ func (s state) next() []string {
 	case "ReleasedStorage":
 		return []string{"Reserved"}
 	case "Restoring":
+		if s.GuardedRestore {
+			return []string{"Commit", "RollingBack"}
+		}
 		return []string{"Commit"}
 	case "Commit":
 		return []string{"Publishing"}
@@ -234,6 +238,9 @@ func (s state) next() []string {
 // Resume only at documented, durable boundaries. All live fences must be
 // checked again by the driver before performing the returned instruction.
 func (s state) recovery() (string, error) {
+	if !s.validGuard() {
+		return "", errors.New("unverified restore choice during recovery")
+	}
 	if !s.validLayout() {
 		return "", errors.New("missing or changed process layout")
 	}
@@ -263,8 +270,15 @@ func (s state) recovery() (string, error) {
 		if s.inspectLocal() {
 			return "inspect-local", nil
 		}
+	case "RollingBack":
+		if s.GuardedRestore && s.RestoreDecision != nil {
+			return "verify-withdrawal", nil
+		}
 	case "Restoring":
 		if s.inspectable() {
+			if s.GuardedRestore {
+				return "resolve-restore", nil
+			}
 			return "inspect-restore", nil
 		}
 	case "Commit":
@@ -281,8 +295,9 @@ func (s state) recovery() (string, error) {
 
 // Restoring is a permit, not a receipt. An interruption may have happened
 // on either side of the runtime call. Only inspect the exact single task.
-// The driver cannot create another one, thaw the original, or publish any
-// endpoint on this decision. It still needs a normal gated Commit.
+// This decision cannot create another task or publish a route. A guarded
+// task can only return to its source with an exclusive worker withdrawal,
+// the complete retirement of the waiting Pod and a separate rollback permit.
 func (s state) inspectable() bool {
 	c := s.Candidate
 	if !s.validReservation() || !s.isolatedBeforeRestore() || !s.validTracking() || !s.validOrigin() || !s.residentMatches(s.Before) {
@@ -342,6 +357,9 @@ func (s state) validTracking() bool {
 }
 
 func (s state) start() error {
+	if !s.validGuard() {
+		return errors.New("unexpected restore control at preparation")
+	}
 	if !s.validLayout() {
 		return errors.New("missing or changed process layout")
 	}
@@ -522,6 +540,9 @@ func (s state) checkCSI(n state) error {
 }
 
 func (s state) advance(n state) error {
+	if !s.keepsGuard(n) {
+		return errors.New("missing or changed restore decision, sandbox or retirement proof")
+	}
 	if !n.validLayout() {
 		return errors.New("missing or changed process layout")
 	}
