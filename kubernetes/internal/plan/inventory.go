@@ -149,6 +149,7 @@ type pod struct {
 	Metadata meta
 	Spec     struct {
 		SecurityContext                                          struct{ RunAsUser, RunAsGroup *int64 }
+		Hostname                                                 string
 		SetHostnameAsFQDN                                        bool
 		Overhead                                                 map[string]string
 		Resources                                                struct{ Requests map[string]string }

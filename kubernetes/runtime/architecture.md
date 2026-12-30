@@ -49,6 +49,8 @@ The optional [execution check](execution.md) compares a process layout across fr
 
 An [external HTTP test](execution.md#http-service-with-no-in-container-tools) preserved a single executable's random memory, write sequence, open descriptor and file position without an in-container command. The source observer checks for an existing `/tmp` directory because the qualified CRIU build requires it on an immutable root.
 
+In the [live template experiment](admission.md#prepare-the-actual-standalone-pod) the application slot, container name, Pod name, hostname and Service name are independent. The controller uses the same Go builder for the dry run, gated create request and comparison after admission. It binds the original Service configuration through the return evacuation.
+
 ### Memory pre-copy
 
 The default path takes two separate leave-running checkpoints while the test relay queues a write. Each capture pauses the client briefly. This path also works on the tested LinuxKit ARM64 kernel without dirty tracking.

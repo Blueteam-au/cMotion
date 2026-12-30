@@ -65,7 +65,7 @@ func (s state) binding(row *plan.RoutePlan, uid string) (*routing, bool) {
 	if s.Sibling != nil {
 		peer = s.Sibling.Identity.Task.UID
 	}
-	return routes(row, s.App, s.Kind, uid, s.Service.UID, s.pool().UID, peer)
+	return routes(row, s.Origin.routeName(s.App), s.Kind, uid, s.Service.UID, s.pool().UID, peer)
 }
 
 func (s state) sourceBinding() *routing {
@@ -141,7 +141,7 @@ func (e evacuation) auditRoutes(l *ledger, r plan.Report) error {
 			return bad
 		}
 		p := r.Pods[index]
-		active, ok := routes(p.Routes, m.App, o.Kind, p.UID, o.Service.UID, o.Pool.UID, prev.PeerUID)
+		active, ok := routes(p.Routes, o.Origin.routeName(m.App), o.Kind, p.UID, o.Service.UID, o.Pool.UID, prev.PeerUID)
 		if !ok || active == nil || *active != *prev || len(p.Services) != len(p.Routes.Services) {
 			return bad
 		}

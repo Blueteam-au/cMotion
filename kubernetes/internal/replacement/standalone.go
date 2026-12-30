@@ -158,7 +158,8 @@ func Build(raw json.RawMessage, s Source, target, name string) (Candidate, error
 }
 
 // Request includes the full private workload. Send only to the original
-// API server via a dry-run request. Never log or store the returned bytes.
+// API server for the preview or the separately gated lab reservation.
+// Never log or store the returned bytes.
 func (c Candidate) Request() (json.RawMessage, error) {
 	if c.request == nil {
 		return nil, ErrProfile

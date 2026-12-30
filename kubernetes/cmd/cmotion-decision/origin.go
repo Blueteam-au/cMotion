@@ -1,6 +1,10 @@
 package main
 
-import "github.com/Blueteam-au/cMotion/kubernetes/internal/ocistatus"
+import (
+	"regexp"
+
+	"github.com/Blueteam-au/cMotion/kubernetes/internal/ocistatus"
+)
 
 // The disposable HTTP service exposes a read-only descriptor whose
 // position advances by one byte per acknowledged write. No exec or
@@ -10,25 +14,49 @@ type httpWitness struct {
 	FD               int64
 }
 
+type templateBinding struct{ Pod, Service string }
+
+var serviceName = regexp.MustCompile("^[a-z]([-a-z0-9]{0,61}[a-z0-9])?$")
+
+func (o origin) routeName(app string) string {
+	if o.Template != (templateBinding{}) {
+		return o.Template.Service
+	}
+	return app
+}
+
 // origin binds a Pod that predates the trial's RuntimeClass to independent
 // execution and data witnesses. It survives every UID change. No payload
 // bytes, Pod environment values or restart material belong in the ledger.
 type origin struct {
-	HTTP                                                             httpWitness `json:",omitzero"`
-	Layout                                                           string      `json:",omitempty"`
-	ResidentBytes                                                    int64       `json:",omitempty"`
-	ControllerUID, ParentUID                                         string      `json:",omitempty"`
+	Template                                                         templateBinding `json:",omitzero"`
+	HTTP                                                             httpWitness     `json:",omitzero"`
+	Layout                                                           string          `json:",omitempty"`
+	ResidentBytes                                                    int64           `json:",omitempty"`
+	ControllerUID, ParentUID                                         string          `json:",omitempty"`
 	UID, ID, ServiceUID, RunID, Hostname, ResidentSHA256, SpecSHA256 string
 }
 
 func (s state) validOrigin() bool {
+	if !s.validTemplate() {
+		return false
+	}
 	o := s.Origin
 	if o == (origin{}) {
-		return s.Source.Container != "catalog" && s.Source.Container != "orders" && s.Before.ResidentSHA256 == "" && s.After.ResidentSHA256 == "" &&
+		return !s.GuardedRestore && s.Source.Container != "catalog" && s.Source.Container != "orders" && s.Before.ResidentSHA256 == "" && s.After.ResidentSHA256 == "" &&
 			s.SourceSpec == "" && s.DestinationSpec == "" && s.FinalSpec == ""
 	}
 	external := o.HTTP != (httpWitness{})
-	if external != (s.Source.Container == "orders") {
+	originalName := o.Hostname
+	if v := o.Template; v != (templateBinding{}) {
+		// With a live template the queue slot is independent of the Pod,
+		// container and Service names. Bind all three to the first task.
+		if !external || !s.GuardedRestore || !serviceName.MatchString(v.Service) || v.Pod == "" ||
+			!s.SourceRuntime.CRI.Identity.Valid() || s.SourceRuntime.CRI.Container != s.Source.Container {
+			return false
+		}
+		originalName = v.Pod
+	} else if external != (s.Source.Container == "orders") {
 		return false
 	}
 	if external && (s.Kind != "Pod" || s.App != "solo" || s.restartPolicy() != "Never" ||
@@ -60,7 +88,7 @@ func (s state) validOrigin() bool {
 		return false
 	}
 	if s.Source.UID == o.UID {
-		return s.Source.ID == o.ID && s.Source.Name == o.Hostname && s.SourceRuntime.CRI.Handler == ""
+		return s.Source.ID == o.ID && s.Source.Name == originalName && s.SourceRuntime.CRI.Handler == ""
 	}
 	return s.Source.ID != o.ID && s.SourceRuntime.CRI.Handler == "cmotion"
 }

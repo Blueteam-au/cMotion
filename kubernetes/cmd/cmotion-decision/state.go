@@ -83,7 +83,8 @@ type layer struct {
 	PageBytes                                int64
 }
 type state struct {
-	ClaimState *plan.ClaimState `json:",omitempty"`
+	LiveTemplate *templateReceipt `json:",omitempty"`
+	ClaimState   *plan.ClaimState `json:",omitempty"`
 	podRetirement
 	executionLayout
 	restoreControl
