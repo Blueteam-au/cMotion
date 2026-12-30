@@ -65,6 +65,8 @@ Use [the placement audit](placement.md) with `--audit-placement` for cross-names
 
 Use [the Service route audit](routes.md) with `--audit-routes` for Pod, controller or whole-node EndpointSlice checks. It adds list access to `endpointslices.discovery.k8s.io` in the chosen scope. With all namespaces selected, even a residual endpoint for a retained DaemonSet prevents traffic clearance.
 
+With `--audit-volumes` the plugin checks all PVs for matching handles and [overlapping local or NFS paths](mounts.md#declarations-that-share-a-directory). It compares inline hostPath and NFS mounts from Pods in the requested scope. This comparison cannot rule out other network names, bind mounts, external clients or unobserved namespaces.
+
 Compare [kubelet publications and CSI staging mounts](mounts.md) using `--mount-evidence FILE` or `--mount-evidence -`. This enables the PV alias audit. Each selected worker, including the destination, must supply one fresh observation. In a whole-node plan, even a residual stage after the last Pod disappears prevents clearance.
 
 Inspect [CSI snapshots, restores and clones](snapshots.md) with `--audit-snapshots`. The planner compares the bidirectional binding, source driver and handle, class, retention, readiness, restore size, clone capacity and aliases. The result covers current metadata only.

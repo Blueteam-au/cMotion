@@ -4,6 +4,18 @@ The [dedicated pair](ec2.md#storage-and-integrity) tested the two-worker audit o
 
 A deleted Pod or an empty VolumeAttachment list can coexist with a mounted filesystem. The experimental Linux observer reads the mount namespace of one locally selected kubelet. The plugin compares observations with Kubernetes objects without touching the filesystem on a worker. The observer has no API client, network listener, runtime socket or mount operation. Use it only on trusted workers whose kubelet uses the standard root.
 
+## Declarations that share a directory
+
+Use `--audit-volumes` or a native `--include-volumes` preview. Distinct CSI handles can still reach the same files. The planner keeps handle and directory checks separate from kernel mount observations.
+
+- Local PVs are compared against local and hostPath PVs and inline hostPath volumes. A PV pinned exclusively to other workers by name or hostname can use the same absolute path. The planner includes unscheduled Pods and treats unknown placement conservatively.
+- The [NFS CSI node implementation](https://github.com/kubernetes-csi/csi-driver-nfs/blob/v4.13.6/pkg/nfs/nodeserver.go#L75-L134) builds its mount source from server, share and optional subdirectory attributes. The planner compares the resulting paths with other NFS CSI and in-tree NFS PVs and inline Pod references. It folds server names and attribute keys, normalizes IP addresses and directory separators and checks both directions of a parent-child relationship. It never performs DNS or filesystem lookups.
+- A missing or ambiguous location, unresolved template or parent traversal blocks the comparison. The planner retains the exact handle comparison when metadata is incomplete. A derived NFS clone or restore also needs a distinct declared path for its metadata links to pass the [snapshot audit](snapshots.md).
+
+`aliases` lists conflicting PV identities. `pathAudit.family` identifies local or NFS comparisons, `unresolved` counts unresolved locations, and `inlinePods` identifies conflicts in the requested Pod scope. PV inspection is cluster-wide. Inline comparison includes only the Pods returned for that scope. Raw server names, attributes and paths stay private.
+
+These declarations are incomplete evidence of actual access. Alternate exports, bind mounts, multiple names for one server, unobserved clients, changed labels or substituted directories still require a separate backend fence and fresh worker observations. The lab checks the sole supported claim, PV, access mode, driver, registration, published attachment or export, other consumers and expected fence blocker before each queued move. An unexpected claim also blocks a memory-only owner.
+
 ## Collect one fresh record per worker
 
 Build in the cMotion checkout. Select the Linux architecture for the workers. Install only the `cmotion-mounts` binary from `bin/native-runtime/linux-amd64/` on each worker using your normal trusted installation channel. No runtime configuration changes are needed.

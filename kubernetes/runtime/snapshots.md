@@ -19,7 +19,7 @@ kubectl cmotion evacuate node/worker-a --to worker-b --all-namespaces --dry-run 
 
 | API resource | Access | Reason |
 | --- | --- | --- |
-| PersistentVolumes | Cluster-wide list | Resolve original and copied claims and detect known handle aliases |
+| PersistentVolumes | Cluster-wide list | Resolve original and copied claims and detect known handle aliases and [overlapping NFS paths](mounts.md#declarations-that-share-a-directory) |
 | VolumeSnapshotClasses | Cluster-wide list | Resolve the class, driver and deletion policy |
 | VolumeSnapshots | List in the selected namespace, or across namespaces for a whole worker | Find snapshots whose source is a selected claim in that namespace |
 | VolumeSnapshotContents | Get each referenced cluster-scoped name | Check the reverse reference, original disk, time, size and readiness |
