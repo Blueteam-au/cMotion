@@ -174,3 +174,17 @@ func TestMountEvidenceScope(t *testing.T) {
 		}
 	}
 }
+
+func TestSnapshotAuditScope(t *testing.T) {
+	for _, cmd := range []string{"plan pod/db -n test", "move statefulset/api --dry-run", "evacuate node/a --dry-run --all-namespaces"} {
+		parsed, err := parse(strings.Fields(cmd + " --to b --audit-snapshots"))
+		if err != nil || parsed.inspect == nil || !parsed.inspect.AuditSnapshots || !parsed.inspect.AuditVolumes || !parsed.inspect.Snapshots {
+			t.Fatal(cmd, parsed, err)
+		}
+	}
+	for _, cmd := range []string{"move pod/db -n test --journal /private", "move docker", "evacuate a", "check docker"} {
+		if _, err := parse(strings.Fields(cmd + " --to b --audit-snapshots")); err == nil {
+			t.Fatal("unexpected live operation", cmd)
+		}
+	}
+}

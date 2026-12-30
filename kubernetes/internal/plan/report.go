@@ -23,6 +23,7 @@ func ref(kind string, m meta) Identity {
 }
 
 type Report struct {
+	SnapshotsAudited bool              `json:"snapshotsAudited,omitempty"`
 	MountWorkers     map[string]string `json:"mountWorkers,omitempty"`
 	MountsAudited    bool              `json:"mountsAudited,omitempty"`
 	PlacementAudited bool              `json:"placementAudited,omitempty"`
@@ -181,6 +182,10 @@ func (i inventory) report(selected []pod, kind, name string) (Report, error) {
 		if len(v.Blockers) > 0 {
 			r.Blockers = append(r.Blockers, fmt.Sprintf("%s/%s has blockers", v.Namespace, v.Name))
 		}
+	}
+	if i.backups != nil {
+		r.SnapshotsAudited = true
+		r.Requirements = append(r.Requirements, "snapshot and copy metadata cannot establish historical PVC identity, application consistency, provider ownership or a final storage delta")
 	}
 	if i.mounts != nil {
 		r.MountWorkers = map[string]string{}

@@ -36,7 +36,7 @@ type options struct {
 
 func parse(args []string) (options, error) {
 	var o options
-	var all, snapshots, audit, routes, placement bool
+	var all, snapshots, auditSnapshots, audit, routes, placement bool
 	f := flag.NewFlagSet("kubectl cmotion", flag.ContinueOnError)
 	f.Usage = func() {
 		fmt.Fprintln(f.Output(), `kubectl cmotion check WORKLOAD [--to NODE] [options]
@@ -60,6 +60,7 @@ Use kubectl get motionworkloads,migrations -n cmotion-system for status.`)
 	f.StringVar(&o.ebsEvidence, "ebs-evidence", "", "compare EC2 DescribeVolumes JSON from a regular file or - and audit volume aliases")
 	f.StringVar(&o.evidence, "cri-evidence", "", "compare trusted cmotion-cri JSON receipts from a regular file or - for stdin")
 	f.BoolVar(&all, "all-namespaces", false, "include all namespaces in a node plan")
+	f.BoolVar(&auditSnapshots, "audit-snapshots", false, "compare dynamic CSI snapshots, restores and clones with the selected PVCs and audit PV aliases")
 	f.BoolVar(&snapshots, "snapshot-classes", false, "also list matching CSI snapshot classes in a plan")
 	f.BoolVar(&placement, "audit-placement", false, "read all Pods, Nodes and Namespaces to check Pod affinity, anti-affinity and topology spread")
 	f.BoolVar(&routes, "audit-routes", false, "reconcile selector Services with observed Pod endpoints and detect additional EndpointSlice references")
@@ -123,7 +124,7 @@ Use kubectl get motionworkloads,migrations -n cmotion-system for status.`)
 		if f.NArg() != 0 || o.timeout <= 0 || (o.volumes && !preview) || o.journal != "" || !o.cmd.Wait || o.cmd.Profile != "" || o.cmd.MaxPauseMS != 0 {
 			return o, errors.New("unexpected plan argument or execution option")
 		}
-		o.inspect = &plan.Options{Resource: o.cmd.Name, To: o.cmd.To, AllNamespaces: all, Snapshots: snapshots, AuditRoutes: routes, AuditPlacement: placement, AuditVolumes: audit || o.volumes || o.ebsEvidence != "" || o.mountEvidence != ""}
+		o.inspect = &plan.Options{Resource: o.cmd.Name, To: o.cmd.To, AllNamespaces: all, Snapshots: snapshots || auditSnapshots, AuditSnapshots: auditSnapshots, AuditRoutes: routes, AuditPlacement: placement, AuditVolumes: audit || auditSnapshots || o.volumes || o.ebsEvidence != "" || o.mountEvidence != ""}
 		if explicitNS {
 			o.inspect.Namespace = o.client.Namespace
 		} else if preview {
@@ -136,7 +137,7 @@ Use kubectl get motionworkloads,migrations -n cmotion-system for status.`)
 		}
 		return o, o.inspect.Validate()
 	}
-	if all || snapshots || audit || routes || placement || o.evidence != "" || o.ebsEvidence != "" || o.mountEvidence != "" {
+	if all || snapshots || auditSnapshots || audit || routes || placement || o.evidence != "" || o.ebsEvidence != "" || o.mountEvidence != "" {
 		return o, errors.New("use inventory options with a native plan, check or dry run")
 	}
 	pod := strings.HasPrefix(o.cmd.Name, "pod/")

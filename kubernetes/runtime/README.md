@@ -44,7 +44,8 @@ Use existing read credentials or grant only the following verbs as needed. The o
 | Claims | list in scope, get cluster-wide | PVCs, then the referenced PVs |
 | CSI inspection | list | CSIDrivers, CSINodes and VolumeAttachments |
 | Optional volume audit | list | PersistentVolumes for claim checks. Whole-node audits also list VolumeAttachments even on an empty node |
-| Optional snapshot discovery | list | VolumeSnapshotClasses only with `--snapshot-classes` and CSI volumes |
+| Optional snapshot discovery | list | VolumeSnapshotClasses with `--snapshot-classes` or `--audit-snapshots` and CSI volumes |
+| Optional snapshot audit | list in scope, get cluster-wide | VolumeSnapshots and only their selected VolumeSnapshotContents. Includes the PV alias audit |
 
 CPU and memory figures are in cores and bytes. Read `capacity` as lower bounds from visible requests, including Pod overhead. The default namespaced inventory omits other tenants. With `--audit-placement`, resident CPU, memory and Pod slot estimates include the wider inventory. `driverCapacity` compares known incoming PVs, visible resident volumes and attachments against the [CSINode volume limit](https://kubernetes.io/docs/reference/kubernetes-api/storage/csi-node-v1/). The audit compares [driver and volume handle](https://kubernetes.io/docs/concepts/storage/volumes/#csi) pairs across PVs. Two distinct handles can still alias one backend directory. Provider verification remains necessary.
 
@@ -63,6 +64,8 @@ Use [the placement audit](placement.md) with `--audit-placement` for cross-names
 Use [the Service route audit](routes.md) with `--audit-routes` for Pod, controller or whole-node EndpointSlice checks. It adds list access to `endpointslices.discovery.k8s.io` in the chosen scope. With all namespaces selected, even a residual endpoint for a retained DaemonSet prevents traffic clearance.
 
 Compare [kubelet publications and CSI staging mounts](mounts.md) using `--mount-evidence FILE` or `--mount-evidence -`. This enables the PV alias audit. Each selected worker, including the destination, must supply one fresh observation. In a whole-node plan, even a residual stage after the last Pod disappears prevents clearance.
+
+Inspect [CSI snapshots, restores and clones](snapshots.md) with `--audit-snapshots`. The planner compares the bidirectional binding, source driver and handle, class, retention, readiness, restore size, clone capacity and aliases. The result covers current metadata only.
 
 For the standard AWS EBS CSI driver, [compare provider attachments](ebs.md) using `--ebs-evidence FILE` or `--ebs-evidence -`. The plugin checks a private AWS CLI DescribeVolumes response against both node identities, zones, PV aliases and the source attachment. The existing storage blockers remain. The comparison never accesses AWS.
 

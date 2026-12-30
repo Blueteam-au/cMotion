@@ -2,6 +2,7 @@ package plan
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 )
@@ -10,6 +11,8 @@ type claim struct {
 	Metadata meta
 	Spec     struct {
 		VolumeName, StorageClassName, VolumeMode string
+		DataSource, DataSourceRef                *copySource
+		Resources                                struct{ Requests map[string]string }
 		AccessModes                              []string
 	}
 	Status struct{ Phase string }
@@ -17,6 +20,7 @@ type claim struct {
 type persistentVolume struct {
 	Metadata meta
 	Spec     struct {
+		Capacity                     map[string]string
 		ClaimRef                     struct{ Name, Namespace, UID string }
 		AccessModes                  []string
 		VolumeMode, StorageClassName string
@@ -59,8 +63,8 @@ type attachment struct {
 	}
 }
 type snapshotClass struct {
-	Metadata meta
-	Driver   string
+	Metadata               meta
+	Driver, DeletionPolicy string
 }
 type storage struct {
 	claims        []claim
@@ -69,6 +73,7 @@ type storage struct {
 	registrations []registration
 	attachments   []attachment
 	snapshots     []snapshotClass
+	backups       *snapshotIndex
 }
 
 type Attachment struct {
@@ -78,6 +83,7 @@ type Attachment struct {
 	Healthy  bool   `json:"healthy"`
 }
 type VolumePlan struct {
+	SnapshotAudit   *SnapshotAudit    `json:"snapshotAudit,omitempty"`
 	Mounts          *PublicationAudit `json:"mounts,omitempty"`
 	EBS             *EBSComparison    `json:"ebs,omitempty"`
 	DriverIdentity  *Identity         `json:"driverIdentity,omitempty"`
@@ -126,7 +132,14 @@ func (i *inventory) readStorage(ctx context.Context, k reader, selected []pod) e
 		if err := list(ctx, k, false, "persistentvolumes", &all); err != nil {
 			return err
 		}
+		seen := map[string]bool{}
 		for _, pv := range all {
+			if _, dup := i.volumes[pv.Metadata.Name]; dup || pv.Metadata.Name == "" || seen[pv.Metadata.UID] {
+				return errors.New("ambiguous persistent volume inventory")
+			}
+			if pv.Metadata.UID != "" {
+				seen[pv.Metadata.UID] = true
+			}
 			i.volumes[pv.Metadata.Name] = pv
 		}
 	}
@@ -159,9 +172,22 @@ func (i *inventory) readStorage(ctx context.Context, k reader, selected []pod) e
 		}
 	}
 	if i.Snapshots {
-		return list(ctx, k, false, "volumesnapshotclasses.snapshot.storage.k8s.io", &i.snapshots)
+		if err := list(ctx, k, false, "volumesnapshotclasses.snapshot.storage.k8s.io", &i.snapshots); err != nil {
+			return err
+		}
+		if i.AuditSnapshots {
+			return i.readSnapshots(ctx, k, needed)
+		}
 	}
 	return nil
+}
+
+func boundVolume(c claim, pv persistentVolume) bool {
+	b := pv.Spec.ClaimRef
+	return c.Metadata.UID != "" && c.Metadata.DeletionTimestamp == "" && c.Status.Phase == "Bound" &&
+		pv.Metadata.UID != "" && pv.Metadata.DeletionTimestamp == "" && pv.Status.Phase == "Bound" &&
+		c.Spec.VolumeName != "" && c.Spec.VolumeName == pv.Metadata.Name && b.UID == c.Metadata.UID &&
+		b.Name == c.Metadata.Name && b.Namespace == c.Metadata.Namespace && c.Spec.StorageClassName == pv.Spec.StorageClassName
 }
 
 func (i inventory) volume(p pod, v volume) VolumePlan {
@@ -196,9 +222,7 @@ func (i inventory) volume(p pod, v volume) VolumePlan {
 	}
 	pv := i.volumes[c.Spec.VolumeName]
 	r.Volume = ref("PersistentVolume", pv.Metadata)
-	b := pv.Spec.ClaimRef
-	if c.Metadata.UID == "" || c.Metadata.DeletionTimestamp != "" || c.Status.Phase != "Bound" || pv.Metadata.UID == "" || pv.Metadata.DeletionTimestamp != "" || pv.Status.Phase != "Bound" ||
-		c.Spec.VolumeName != pv.Metadata.Name || b.UID != c.Metadata.UID || b.Name != name || b.Namespace != ns || c.Spec.StorageClassName != pv.Spec.StorageClassName {
+	if !boundVolume(c, pv) {
 		r.block("missing, deleting or inconsistent PVC/PV binding")
 		return r
 	}
@@ -241,6 +265,9 @@ func (i inventory) volume(p pod, v volume) VolumePlan {
 			r.block("read-only CSI volume")
 		}
 		i.csi(p, pv, &r)
+		if i.backups != nil {
+			i.auditSnapshots(c, pv, &r)
+		}
 		if i.EBS != nil && isEBS(r.Driver) {
 			i.compareEBS(p.Spec.NodeName, pv.Spec.CSI.VolumeHandle, &r)
 		}

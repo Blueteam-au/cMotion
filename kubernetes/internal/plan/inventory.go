@@ -20,11 +20,11 @@ type reader interface {
 // Options has no journal, approval or force switch. A namespace-scoped
 // inventory must never be confused with a whole-node evacuation.
 type Options struct {
-	Mounts                                                              []mountstate.Receipt
-	EBS                                                                 *EBSEvidence
-	CRI                                                                 []cristatus.Receipt
-	Resource, Namespace, To                                             string
-	AllNamespaces, Snapshots, AuditVolumes, AuditRoutes, AuditPlacement bool
+	Mounts                                                                              []mountstate.Receipt
+	EBS                                                                                 *EBSEvidence
+	CRI                                                                                 []cristatus.Receipt
+	Resource, Namespace, To                                                             string
+	AllNamespaces, Snapshots, AuditSnapshots, AuditVolumes, AuditRoutes, AuditPlacement bool
 }
 
 var label = regexp.MustCompile("^[a-z0-9]([-a-z0-9]*[a-z0-9])?$")
@@ -63,11 +63,11 @@ func (o Options) Validate() error {
 // Deliberately omit commands, environment and credentials. CSI volume
 // handles are compared in memory only and are never included in reports.
 type meta struct {
-	Name, Namespace, UID, ResourceVersion, DeletionTimestamp string
-	Generation                                               int64
-	Labels, Annotations                                      map[string]string
-	OwnerReferences                                          []owner
-	Finalizers                                               []string
+	Name, Namespace, UID, ResourceVersion, DeletionTimestamp, CreationTimestamp string
+	Generation                                                                  int64
+	Labels, Annotations                                                         map[string]string
+	OwnerReferences                                                             []owner
+	Finalizers                                                                  []string
 }
 type owner struct {
 	APIVersion, Kind, Name, UID string
@@ -262,7 +262,10 @@ func Inspect(ctx context.Context, k reader, o Options) (Report, error) {
 	if err := o.Validate(); err != nil {
 		return Report{}, err
 	}
-	if o.EBS != nil || o.Mounts != nil {
+	if o.AuditSnapshots {
+		o.Snapshots = true
+	}
+	if o.EBS != nil || o.Mounts != nil || o.AuditSnapshots {
 		o.AuditVolumes = true
 	}
 	i := inventory{Options: o, nodes: map[string]node{}}
