@@ -1,5 +1,7 @@
 # Inspect CSI snapshots, restores and clones
 
+The [dedicated pair](ec2.md#storage-and-integrity) used three access modes and verified nine snapshot and copy inventories with real NFS CSI objects after the writer stopped.
+
 Use the optional audit to trace existing [dynamic snapshots](https://kubernetes.io/docs/concepts/storage/volume-snapshots/) and same-namespace [PVC clones](https://kubernetes.io/docs/concepts/storage/volume-pvc-datasource/) from the CSI filesystem claims of a selected Pod, Deployment, StatefulSet or worker. The plugin reads existing objects. It cannot create a backup, quiesce an application or grant a storage handoff.
 
 ```sh

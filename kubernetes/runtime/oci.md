@@ -1,5 +1,7 @@
 # Compare an existing Pod with containerd's stored OCI spec
 
+The [dedicated pair](ec2.md) added live stored OCI comparisons to all 284 attempted transactions in the 22 accepted trials, including deliberate rollbacks.
+
 The optional audit inspects an already-running Pod under the normal containerd runc v2 handler. It works without a custom RuntimeClass or workload changes on the source. Use it to find incompatible images, mounts, namespaces, security settings and cgroup layouts. A clean inventory grants no authority to checkpoint, restore, release a volume or remove a Pod.
 
 ## Collect and compare

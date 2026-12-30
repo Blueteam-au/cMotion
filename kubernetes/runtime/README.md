@@ -2,6 +2,8 @@
 
 Two paths are available on this branch. The plugin can inspect an existing Kubernetes workload using read-only API calls. The [disposable lab](#run-the-experiment) can also move real processes with the help of a destination RuntimeClass. Execution is restricted to isolated test fixtures. The host operator and [supervised ledger experiment](../native/README.md) have separate protocols and permissions.
 
+Read the [architecture and compatibility matrix](architecture.md#compatibility-and-next-steps), [two-worker EC2 results](ec2.md) and [local validation series](validation.md). The dedicated Debian pair exercised 216 committed moves through containerd, including 18 moves tracing back to applications that were Ready before the Kubernetes RuntimeClass existed.
+
 ## Inspect an existing workload
 
 Build the plugin with Go 1.25 or later. Use a trusted kubectl and kubeconfig. Review the current context before reading an inventory.
@@ -128,6 +130,12 @@ Use `NATIVE_ARCH=amd64` for an x86-64 cross-build. The runner builds for the Doc
 Controller trials require the lab's [per-controller ServiceAccounts](architecture.md#controller-identity), unmodified webhook rules and the dedicated administrator kubeconfig for server-side previews. A failed identity check stops the transaction. An accepted eviction requires forward recovery or manual inspection. Never disable the webhook to unblock a pending Pod.
 
 The privileged workers, test webhook and trusted checkpoint inputs have a node-level trust boundary. No user workloads, credentials or other tenants belong in the lab. The test servers accept plaintext private traffic. Do not expose them outside the isolated network. The test coordinator has administrator privileges through Docker and the ephemeral kubeconfig. The restored application has no service account token, extra capabilities or writable image layer. Do not install the adapter as a default runtime or copy the admission fixture into an existing cluster.
+
+### Dedicated Debian workers
+
+The matching companion branch contains `tests/runtime/pair/README.md`. Use its `prepare.py` and `qualify.py` only on fresh, isolated Debian 13 x86-64 machines with independent shutdown deadlines. It prepares and tests one pair and has no cloud provisioning code. Control-plane access and root rights belong to this test harness. No existing kubeconfig is needed.
+
+The pair can import a stock Redis Pod (`PREEXISTING=1`), test running CRIU pre-dumps (`DIRTY_PAGES=1`), replicate complete acknowledged Redis writes on local volumes, or move existing controller members (`IMPORT_CONTROLLERS=1 PEERS=all MOUNT_CONFIG=1`). The [results](ec2.md) give the tested storage, placement, interruption and network limits. To check the exported results locally, run `python3 -B ../cMotion-testing/tests/runtime/aggregate.py --series ec2-native` from the application root.
 
 ### Crossing independent kernels
 

@@ -1,5 +1,7 @@
 # Operating a managed pair
 
+For Kubernetes-managed workloads, use the [native planner](../kubernetes/runtime/README.md) for read-only checks. The [experimental restore path](../kubernetes/runtime/architecture.md) has its own owner ledger, worker requirements and recovery boundaries. The host recovery steps below apply to registered Docker and Compose workloads.
+
 Use an isolated pair and a maintenance window for first qualification. The controller runs on node `a`, which can also host the service. Node `b` is a trusted SSH worker. The controller must remain reachable and its state must be durable. There is no second controller or automatic takeover.
 
 ## Eligibility

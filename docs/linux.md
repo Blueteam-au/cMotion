@@ -1,5 +1,7 @@
 # Setting up two Linux hosts
 
+These instructions configure Docker hosts. For native Kubernetes workloads, start with the [read-only inspection guide](../kubernetes/runtime/README.md). The [Debian worker experiment](../kubernetes/runtime/ec2.md) uses a separate installation on disposable machines.
+
 Use two dedicated x86-64 machines from the same image. Start with the [tested versions and limitations](https://github.com/Blueteam-au/cMotion-testing/blob/main/docs/linux-validation.md) and the [workload requirements](operations.md#eligibility). To try a live move with a working proxy and continuous writes, use the [disposable Linux lab](https://github.com/Blueteam-au/cMotion-testing/blob/main/tests/live/linux.md).
 
 The examples use root on two hosts with systemd, cgroup v2, rootful Docker, runc, CRIU, OpenSSH, util-linux, iproute2 and e2fsprogs. Use a kernel with checkpoint/restore, soft-dirty tracking, loop devices, ext4 and tmpfs `noswap` support. Match CPU features, kernel release, container stack, Docker settings and binary hashes. A package name alone cannot establish compatibility.

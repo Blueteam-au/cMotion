@@ -1,5 +1,7 @@
 # Implementation and timing
 
+This document describes the Docker and Compose engine. The [Kubernetes runtime design](../kubernetes/runtime/architecture.md) explains how the experimental adapter restores PID 1 through containerd, transfers controller ownership and fences storage.
+
 ## What can be staged
 
 The controller runs locally on one of the nodes. For a two-host move it starts a local worker and an SSH worker per service. Each worker has an exclusive file lock and a durable transaction reservation. The controller runs the two host checks concurrently over separate worker streams. It waits for both replies, including on failure, before closing connections or starting the reservation phase. A worker reads Docker version, runtime and image metadata through the local Engine socket for each check. The two workers compare executable hashes for the worker, CRIU and runc to detect mismatched patches even when upstream version strings agree. No checkpoint, application data or SSH credential passes through a third-party service.

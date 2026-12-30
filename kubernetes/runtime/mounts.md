@@ -1,5 +1,7 @@
 # Compare kubelet mounts with the Pod and volume inventory
 
+The [dedicated pair](ec2.md#storage-and-integrity) tested the two-worker audit on 12 storage moves and rejected a remaining stage in six trials.
+
 A deleted Pod or an empty VolumeAttachment list can coexist with a mounted filesystem. The experimental Linux observer reads the mount namespace of one locally selected kubelet. The plugin compares observations with Kubernetes objects without touching the filesystem on a worker. The observer has no API client, network listener, runtime socket or mount operation. Use it only on trusted workers whose kubelet uses the standard root.
 
 ## Collect one fresh record per worker

@@ -62,6 +62,8 @@ kubectl get migrations -n cmotion-system
 
 A [read-only planner and restore-only RuntimeClass](kubernetes/runtime/README.md) extend this work to existing Kubernetes workloads. Use `kubectl cmotion check pod/postgres-0 --to worker-02` to inspect the selected namespace. Use `kubectl cmotion move deployment/api -n sales --to worker-02 --dry-run` to preview controller and placement constraints. The isolated two-worker experiment restores Redis, Memcached and PostgreSQL under the destination kubelet, transfers storage ownership and evacuates a cordoned worker. See the [compatibility matrix](kubernetes/runtime/architecture.md) and [measurements](kubernetes/runtime/validation.md) before trying the disposable lab. General live moves remain disabled.
 
+In [22 dedicated EC2 trials](kubernetes/runtime/ec2.md), the native runtime completed 216 moves and 68 intentional rollbacks with 558,842 verified writes. Eighteen moves traced back to pre-existing Pods, including Deployment and StatefulSet members. Median hold was 5.43 seconds and the fastest was 872.7 ms. The qualification runner requires disposable workers.
+
 A separate [two-worker K3s lab](kubernetes/native/README.md) moves a synthetic process between Kubernetes-managed Pods and can replicate an append-only ledger and SQLite database between two dedicated local PVCs. It requires a purpose-built supervisor and elevated privileges. Existing applications and arbitrary claims are outside this experiment. See the [runtime decision](kubernetes/native/architecture.md) and [native measurements](kubernetes/native/validation.md).
 
 ## Build the CLI

@@ -1,5 +1,7 @@
 # Inspecting placement before a native Pod move
 
+The [dedicated pair](ec2.md#refusals-and-recovery) exercised six placement refusals and eight moves with the topology policy enabled.
+
 Use `--audit-placement` to include rules between Pods and explicit hard topology spread constraints in a native inspection. This is opt-in because even a workload with no affinity rules can conflict with another namespace's Pod. The default inventory retains its narrower permissions and still blocks Pods with unreviewed placement constraints.
 
 ```sh
