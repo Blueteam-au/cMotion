@@ -3,6 +3,8 @@ package localproof
 import (
 	"bytes"
 	"crypto/sha1" // Matches redis.sha1hex in the isolated integrity workload.
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 )
 
@@ -50,4 +52,24 @@ func (w AOFEnd) Verify(log []byte) bool {
 		}
 	}
 	return len(log) == 0 && chain == w.Chain
+}
+
+// MatchesNext checks the acknowledgement and a separately sampled digest
+// of the bytes appended by one release. The existing AOF can include a
+// preload. Its prefix, open file and offset must be verified independently.
+// Only the known Redis script and a previously selected DB 0 qualify.
+func (w AOFEnd) MatchesNext(after AOFEnd, appended int64, digest string) bool {
+	if appended != int64(perWrite) || w.Count < 1 || after.Count <= w.Count || after.Count-w.Count != 1 ||
+		len(w.Chain) != 40 {
+		return false
+	}
+	if _, err := hex.DecodeString(w.Chain); err != nil {
+		return false
+	}
+	next := fmt.Sprintf("%x", sha1.Sum([]byte(fmt.Sprintf("%s:%d", w.Chain, after.Count))))
+	if next != after.Chain {
+		return false
+	}
+	sum := sha256.Sum256([]byte(multi + writes + next + exec))
+	return digest == hex.EncodeToString(sum[:])
 }

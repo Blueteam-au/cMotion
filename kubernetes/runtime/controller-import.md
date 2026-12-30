@@ -30,6 +30,8 @@ On failure compare `controller-originals.json` with each transaction's `origin.s
 
 The two lab workers share a kernel. This profile does not cover a controller rollout, other ordinals writing the claim, driver failover, forced detachment, an independently administered export, general controller templates or arbitrary clients. The installed operator and read-only workload previews retain their previous behavior.
 
+The [supervised first-write profile](publication.md#recovering-a-queued-write-on-an-imported-statefulset) tests two additional failure points with the same original storage and process checks. It verifies the first new transaction in the AOF before allowing the writer to continue.
+
 ## Observed round trips
 
 On 30 December 2026 UTC the above profile and a second run with `ACCESS_MODE=ReadWriteOncePod STATS_ROLLBACK=1` completed two round trips each for the imported Deployment and StatefulSet. The other two workloads in each run were storage-free standalone Pods. Across all four workloads the two runs committed 16 moves, rolled back seven deliberate faults, verified 49,987 writes and detected no integrity failure. They included 17 controller deaths, two interrupted receivers and one dial retry before any bytes were sent.

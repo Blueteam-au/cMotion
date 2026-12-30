@@ -6,19 +6,19 @@ import (
 	"reflect"
 )
 
-// This handshake requires an independent, surviving writer. Initially
-// qualify only the two-member imported controller fixtures with dedicated
-// Services. Their source tasks have retired before publication begins.
+// This handshake requires the independent writer, dedicated Services
+// and a retired source. For a mounted StatefulSet the first release
+// additionally needs an observed on-disk transaction before streaming.
 func (s state) relayProfile() bool {
 	return s.SupervisedRelay && txID.MatchString(s.Tx) && s.Origin != (origin{}) &&
-		(s.Kind == "Deployment" || s.Kind == "StatefulSet") && s.Sibling != nil &&
+		(s.Kind == "Deployment" || s.Kind == "StatefulSet") &&
 		s.OriginalPolicy == nil && s.validOrigin() && s.Source.Container == "redis" &&
-		s.Storage == "none" && !s.DirectTCP && s.Group == nil && !s.ServiceIsolation &&
+		(s.Storage == "none" || s.Storage == "nfs" && s.Origin.Single != (importedController{})) && !s.DirectTCP && s.Group == nil && !s.ServiceIsolation &&
 		s.DirectCRI && s.SourceRoutes != nil
 }
 
 func (s state) noRelayEvidence() bool {
-	return s.ResumeRoutes == nil && s.Held.ReleaseTx == "" && s.Held.ReleaseHoldUS == 0 &&
+	return s.FirstWrite == nil && s.ResumeRoutes == nil && s.Held.ReleaseTx == "" && s.Held.ReleaseHoldUS == 0 &&
 		s.Resumed.ReleaseTx == "" && s.Resumed.ReleaseHoldUS == 0
 }
 
@@ -47,9 +47,8 @@ func (s state) resumeMembership() bool {
 func (s state) inspectPublication() bool {
 	c, d := s.Candidate, s.Destination
 	if !s.relayProfile() || !s.VerificationGated || !s.SourceRetired ||
-		s.StorageFenced || !s.sealedConfig() || !reflect.DeepEqual(s.PublishingConfig, s.OriginalConfig) ||
-		!reflect.DeepEqual(s.VerifiedConfig, s.OriginalConfig) || s.SiblingGated == nil ||
-		s.SiblingGated.Identity != s.Sibling.Identity || s.SiblingGated.Count <= s.Sibling.Count ||
+		!s.publicationOwner() || !s.validFirstWrite() || !s.sealedConfig() ||
+		!reflect.DeepEqual(s.PublishingConfig, s.OriginalConfig) || !reflect.DeepEqual(s.VerifiedConfig, s.OriginalConfig) ||
 		!s.taskCRI(d, s.DestinationRuntime, true) || c.UID != d.UID || c.ID != d.ID || c.Name != d.Name ||
 		d.UID == s.Source.UID || d.ID == s.Source.ID || d.Node != s.Target || d.Node == s.Source.Node ||
 		d.Container != s.Source.Container || d.Image != s.Source.Image || d.QoS != s.Source.QoS ||
@@ -59,8 +58,7 @@ func (s state) inspectPublication() bool {
 		return false
 	}
 	if s.Phase == "Activated" {
-		return s.RouteVerified && s.resumeMembership() && s.releasedOnce() && s.SiblingAfter != nil &&
-			s.SiblingAfter.Identity == s.Sibling.Identity && s.SiblingAfter.Count > s.SiblingGated.Count
+		return s.RouteVerified && s.resumeMembership() && s.releasedOnce()
 	}
 	if s.RouteVerified || s.SiblingAfter != nil || s.Resumed != (progress{}) {
 		return false
@@ -76,7 +74,8 @@ func (s state) checkRelay(n state) bool {
 	if !s.SupervisedRelay {
 		return n.noRelayEvidence()
 	}
-	if !n.relayProfile() {
+	if !n.relayProfile() || !n.validFirstWrite() ||
+		n.Phase != "Activated" && !reflect.DeepEqual(s.FirstWrite, n.FirstWrite) {
 		return false
 	}
 	if n.Phase == "Holding" {

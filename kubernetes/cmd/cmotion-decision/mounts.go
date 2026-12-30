@@ -67,6 +67,8 @@ func (s state) expectedMount() (worker, uid string, needed bool) {
 		return "", "", true
 	case "Restoring":
 		return s.Target, s.Candidate.UID, true
+	case "Resuming", "Activated":
+		return s.Target, s.Destination.UID, s.SupervisedRelay && s.Storage == "nfs"
 	case "Commit", "Publishing", "Committed":
 		return s.Target, s.Destination.UID, true
 	}

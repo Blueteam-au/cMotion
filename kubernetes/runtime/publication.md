@@ -1,6 +1,6 @@
 # Recovering the first write through a Service
 
-A successful restore proves that a process is running. It cannot tell a new coordinator whether an interrupted client has already changed application state. The [decision journal](../cmd/cmotion-decision/relay.go) and an independent validation relay experiment with this boundary. Only imported, single-container, storage-free Redis members of the qualified two-member Deployment and StatefulSet use it.
+A successful restore proves that a process is running. It cannot tell a new coordinator whether an interrupted client has already changed application state. The [decision journal](../cmd/cmotion-decision/relay.go) and an independent validation relay experiment with this boundary. The first profile uses imported, single-container, storage-free Redis members of a two-member Deployment and StatefulSet. A [second profile](#recovering-a-queued-write-on-an-imported-statefulset) adds first-write verification for a mounted claim.
 
 ## Protocol
 
@@ -45,3 +45,26 @@ Two disposable K3s runs on 30 December 2026 UTC completed 24 moves, six delibera
 Across the 16 controller moves using this handshake, median relay hold was 8,346.999 ms. Thirteen interruptions during publication took a median 1,545.5 ms to recover. Six cases recovered an acknowledged, paused first write. Two of those had the acknowledgement still waiting in the pipe. In a seventh case the stream had already resumed when the coordinator died. The relay advanced 30 writes between samples during recovery. No move met the one-second target. These are failure-injection trials on a single shared Linux kernel.
 
 To isolate these results, copy `2026-12-30-local-native-publication-{trials,moves}.csv` from `cMotion-testing/docs/results` into an empty directory, then run `python3 -B tests/runtime/aggregate.py --series local-native DIRECTORY` from that checkout.
+
+## Recovering a queued write on an imported StatefulSet
+
+For the [single-replica controller experiment](controller-import.md), `CLAIM_IMPORT=1 PUBLISH_CRASH=1` replaces `RESTORE_CRASH=1`. Leave `STREAM_CRASH` and `STATS_ROLLBACK` off. This profile uses a pre-existing static NFS CSI export and a matching in-memory Deployment. Each has a dedicated writer. The return evacuation interrupts both controllers during first-write publication.
+
+On the StatefulSet the destination is already the only authorized client of the new export instance. The origin, stopped export, new grant and active publication must agree on backend and binding. The journal requires fresh mount and [CSI observations](csi.md#optional-statistics-for-a-mounted-filesystem) at `Resuming` and `Activated` as well as the normal storage stages. A supervisor that has lost contact with the writer cannot authorize another write.
+
+The Redis relay pauses again after receiving one reply. While paused, the controller checks the original execution, in-memory checksum chain, open descriptor, position, manifest and all AOF files. It hashes the old prefix independently of the suffix. The [Go verifier](../internal/localproof/aof.go) checks that the suffix length and digest match exactly one transaction from the pinned script. It contains a counter increment and the new checksum inside one MULTI/EXEC. A different database, AOF rewrite, other writer, changed grant, truncated record or duplicated append prevents activation. The verifier never writes or reconstructs a data file.
+
+The ordinary run loses the controller after it requested release and before it read the reply. Recovery must match the unread response, retained relay acknowledgement and on-disk evidence without reissuing the request. With `AOF_ACTIVATION=1` the controller instead dies after recording `Activated` and before unpausing the stream. Recovery reads the disk again and compares the new observation to that saved record. The relay and the volume must survive. The experiment cannot recover a missing relay or an ambiguous response from the database. It does not establish persistence through server power loss or allow arbitrary Redis clients.
+
+### Measured bound-volume recovery
+
+Two Docker Desktop runs on 30 December 2026 UTC completed 16 commits including four StatefulSet moves and four Deployment moves. They include six deliberate rollbacks, 14 controller deaths, two receiver deaths and two dial retries before sending data. The four clients per trial verified a combined 51,539 writes, including 10,793 from the StatefulSet and 12,304 from the Deployment. No integrity error was detected.
+
+| Return move fault | Relay hold (ms) | Coordinator hold (ms) | Recovery before streaming (ms) |
+| --- | ---: | ---: | ---: |
+| Deployment with a queued write | 9,614.713 | 9,619.2 | 1,247.6 |
+| ReadWriteOnce with an unread reply | 12,941.262 | 15,933.1 | 4,914.0 |
+| Deployment with readiness published | 10,124.374 | 10,125.4 | 1,329.7 |
+| ReadWriteOncePod with a saved acknowledgement | 13,485.868 | 13,503.6 | 2,850.3 |
+
+Each of the four StatefulSet moves verified one additional 125-byte transaction. The median coordinator hold on these four moves was 15,462.75 ms and the worst request took 16,184.334 ms. The independent relay clock ends at the first reply. The controller can only confirm it later, and the writer waits for disk checks before releasing subsequent writes. No commit met the one-second goal. The companion files are `2026-12-30-local-native-bound-release-{trials,moves}.csv`.

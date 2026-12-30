@@ -21,7 +21,7 @@ func (s state) validSingleController() bool {
 		s.Profile.LocalPV != "" || s.Profile.SystemdCgroup || s.SourceRuntime.SystemdCgroup ||
 		s.OriginalConfig == nil || *s.OriginalConfig != p.Config || !s.validConfig() ||
 		c.Revision == "" || c.Revision != p.Revision || c.BudgetUID == "" || c.BudgetUID != p.BudgetUID ||
-		s.SupervisedRelay || s.DirtyPages || s.Kind == "Pod" {
+		s.DirtyPages || s.Kind == "Pod" {
 		return false
 	}
 	route, ok := s.binding(s.SourceRoutes, s.Source.UID)

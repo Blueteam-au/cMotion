@@ -90,6 +90,7 @@ type state struct {
 	executionLayout
 	restoreControl
 	ToFrozenMS, ToPodEvictedMS             float64              `json:",omitempty"`
+	FirstWrite                             *firstWrite          `json:",omitempty"`
 	SupervisedRelay                        bool                 `json:",omitempty"`
 	ResumeRoutes                           *plan.RoutePlan      `json:",omitempty"`
 	PodPreview, PodReservation             *plan.AdmissionAudit `json:",omitempty"`
