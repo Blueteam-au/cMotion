@@ -10,7 +10,7 @@ import (
 func paired() state {
 	s := fresh()
 	s.Kind, s.SubjectUID = "Deployment", "deployment"
-	s.Control = &control{UID: "rs", Name: "web-abcd", Revision: "abcd", BudgetUID: "budget", Slot: "1"}
+	s.Control = &control{ServiceAccountUID: creatorUID, WebhookUID: webhookUID, WebhookVersion: "1", UID: "rs", Name: "web-abcd", Revision: "abcd", BudgetUID: "budget", Slot: "1"}
 	s.Sibling = &peerSample{Identity: peerIdentity{Task: task{UID: "peer", Name: "another", Node: "b",
 		Image: s.Source.Image, Container: s.Source.Container, QoS: s.Source.QoS, ID: strings.Repeat("d", 64), IP: "10.0.0.3"},
 		Owner: "rs", RunID: strings.Repeat("e", 40), Service: service{"peer-svc", "10.1.1.2"},

@@ -114,6 +114,8 @@ With `CSI=1 PEERS=all`, each StatefulSet ordinal gets a [separate static CSI exp
 
 Use `NATIVE_ARCH=amd64` for an x86-64 cross-build. The runner builds for the Docker host automatically. It creates its own loopback kubeconfig, two privileged K3s containers and a private Docker network. The optional NFS servers serve only synthetic data. The runner deletes the cluster and its private checkpoint workspace on exit, including on test failure. It retains reports, events on failure and timings in the output directory. Keep encrypted local storage available for the temporary files.
 
+Controller trials require the lab's [per-controller ServiceAccounts](architecture.md#controller-identity), unmodified webhook rules and the dedicated administrator kubeconfig for server-side previews. A failed identity check stops the transaction. An accepted eviction requires forward recovery or manual inspection. Never disable the webhook to unblock a pending Pod.
+
 The privileged workers, test webhook and trusted checkpoint inputs have a node-level trust boundary. No user workloads, credentials or other tenants belong in the lab. The test servers accept plaintext private traffic. Do not expose them outside the isolated network. The test coordinator has administrator privileges through Docker and the ephemeral kubeconfig. The restored application has no service account token, extra capabilities or writable image layer. Do not install the adapter as a default runtime or copy the admission fixture into an existing cluster.
 
 ### Crossing independent kernels

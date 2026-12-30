@@ -10,7 +10,8 @@ import (
 // Control records the immediate controller. SubjectUID identifies the
 // top-level workload, which can own more than one independent transaction.
 type control struct {
-	UID, Name, Revision, BudgetUID, Slot string
+	ServiceAccountUID, WebhookUID, WebhookVersion string
+	UID, Name, Revision, BudgetUID, Slot          string
 }
 
 type peerIdentity struct {

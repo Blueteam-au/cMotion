@@ -4,6 +4,8 @@ These are disposable local K3s experiments from 30 December 2026 UTC. A source P
 
 Keep the [82 Docker and Compose commits](../validation.md) and [40 supervised ledger commits in 49 attempts](../native/validation.md) separate from these measurements. Those were different workloads, traffic paths, environments and hold definitions. This series used no EC2 instances.
 
+The first 47 completed trials checked owner references and controller revisions. They predate [controller account verification](architecture.md#controller-identity). The later checks for authenticated creators and private reservation closure have offline tests. Only trials reporting `admissionMoves` can count the stronger evidence.
+
 ## Environment and scope
 
 Both ARM64 workers ran K3s v1.34.1+k3s1, containerd 2.1.4-k3s2, runc 1.3.1, CRIU 4.3.1 and GNU tar 1.35. Worker A also hosted the API server. The Docker runs shared a 6.10.14 LinuxKit kernel in an 8 GiB VM. A successful `criu check` also emitted a veth creation error and a missing NSID warning under LinuxKit. The runner joined the new CNI sandbox and verified the network namespace in the restored task. No test attempts to restore the original Pod IP.

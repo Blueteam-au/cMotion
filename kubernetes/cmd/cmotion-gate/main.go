@@ -20,6 +20,8 @@ import (
 	"os"
 	"regexp"
 	"time"
+
+	"github.com/Blueteam-au/cMotion/kubernetes/internal/admission"
 )
 
 const (
@@ -30,20 +32,22 @@ const (
 
 type owner struct{ Kind, Name, UID string }
 type reservation struct {
-	App, Node, Hostname string
-	Owner               owner
-	Revision, Slot      string
-	NodeSelector        map[string]string
+	ServiceAccountUID, Tx string
+	App, Node, Hostname   string
+	Owner                 owner
+	Revision, Slot        string
+	NodeSelector          map[string]string
 }
 type request struct {
+	UserInfo                               admission.Caller
 	UID, Namespace, Operation, SubResource string
 	DryRun                                 bool
 	Resource                               struct{ Group, Version, Resource string }
 	Object                                 struct {
 		Metadata struct {
-			Namespace, Name string
-			Labels          map[string]string
-			OwnerReferences []struct {
+			Namespace, Name     string
+			Labels, Annotations map[string]string
+			OwnerReferences     []struct {
 				owner
 				APIVersion string
 				Controller bool
@@ -69,6 +73,11 @@ func (r reservation) patch(q request) ([]byte, error) {
 		r.App == "" || m.Labels["app"] != r.App || r.Node != "worker-a" && r.Node != "worker-b" ||
 		r.Owner.Kind != "ReplicaSet" && r.Owner.Kind != "StatefulSet" || r.Owner.Name == "" || r.Owner.UID == "" || len(m.OwnerReferences) != 1 {
 		return nil, errors.New("unreserved replacement")
+	}
+	marker := admission.Marker(r.ServiceAccountUID, r.Tx, q.DryRun)
+	if _, exists := m.Annotations[admission.Annotation]; exists || marker == "" ||
+		!q.UserInfo.Authorized(r.Owner.Kind, r.ServiceAccountUID, q.DryRun, m.Name == r.App+"-probe") {
+		return nil, errors.New("unexpected creator, reservation or admission marker")
 	}
 	o := m.OwnerReferences[0]
 	if !o.Controller || o.APIVersion != "apps/v1" || o.owner != r.Owner ||
@@ -118,6 +127,11 @@ func (r reservation) patch(q request) ([]byte, error) {
 			m.Labels["statefulset.kubernetes.io/pod-name"] != name || m.Labels["apps.kubernetes.io/pod-index"] != r.Slot {
 			return nil, errors.New("unreserved StatefulSet revision or ordinal")
 		}
+	}
+	if m.Annotations == nil {
+		operations = append(operations, map[string]any{"op": "add", "path": "/metadata/annotations", "value": map[string]string{admission.Annotation: marker}})
+	} else {
+		operations = append(operations, map[string]any{"op": "add", "path": "/metadata/annotations/cmotion.blueteam.au~1admission", "value": marker})
 	}
 	return json.Marshal(operations)
 }

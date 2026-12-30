@@ -76,6 +76,8 @@ type layer struct {
 	Bytes         int64
 }
 type state struct {
+	AdmissionPreview                                              string
+	Admitted                                                      admittedPod
 	SourceRoutes, FinalRoutes                                     *plan.RoutePlan `json:",omitempty"`
 	DirectCRI                                                     bool
 	RuntimeFirst                                                  bool
@@ -290,7 +292,7 @@ func (s state) start() error {
 		((s.Storage == "nfs" || s.Storage == "csi") && s.Kind != "StatefulSet") || s.Storage != "none" && (len(s.Binding) == 0 || s.Binding[0] != '{') {
 		return errors.New("invalid transaction identity, storage or source")
 	}
-	if !s.validControl() {
+	if !s.validControl() || !s.initialAdmission() {
 		return errors.New("unverified controller identity, slot or peer")
 	}
 	if s.Kind == "Pod" && s.Source.UID != s.SubjectUID {
@@ -395,6 +397,9 @@ func (s state) checkCSI(n state) error {
 }
 
 func (s state) advance(n state) error {
+	if !s.checkAdmission(n) {
+		return errors.New("replacement admission identity or preview changed")
+	}
 	if !s.checkRoutes(n) {
 		return errors.New("changed Service configuration or missing membership proof")
 	}

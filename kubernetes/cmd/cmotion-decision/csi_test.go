@@ -28,7 +28,7 @@ func TestAttachSequence(t *testing.T) {
 	s.Kind, s.Storage = "StatefulSet", "csi"
 	s.Source.Name = "db-0"
 	s.SubjectUID = "set"
-	s.Control = &control{UID: "set", Name: "db", Revision: "revision", BudgetUID: "budget", Slot: "0"}
+	s.Control = &control{ServiceAccountUID: creatorUID, WebhookUID: webhookUID, WebhookVersion: "1", UID: "set", Name: "db", Revision: "revision", BudgetUID: "budget", Slot: "0"}
 	s.CSISource = diskObservation("a", src.UID, "first", 1)
 	s.Binding, _ = json.Marshal(s.CSISource.Binding)
 	if err := s.start(); err != nil {
@@ -40,6 +40,7 @@ func TestAttachSequence(t *testing.T) {
 		t.Fatal("missing source proof")
 	}
 	s.Phase = "Evicted"
+	s.AdmissionPreview = "preview:" + creatorUID + ":" + tx
 	deny := func(next state) {
 		t.Helper()
 		if s.advance(next) == nil {
@@ -50,7 +51,11 @@ func TestAttachSequence(t *testing.T) {
 	bad.Phase = "ReleasedStorage"
 	bad.StorageFenced = true
 	deny(bad)
-	transition(t, &s, "AwaitingDetach", func(n *state) { n.SourceRetired = true; n.StorageCandidate = dst.UID })
+	transition(t, &s, "AwaitingDetach", func(n *state) {
+		n.SourceRetired = true
+		n.StorageCandidate = dst.UID
+		n.Admitted = admittedPod{UID: dst.UID, Marker: "controller:" + creatorUID + ":" + tx, Closed: true}
+	})
 	bad = s
 	bad.Phase = "Detached"
 	deny(bad)

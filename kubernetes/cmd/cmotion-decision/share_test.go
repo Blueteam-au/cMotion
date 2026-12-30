@@ -27,7 +27,7 @@ func exportObservation(uid, node, allowed, epoch string) *csifence.Share {
 func TestSharedVolumeRecovery(t *testing.T) {
 	s := fresh()
 	s.Kind, s.Storage, s.SubjectUID, s.Source.Name = "StatefulSet", "nfs", "set", "store-0"
-	s.Control = &control{UID: "set", Name: "store", Revision: "rev", BudgetUID: "budget", Slot: "0"}
+	s.Control = &control{ServiceAccountUID: creatorUID, WebhookUID: webhookUID, WebhookVersion: "1", UID: "set", Name: "store", Revision: "rev", BudgetUID: "budget", Slot: "0"}
 	s.ShareSource = exportObservation(src.UID, "a", "a", "1")
 	s.Binding, _ = json.Marshal(s.ShareSource.Binding)
 	if err := s.start(); err != nil {
@@ -39,7 +39,12 @@ func TestSharedVolumeRecovery(t *testing.T) {
 		t.Fatal("no export proof")
 	}
 	s.Phase = "Evicted"
-	transition(t, &s, "ReleasingStorage", func(n *state) { n.SourceRetired = true; n.StorageCandidate = dst.UID })
+	s.AdmissionPreview = "preview:" + creatorUID + ":" + tx
+	transition(t, &s, "ReleasingStorage", func(n *state) {
+		n.SourceRetired = true
+		n.StorageCandidate = dst.UID
+		n.Admitted = admittedPod{UID: dst.UID, Marker: "controller:" + creatorUID + ":" + tx, Closed: true}
+	})
 	bad = s
 	bad.Phase = "StorageStopped"
 	if s.advance(bad) == nil {
