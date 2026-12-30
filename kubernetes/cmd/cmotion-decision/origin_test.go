@@ -149,3 +149,59 @@ func TestTrackedCatalog(t *testing.T) {
 		t.Fatal("unqualified runtime")
 	}
 }
+
+func TestExternalHTTPOrigin(t *testing.T) {
+	s := importedPod()
+	dry, _ := reservationPair()
+	s.PodPreview = dry.PodPreview
+	s.SourceRoutes.Services[0].Service.Name = "solo"
+	s.PodPreview.RestartPolicy = "Never"
+	s.App, s.Source.Container, s.SourceRuntime.CRI.Container = "solo", "orders", "orders"
+	s.Source.Image = "localhost/cmotion-lab/orders@sha256:" + tx
+	s.SourceRuntime.CRI.Image = s.Source.Image
+	s.Origin.HTTP = httpWitness{"orders", s.Source.Image, 5}
+	s.Origin.Layout, s.SourceRuntime.Layout, s.LayoutAudited = tx, tx, true
+	if err := s.start(); err != nil {
+		t.Fatal(err)
+	}
+	for i, change := range []func(*state){
+		func(n *state) { n.PodPreview = nil },
+		func(n *state) { n.Origin.HTTP = httpWitness{} },
+		func(n *state) {
+			n.Origin = origin{}
+			n.SourceSpec = ""
+			n.LayoutAudited = false
+			n.SourceRuntime.Layout = ""
+		},
+		func(n *state) { n.Origin.Layout = ""; n.LayoutAudited = false; n.SourceRuntime.Layout = "" },
+		func(n *state) { n.Source.Container = "catalog" },
+		func(n *state) { n.Origin.HTTP.FD = 2 },
+		func(n *state) { n.Origin.HTTP.Container = "other" },
+		func(n *state) { n.Origin.HTTP.Image = "orders:latest"; n.Source.Image = n.Origin.HTTP.Image },
+		func(n *state) { n.Origin.HTTP.Image += "a" },
+		func(n *state) { n.Group = &group{} },
+		func(n *state) { n.Origin.ResidentBytes = 4 << 20 },
+	} {
+		n := s
+		change(&n)
+		if n.validOrigin() {
+			t.Fatal("unqualified external witness", i)
+		}
+	}
+	w := witness{RunID: s.Origin.RunID, ResidentSHA256: tx, Hostname: s.Origin.Hostname, FD: 5, Count: 57, Offset: 57}
+	if !s.residentMatches(w) {
+		t.Fatal("rejected valid file position")
+	}
+	for _, change := range []func(*witness){
+		func(v *witness) { v.FD++ },
+		func(v *witness) { v.Offset-- },
+		func(v *witness) { v.Count = 0; v.Offset = 0 },
+		func(v *witness) { v.StorageSHA256 = tx },
+	} {
+		n := w
+		change(&n)
+		if s.residentMatches(n) {
+			t.Fatal("accepted a changed read-only descriptor")
+		}
+	}
+}

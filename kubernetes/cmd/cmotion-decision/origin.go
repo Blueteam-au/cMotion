@@ -1,22 +1,43 @@
 package main
 
+import "github.com/Blueteam-au/cMotion/kubernetes/internal/ocistatus"
+
+// The disposable HTTP service exposes a read-only descriptor whose
+// position advances by one byte per acknowledged write. No exec or
+// in-container client is necessary to check this witness.
+type httpWitness struct {
+	Container, Image string
+	FD               int64
+}
+
 // origin binds a Pod that predates the trial's RuntimeClass to independent
 // execution and data witnesses. It survives every UID change. No payload
 // bytes, Pod environment values or restart material belong in the ledger.
 type origin struct {
-	Layout                                                           string `json:",omitempty"`
-	ResidentBytes                                                    int64  `json:",omitempty"`
-	ControllerUID, ParentUID                                         string `json:",omitempty"`
+	HTTP                                                             httpWitness `json:",omitzero"`
+	Layout                                                           string      `json:",omitempty"`
+	ResidentBytes                                                    int64       `json:",omitempty"`
+	ControllerUID, ParentUID                                         string      `json:",omitempty"`
 	UID, ID, ServiceUID, RunID, Hostname, ResidentSHA256, SpecSHA256 string
 }
 
 func (s state) validOrigin() bool {
 	o := s.Origin
 	if o == (origin{}) {
-		return s.Source.Container != "catalog" && s.Before.ResidentSHA256 == "" && s.After.ResidentSHA256 == "" &&
+		return s.Source.Container != "catalog" && s.Source.Container != "orders" && s.Before.ResidentSHA256 == "" && s.After.ResidentSHA256 == "" &&
 			s.SourceSpec == "" && s.DestinationSpec == "" && s.FinalSpec == ""
 	}
-	standalone := s.Source.Container == "catalog" && s.Kind == "Pod" && o.ControllerUID == "" && o.ParentUID == ""
+	external := o.HTTP != (httpWitness{})
+	if external != (s.Source.Container == "orders") {
+		return false
+	}
+	if external && (s.Kind != "Pod" || s.App != "solo" || s.restartPolicy() != "Never" ||
+		s.PodPreview == nil || !s.validReservation() || s.DirtyPages || o.ResidentBytes != 0 ||
+		o.Layout == "" || o.HTTP.Container != s.Source.Container || o.HTTP.Image != s.Source.Image ||
+		!ocistatus.Pinned(o.HTTP.Image) || o.HTTP.FD < 3) {
+		return false
+	}
+	standalone := (external || s.Source.Container == "catalog") && s.Kind == "Pod" && o.ControllerUID == "" && o.ParentUID == ""
 	managed := s.Source.Container == "redis" && (s.Kind == "Deployment" || s.Kind == "StatefulSet") &&
 		s.Control != nil && s.Control.UID == o.ParentUID && o.ParentUID != "" && s.SubjectUID == o.ControllerUID &&
 		o.ControllerUID != "" && s.Sibling != nil && (s.Kind == "StatefulSet") == (o.ParentUID == o.ControllerUID)
@@ -48,6 +69,9 @@ func (s state) residentMatches(w witness) bool {
 	o := s.Origin
 	if o == (origin{}) {
 		return w.ResidentSHA256 == ""
+	}
+	if o.HTTP != (httpWitness{}) && (w.FD != o.HTTP.FD || w.Count <= 0 || w.Offset != w.Count || w.StorageSHA256 != "") {
+		return false
 	}
 	return w.RunID == o.RunID && w.ResidentSHA256 == o.ResidentSHA256 && w.Hostname == o.Hostname
 }
