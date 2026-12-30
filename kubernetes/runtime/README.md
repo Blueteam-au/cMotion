@@ -82,7 +82,7 @@ For the standard AWS EBS CSI driver, [compare provider attachments](ebs.md) usin
 
 ### Compare with containerd on the source worker
 
-The optional [Go CRI client](../cri) can inspect a running container without a runtime change, application hook or Pod exec. It sends only four read RPC types over a local Unix socket. The binary has no daemon, checkpoint or migration command. Access to the socket can control the node. Keep that privilege with the worker administrator. Never mount the socket into a workload or expose it on the network.
+The optional [Go CRI client](../cri) can inspect a running container without a runtime change, application hook or Pod exec. The separate [whole-Pod retirement check](retirement.md) also detects a restarted container under the same UID. Ordinary container inspection sends only four read RPC types over a local Unix socket. The binary has no daemon, checkpoint or migration command. Access to the socket can control the node. Keep that privilege with the worker administrator. Never mount the socket into a workload or expose it on the network.
 
 Build for the correct Linux CPU. The separate module uses pinned CRI v1 and gRPC dependencies. Keep the accompanying notices with the binary.
 

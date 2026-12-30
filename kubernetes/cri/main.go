@@ -1,4 +1,4 @@
-// Command cmotion-cri reads one existing Kubernetes container from a local
+// Command cmotion-cri observes a selected Kubernetes task or Pod on a local
 // containerd CRI socket. It has no mutating RPCs and accepts no remote endpoint.
 package main
 
@@ -23,12 +23,12 @@ import (
 const (
 	containerdSocket = "/run/containerd/containerd.sock"
 	k3sSocket        = "/run/k3s/containerd/containerd.sock"
-	usage            = "usage: cmotion-cri inspect --pod-uid UID --container-id ID [--socket /run/containerd/containerd.sock|/run/k3s/containerd/containerd.sock] [--wait-start] [--audit-oci]"
+	usage            = "usage: cmotion-cri inspect --pod-uid UID --container-id ID [--socket /run/containerd/containerd.sock|/run/k3s/containerd/containerd.sock] [--wait-start] [--audit-oci]\n       cmotion-cri retirement --state active|retired --pod-uid UID --container-id ID --sandbox-id ID [--socket PATH]"
 )
 
 type request struct {
-	socket, uid, id string
-	wait, auditOCI  bool
+	socket, uid, id, sandbox, state string
+	wait, auditOCI                  bool
 }
 
 func parse(args []string) (request, error) {
@@ -38,13 +38,27 @@ func parse(args []string) (request, error) {
 	f.StringVar(&r.uid, "pod-uid", "", "Kubernetes Pod UID")
 	f.StringVar(&r.id, "container-id", "", "complete containerd ID")
 	f.StringVar(&r.socket, "socket", containerdSocket, "local socket")
-	f.BoolVar(&r.auditOCI, "audit-oci", false, "compare the stored containerd OCI specification twice and include private layout evidence")
-	f.BoolVar(&r.wait, "wait-start", false, "briefly await the exact created container")
-	if len(args) == 0 || args[0] != "inspect" || f.Parse(args[1:]) != nil || f.NArg() != 0 {
+	if len(args) == 0 {
+		return request{}, errors.New(usage)
+	}
+	switch args[0] {
+	case "inspect":
+		f.BoolVar(&r.auditOCI, "audit-oci", false, "compare the stored containerd OCI specification twice and include private layout evidence")
+		f.BoolVar(&r.wait, "wait-start", false, "briefly await the exact created container")
+	case "retirement":
+		f.StringVar(&r.sandbox, "sandbox-id", "", "complete Pod sandbox ID")
+		f.StringVar(&r.state, "state", "", "active or retired")
+	default:
+		return request{}, errors.New(usage)
+	}
+	if f.Parse(args[1:]) != nil || f.NArg() != 0 {
 		return request{}, errors.New(usage)
 	}
 	r.id = strings.TrimPrefix(r.id, "containerd://")
 	if !cristatus.Target(r.uid, r.id) || r.socket != containerdSocket && r.socket != k3sSocket {
+		return request{}, errors.New(usage)
+	}
+	if args[0] == "retirement" && (!cristatus.Target(r.uid, r.sandbox) || r.id == r.sandbox || r.state != "active" && r.state != "retired") {
 		return request{}, errors.New(usage)
 	}
 	return r, nil
@@ -66,7 +80,15 @@ func run(args []string, out io.Writer) error {
 	defer cc.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	got, err := r.inspect(ctx, v1.NewRuntimeServiceClient(cc))
+	c := v1.NewRuntimeServiceClient(cc)
+	if r.state != "" {
+		scope, err := r.retirement(ctx, c, localScope)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(out).Encode(scope)
+	}
+	got, err := r.inspect(ctx, c)
 	if err != nil {
 		return err
 	}
