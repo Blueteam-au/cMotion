@@ -207,6 +207,20 @@ func TestOCIAuditNeedsEvidenceAndReadOnlyScope(t *testing.T) {
 	}
 }
 
+func TestEvictionPreviewExplicitInventoryOnly(t *testing.T) {
+	for _, cmd := range []string{"check pod/cache", "check deployment/cache", "plan statefulset/db -n db", "move pod/x --dry-run", "evacuate node/a --all-namespaces --dry-run"} {
+		o, err := parse(strings.Fields(cmd + " --audit-evictions --to b"))
+		if err != nil || o.inspect == nil || !o.inspect.AuditEvictions {
+			t.Fatal(cmd, err)
+		}
+	}
+	for _, cmd := range []string{"check db", "move pod/x", "check pod/db --journal j", "evacuate a", "evacuate node/a --all-namespaces"} {
+		if _, err := parse(strings.Fields(cmd + " --to b --audit-evictions")); err == nil {
+			t.Fatal(cmd)
+		}
+	}
+}
+
 func TestAdmissionAuditCannotExecute(t *testing.T) {
 	const reservation = "copy-aaaaaaaaaaaa"
 	for _, mode := range []string{"--audit-admission", "--compare-reservation " + reservation} {

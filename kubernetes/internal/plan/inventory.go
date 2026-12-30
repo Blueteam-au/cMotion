@@ -1,5 +1,6 @@
 // Package plan inspects native Kubernetes workloads. It has no execution path.
-// Every API call is a get or list. Never return raw API responses to callers.
+// Default inventories only get or list. Explicit dry runs can also ask
+// admission to evaluate a Pod or eviction. Never return raw API responses.
 package plan
 
 import (
@@ -26,6 +27,7 @@ type Options struct {
 	Workers                                                                             []workerstatus.Receipt
 	CSI                                                                                 []csistatus.Receipt
 	Reservation                                                                         string
+	AuditEvictions                                                                      bool
 	AuditAdmission                                                                      bool
 	AuditOCI                                                                            bool
 	Mounts                                                                              []mountstate.Receipt
@@ -390,6 +392,11 @@ func Inspect(ctx context.Context, k reader, o Options) (Report, error) {
 	}
 	if o.AuditAdmission || o.Reservation != "" {
 		if err = i.preview(ctx, k, selected, &r); err != nil {
+			return Report{}, err
+		}
+	}
+	if o.AuditEvictions {
+		if err = i.evictions(ctx, k, selected, &r); err != nil {
 			return Report{}, err
 		}
 	}

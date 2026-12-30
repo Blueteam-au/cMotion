@@ -91,6 +91,32 @@ func pair() (ledger, observation) {
 	return l, observation{ID: strings.Repeat("d", 64), Namespace: s.Namespace, Order: []string{"redis", "store"}, Inventory: r}
 }
 
+func TestEvacuationRejectsMissingOrChangedEvictionPreview(t *testing.T) {
+	l, obs := pair()
+	obs.Inventory.EvictionsAudited = true
+	for i := range obs.Inventory.Pods {
+		obs.Inventory.Pods[i].Eviction = "accepted"
+	}
+	for _, bad := range []string{"ineligible", "unconfirmed", "retained", ""} {
+		obs.Inventory.Pods[1].Eviction = bad
+		if _, err := l.observe(obs); err == nil || l.active() != nil {
+			t.Fatal("accepted", bad)
+		}
+	}
+	obs.Inventory.Pods[1].Eviction = "accepted"
+	if e, err := l.observe(obs); err != nil || !e.CheckEvictions {
+		t.Fatal(e, err)
+	}
+	obs.Order = nil
+	obs.Inventory.EvictionsAudited = false
+	for i := range obs.Inventory.Pods {
+		obs.Inventory.Pods[i].Eviction = ""
+	}
+	if _, err := l.observe(obs); err == nil || !l.active().CheckEvictions {
+		t.Fatal("eviction audit disappeared from queue")
+	}
+}
+
 func TestWorkerCheckMustRemainCompleteDuringEvacuation(t *testing.T) {
 	l, obs := pair()
 	ok := plan.WorkerCheck{Source: obs.Inventory.Subject, DistinctBoot: true, Kernel: true, CPU: true, Count: true,

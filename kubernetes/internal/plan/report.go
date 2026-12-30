@@ -25,6 +25,7 @@ func ref(kind string, m meta) Identity {
 }
 
 type Report struct {
+	EvictionsAudited bool              `json:"evictionsAudited,omitempty"`
 	WorkerChecks     []WorkerCheck     `json:"workerChecks,omitempty"`
 	CSIAudited       bool              `json:"csiAudited,omitempty"`
 	OCIAudited       bool              `json:"ociAudited,omitempty"`
@@ -110,6 +111,7 @@ type ContainerPlan struct {
 }
 
 type PodPlan struct {
+	Eviction   string          `json:"eviction,omitempty"`
 	Admission  *AdmissionAudit `json:"admission,omitempty"`
 	Placement  *PlacementAudit `json:"placement,omitempty"`
 	Routes     *RoutePlan      `json:"routes,omitempty"`
@@ -425,14 +427,10 @@ func (i inventory) assess(p pod) PodPlan {
 			}
 		}
 	}
-	for _, b := range i.pdbs {
-		if b.Metadata.Namespace != m.Namespace || !matches(b.Spec.Selector, m.Labels) {
-			continue
-		}
-		current := b.Metadata.UID != "" && b.Metadata.DeletionTimestamp == "" && b.Metadata.Generation == b.Status.ObservedGeneration
-		r.Budgets = append(r.Budgets, Budget{ref("PodDisruptionBudget", b.Metadata), b.Status.DisruptionsAllowed, current})
-		if !current || b.Status.DisruptionsAllowed < 1 {
-			r.block("disruption budget stale or exhausted: " + b.Metadata.Name)
+	r.Budgets = matchingBudgets(m, i.pdbs)
+	for _, b := range r.Budgets {
+		if !b.Current || b.DisruptionsAllowed < 1 {
+			r.block("disruption budget stale or exhausted: " + b.Name)
 		}
 	}
 	if len(r.Budgets) > 1 {

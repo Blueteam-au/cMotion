@@ -33,6 +33,10 @@ func (k Kubectl) PreviewPod(ctx context.Context, manifest json.RawMessage) (json
 }
 
 func (k Kubectl) execute(ctx context.Context, input, result any, diagnostics io.Writer, args ...string) error {
+	return k.request(ctx, input, result, diagnostics, append(args, "-o=json")...)
+}
+
+func (k Kubectl) request(ctx context.Context, input, result any, diagnostics io.Writer, args ...string) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	options := []string{"--request-timeout=10s", "--namespace=" + k.Namespace}
@@ -42,7 +46,7 @@ func (k Kubectl) execute(ctx context.Context, input, result any, diagnostics io.
 	if k.Context != "" {
 		options = append(options, "--context="+k.Context)
 	}
-	cmd := exec.CommandContext(ctx, "kubectl", append(append(options, args...), "-o=json")...)
+	cmd := exec.CommandContext(ctx, "kubectl", append(options, args...)...)
 	cmd.Stderr = diagnostics
 	cmd.WaitDelay = 2 * time.Second
 	if input != nil {

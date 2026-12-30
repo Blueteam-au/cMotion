@@ -26,6 +26,7 @@ type evacuation struct {
 	Completed                    int
 	Next                         string
 	Clear                        bool
+	CheckEvictions               bool `json:",omitempty"`
 	CheckWorkers                 bool `json:",omitempty"`
 }
 
@@ -85,6 +86,7 @@ func (l *ledger) observe(req observation) (evacuation, error) {
 		}
 	}
 	e.CheckWorkers = check != nil
+	e.CheckEvictions = e.CheckEvictions || r.EvictionsAudited
 	if err := e.validate(l, r); err != nil {
 		return empty, err
 	}
@@ -105,6 +107,9 @@ func (e evacuation) validate(l *ledger, r plan.Report) error {
 	if len(e.Queue) != len(l.Owners) || e.Completed < 0 || e.Completed > len(e.Queue) ||
 		len(r.Evacuation.Remaining) != len(e.Queue)-e.Completed || r.Evacuation.InventoryClear != (e.Completed == len(e.Queue)) {
 		return errors.New("evacuation membership changed or clearance unproven")
+	}
+	if e.CheckEvictions != r.EvictionsAudited {
+		return errors.New("missing eviction dry runs for this evacuation")
 	}
 	if !coherentDriverChecks(r) {
 		return errors.New("incomplete or inconsistent CSI driver observations")
@@ -135,6 +140,16 @@ func (e evacuation) validate(l *ledger, r plan.Report) error {
 		}
 		if remaining[p.UID].UID == "" && (len(p.Blockers) != 0 || p.Strategy != "retain-daemonset" && p.Strategy != "terminal") {
 			return errors.New("unaccounted Pod on the evacuation source")
+		}
+		expected := ""
+		if e.CheckEvictions {
+			expected = "accepted"
+			if remaining[p.UID].UID == "" {
+				expected = "retained"
+			}
+		}
+		if p.Eviction != expected {
+			return errors.New("missing or unconfirmed eviction dry run")
 		}
 		rows[p.UID] = p
 	}

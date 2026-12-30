@@ -63,3 +63,16 @@ dir=$(mktemp -d)
 cp docs/results/2026-12-30-local-native-{trials,moves}.csv "$dir/"
 python3 -B tests/runtime/aggregate.py --series local-native "$dir"
 ```
+
+## Repeated round trips
+
+Two further trials completed **40 moves, six intentional rollbacks and 119,780 verified writes** in two round trips per application. No data error was detected. The coordinator was killed 16 times and the receiver twice. Five dials retried before sending bytes. The median hold was 6,171.15 ms. No hold or maximum client gap was below one second.
+
+| Profile | Commits | Writes | Median hold (ms) | Worst client gap (ms) | Maximum latency (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Existing controller members, CRI retirement and concurrent verification | 24 | 82,718 | 6,342.6 | 8,971.323 | 8,949.669 |
+| Existing standalone catalog and [reservation checks](admission.md) | 16 | 37,062 | 5,665.55 | 8,774.668 | 8,753.690 |
+
+Sixteen of the 24 moves in the first profile moved imported Deployment and StatefulSet members. In the second profile four moves preserved the running catalog and four moved the other standalone application. All eight standalone moves matched both a Kubernetes admission preview and the actual unscheduled replacement. The negative control refused an altered pending Pod before scheduling. An earlier eight-move development run lacked the final RuntimeClass and negative-control checks and is excluded.
+
+For these two trials alone, repeat the CSV commands above with `2026-12-30-local-native-repeated-{trials,moves}.csv`. Run the aggregator with `--series local-native` and no directory to combine all published `local-native` campaigns.
