@@ -50,8 +50,9 @@ func (s sessionService) target() string {
 }
 
 type witness struct {
-	BackendPID, PostmasterUS              int64 `json:",omitempty"`
-	AppPID                                int   `json:",omitempty"`
+	ResidentSHA256                        string `json:",omitempty"`
+	BackendPID, PostmasterUS              int64  `json:",omitempty"`
+	AppPID                                int    `json:",omitempty"`
 	RunID, Chain, StorageSHA256, Hostname string
 	Count, FD, Offset                     int64
 	Session, SocketPeer                   string
@@ -79,7 +80,9 @@ type layer struct {
 	PageBytes            int64
 }
 type state struct {
-	DirtyPages bool
+	SourceSpec, DestinationSpec, FinalSpec string `json:",omitempty"`
+	Origin                                 origin `json:",omitzero"`
+	DirtyPages                             bool
 	localJournal
 	MountScope                                                    *mountScope
 	MountChecks                                                   map[string][]mountstate.Receipt
@@ -243,7 +246,7 @@ func (s state) recovery() (string, error) {
 // endpoint on this decision. It still needs a normal gated Commit.
 func (s state) inspectable() bool {
 	c := s.Candidate
-	if !s.isolatedBeforeRestore() || !s.validTracking() {
+	if !s.isolatedBeforeRestore() || !s.validTracking() || !s.validOrigin() || !s.residentMatches(s.Before) {
 		return false
 	}
 	if !s.sealedConfig() || s.Group != nil || s.DirectTCP || s.VerificationGated || s.RouteVerified ||
@@ -297,6 +300,9 @@ func (s state) validTracking() bool {
 }
 
 func (s state) start() error {
+	if !s.validOrigin() || s.Before.ResidentSHA256 != "" || s.After.ResidentSHA256 != "" {
+		return errors.New("invalid initial Pod origin")
+	}
 	if !s.validTracking() {
 		return errors.New("unsupported incremental checkpoint profile")
 	}
@@ -456,6 +462,9 @@ func (s state) checkCSI(n state) error {
 }
 
 func (s state) advance(n state) error {
+	if s.Origin != n.Origin || !n.validOrigin() {
+		return errors.New("pre-existing Pod origin changed")
+	}
 	if n.DirtyPages != s.DirtyPages || !n.validTracking() {
 		return errors.New("changed pre-copy mode or invalid CRIU ancestry")
 	}
@@ -559,13 +568,13 @@ func (s state) advance(n state) error {
 		}
 	case "Freezing":
 		w := n.Before
-		if !token.MatchString(w.RunID) || w.Hostname == "" || w.Count != n.Held.Count || w.Chain != n.Held.Chain ||
+		if !n.residentMatches(w) || !token.MatchString(w.RunID) || w.Hostname == "" || w.Count != n.Held.Count || w.Chain != n.Held.Chain ||
 			n.Storage != "none" && (w.FD < 3 || w.Offset <= 0 || !txID.MatchString(w.StorageSHA256)) {
 			return errors.New("incomplete application or file witness")
 		}
 	case "Commit":
 		d := n.Destination
-		if !n.VerificationGated || d.QoS != n.Source.QoS || d.QoS != n.DestinationRuntime.QoS ||
+		if !n.residentMatches(n.After) || !n.VerificationGated || d.QoS != n.Source.QoS || d.QoS != n.DestinationRuntime.QoS ||
 			d.UID != n.Candidate.UID || d.ID != n.Candidate.ID || d.Name != n.Candidate.Name ||
 			d.Node != n.Target || d.Image != n.Source.Image || d.Container != n.Source.Container || d.IP == "" || n.Before != n.After {
 			return errors.New("execution continuity or destination identity unproven")
