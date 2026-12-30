@@ -66,12 +66,17 @@ func pair() (ledger, observation) {
 		"store": {Task: other, Kind: "StatefulSet"},
 	}, Current: raw, Seen: map[string]bool{s.Tx: true}}
 	r := plan.Report{Scope: "all namespaces",
+		Capacity: []plan.Capacity{
+			{Resource: "cpu", Allocatable: "2", VisibleRequests: "0.1", IncomingRequests: "0.1"},
+			{Resource: "memory", Allocatable: "1000", VisibleRequests: "0", IncomingRequests: "10"},
+			{Resource: "pods", Allocatable: "10", VisibleRequests: "1", IncomingRequests: "2"},
+		},
 		Subject:     plan.Identity{Kind: "Node", Name: "a", UID: "first"},
 		Destination: plan.Identity{Kind: "Node", Name: "b", UID: "second"},
 		Evacuation: &plan.Evacuation{WholeNode: true, Cordoned: true,
 			Storage: &plan.NodeStorage{Attachments: []plan.NodeAttachment{}, NoReportedVolumes: true}}}
 	for _, actor := range []task{src, other} {
-		p := plan.PodPlan{Identity: plan.Identity{Kind: "Pod", Namespace: "motion-runtime", Name: actor.Name, UID: actor.UID}, From: "a", FromUID: "first"}
+		p := plan.PodPlan{Identity: plan.Identity{Kind: "Pod", Namespace: "motion-runtime", Name: actor.Name, UID: actor.UID}, From: "a", FromUID: "first", NodeFit: plan.SourceHostname}
 		if actor == other {
 			p.Budgets = []plan.Budget{{Identity: plan.Identity{UID: "budget"}, Current: true, DisruptionsAllowed: 1}}
 		}
@@ -92,6 +97,12 @@ func TestRejectUnsafeEvacuation(t *testing.T) {
 		func(q *observation) { q.Inventory.Pods[1].Budgets[0].Current = false },
 		func(q *observation) { q.Inventory.Pods[1].Budgets[0].DisruptionsAllowed = 0 },
 		func(q *observation) { q.Inventory.Pods[1].FromUID = "new-node" },
+		func(q *observation) { q.Inventory.Pods[1].NodeFit = plan.NodeBlocked },
+		func(q *observation) { q.Inventory.Pods[1].NodeFit = plan.NodeMatch },
+		func(q *observation) { q.Inventory.Pods[1].NodeFit = "" },
+		func(q *observation) { q.Inventory.Capacity = nil },
+		func(q *observation) { q.Inventory.Capacity[1].IncomingRequests = "2000" },
+		func(q *observation) { q.Inventory.Capacity[2].IncomingRequests = "1" },
 		func(q *observation) { q.Inventory.Evacuation.Remaining[0].UID = "new-pod" },
 		func(q *observation) { q.Inventory.Evacuation.InventoryClear = true },
 		func(q *observation) { q.Inventory.Evacuation.Storage = nil },
@@ -156,6 +167,7 @@ func TestEvacuationTracksOnlyCommits(t *testing.T) {
 		}
 		req.Inventory.Evacuation.Remaining = req.Inventory.Evacuation.Remaining[1:]
 		req.Inventory.Pods = req.Inventory.Pods[1:]
+		req.Inventory.Capacity[2].IncomingRequests = []string{"1", "0"}[i]
 		req.Inventory.Evacuation.InventoryClear = i == 1
 		// Reload exactly as another process does after a kill.
 		raw, _ := json.Marshal(l)

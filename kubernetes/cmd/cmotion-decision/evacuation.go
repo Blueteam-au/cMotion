@@ -101,6 +101,9 @@ func (e evacuation) validate(l *ledger, r plan.Report) error {
 	if err := e.storage(l, r.Evacuation.Storage); err != nil {
 		return err
 	}
+	if !r.FitsVisibleRequests(len(e.Queue) - e.Completed) {
+		return errors.New("insufficient or unverified evacuation capacity")
+	}
 	remaining := map[string]plan.Identity{}
 	for _, p := range r.Evacuation.Remaining {
 		if p.Kind != "Pod" || p.Namespace != "motion-runtime" || p.UID == "" || remaining[p.UID].UID != "" {
@@ -137,6 +140,11 @@ func (e evacuation) validate(l *ledger, r plan.Report) error {
 			return errors.New("queued source identity changed")
 		}
 		delete(remaining, m.SourceUID)
+		// All pending UIDs have a recorded owner. Only an original
+		// lab pin may be replaced, after checking every other constraint.
+		if p.NodeFit != plan.SourceHostname {
+			return errors.New("destination constraints or recorded placement pin changed")
+		}
 		if o.Kind == "Pod" {
 			if len(p.Budgets) != 0 {
 				return errors.New("standalone retirement is budget protected")

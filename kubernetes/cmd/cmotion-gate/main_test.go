@@ -52,6 +52,22 @@ func TestAdmission(t *testing.T) {
 	if _, err = (reservation{}).patch(q); err == nil {
 		t.Fatal("accepted missing reservation")
 	}
+	q.Object.Spec.NodeSelector = map[string]string{"pool": "shared"}
+	if _, err = r.patch(q); err == nil {
+		t.Fatal("unrecorded node selector")
+	}
+	r.NodeSelector = map[string]string{"pool": "shared"}
+	if data, err = r.patch(q); err != nil || json.Unmarshal(data, &ops) != nil ||
+		ops[2].Value.(map[string]any)["pool"] != "shared" || ops[2].Value.(map[string]any)["kubernetes.io/hostname"] != "worker-b" ||
+		len(r.NodeSelector) != 1 || len(q.Object.Spec.NodeSelector) != 1 {
+		t.Fatal("selector was lost or the request changed", err)
+	}
+	r.NodeSelector["kubernetes.io/hostname"] = "worker-b"
+	q.Object.Spec.NodeSelector = r.NodeSelector
+	if _, err = r.patch(q); err == nil {
+		t.Fatal("accepted an original hostname constraint")
+	}
+	r.NodeSelector, q.Object.Spec.NodeSelector = nil, nil
 	r.ReplicaSlot = true
 	if data, err = r.patch(q); err != nil || json.Unmarshal(data, &ops) != nil || len(ops) != 6 ||
 		ops[5].Path != "/metadata/labels/slot" || ops[5].Value != "0" {

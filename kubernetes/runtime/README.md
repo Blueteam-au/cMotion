@@ -41,6 +41,8 @@ CPU and memory figures are in cores and bytes. Read `capacity` as lower bounds f
 
 Each Pod's `containers` array reports ordinary containers, restartable sidecars and other init containers in spec order within each list. Status lookup uses container names. CPU and memory estimates include concurrent native sidecars, the peak during sequential init, Pod-level requests where supplied, and overhead. This follows the [Kubernetes v1.34 resource calculation](https://github.com/kubernetes/kubernetes/blob/v1.34.1/staging/src/k8s.io/component-helpers/resource/helpers.go) for these fields. In-place resizing and scheduler-specific reservations can change actual requirements.
 
+The planner reports each readiness probe's action type without commands, URLs or headers. `nodeFit` is a check of the selected workers, node selector, required node affinity and hard taints. `match` means these checks passed. `source-hostname` means a Pod on the experimental runtime still selects its current hostname and all other checks passed. The selector remains a blocker in the public plan. Only the lab journal can associate this pin with an earlier move. `blocked` includes unsupported Pod affinity and topology rules. Retained and terminal Pods have no fit result.
+
 Kubernetes list permissions expose entire resources to the identity even when the output omits fields. Keep reports private. No Secret reads, Pod exec, status edits, scheduling, eviction, cordon or storage mutations are used by the planner.
 
 ## Run the experiment
@@ -51,6 +53,7 @@ Use a trusted Docker engine on a dedicated disposable machine, Go 1.25+, kubectl
 make check native-runtime NATIVE_ARCH=arm64
 CMOTION_SRC="$PWD" CSI=0 ../cMotion-testing/tests/runtime/local.sh /tmp/cmotion-pid1
 CMOTION_SRC="$PWD" CSI=0 PEERS=1 ../cMotion-testing/tests/runtime/local.sh /tmp/cmotion-paired
+CMOTION_SRC="$PWD" CSI=0 POLICY=1 ../cMotion-testing/tests/runtime/local.sh /tmp/cmotion-policy
 CMOTION_SRC="$PWD" CSI=0 LOCAL_PVC=1 ../cMotion-testing/tests/runtime/local.sh /tmp/cmotion-local
 CMOTION_SRC="$PWD" CSI=1 ACCESS_MODE=ReadWriteOncePod ../cMotion-testing/tests/runtime/local.sh /tmp/cmotion-csi
 CMOTION_SRC="$PWD" CSI=1 DYNAMIC=1 ../cMotion-testing/tests/runtime/local.sh /tmp/cmotion-snapshot
@@ -70,6 +73,7 @@ On an ARM64 host with QEMU, hardware virtualization, OpenSSH and cpio, the compa
 CMOTION_SRC="$PWD" ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-memory
 CMOTION_SRC="$PWD" LOCAL_PVC=1 ROUNDS=2 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-local
 CMOTION_SRC="$PWD" PEERS=1 LOCAL_PVC=1 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-paired
+CMOTION_SRC="$PWD" PEERS=1 LOCAL_PVC=1 POLICY=1 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-policy
 CMOTION_SRC="$PWD" ATTACH=1 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-disk
 CMOTION_SRC="$PWD" ATTACH=1 ACCESS_MODE=ReadWriteOncePod ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-disk-rwop
 CMOTION_SRC="$PWD" DIRECT=1 ROUNDS=2 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-socket
@@ -83,6 +87,8 @@ With `ATTACH=1`, the runner builds a separate test-only Go module and loads two 
 Use the [socket tests](architecture.md#preserving-one-redis-connection) on their own. Both use one additional Redis connection and a secondary guest-only address. The Service variant creates an in-cluster observer, a dedicated ClusterIP, an EndpointSlice and a temporary NAT exception for one connection. It also submits a real write while the old and new endpoints are fenced. Connections to arbitrary Pod IPs and ordinary selector-backed Services remain outside this experiment.
 
 Use `GROUP=regular` or `GROUP=sidecar` by itself to exercise [two processes in one Pod](architecture.md#two-running-containers-in-one-pod). Both modes add a second independent write stream to the Memcached Pod and exercise controller failures at the frozen and commit boundaries.
+
+Use `POLICY=1` to exercise [TCP readiness and scheduling rules](architecture.md#preserving-readiness-and-placement). It is incompatible with the direct connection and multiple-container exercises. The runner changes only its disposable cluster. It needs permission to reject new SYN packets in the private Pod network namespace during capture.
 
 Only the private VM runner may initialize its new guest disks. Never invoke `vm-init` directly. The wrapper launches both machines, checks their distinct boot IDs and tears them down on exit. The two VMs share host hardware. Testing different CPUs, independent physical networks and storage-provider partitions remains necessary.
 

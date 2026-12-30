@@ -18,6 +18,35 @@ type Capacity struct {
 	Exceeds          bool   `json:"exceedsAllocatable"`
 }
 
+// FitsVisibleRequests rejects an incomplete or inconsistent estimate at a
+// whole-node queue boundary. It never guarantees a subsequent scheduling.
+func (r Report) FitsVisibleRequests(pending int) bool {
+	if pending < 0 || len(r.Capacity) != 3 {
+		return false
+	}
+	expected := map[string]bool{"cpu": true, "memory": true, "pods": true}
+	for _, row := range r.Capacity {
+		limit, lok := quantity(row.Allocatable)
+		used, uok := quantity(row.VisibleRequests)
+		incoming, iok := quantity(row.IncomingRequests)
+		if !expected[row.Resource] || !lok || !uok || !iok || row.Exceeds || limit.Sign() <= 0 ||
+			new(big.Rat).Add(used, incoming).Cmp(limit) > 0 ||
+			row.Resource == "pods" && incoming.Cmp(big.NewRat(int64(pending), 1)) != 0 {
+			return false
+		}
+		delete(expected, row.Resource)
+	}
+	seen := map[string]bool{}
+	for _, d := range r.DriverCapacity {
+		if d.Driver == "" || seen[d.Driver] || d.Exceeds || d.Visible < 0 || d.Incoming < 0 ||
+			d.Limit < int64(d.Visible) || d.Limit-int64(d.Visible) < int64(d.Incoming) {
+			return false
+		}
+		seen[d.Driver] = true
+	}
+	return true
+}
+
 var quantityPattern = regexp.MustCompile(`^([0-9]+(?:\.[0-9]+)?)([numkMGTPE]|[KMGTPE]i|[eE][+-]?[0-9]{1,2})?$`)
 
 // Convert canonical API quantities to base units without float rounding.

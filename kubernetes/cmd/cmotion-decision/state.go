@@ -71,6 +71,7 @@ type layer struct {
 	Bytes         int64
 }
 type state struct {
+	OriginalPolicy, ReservedPolicy, ReadyPolicy, PublishedPolicy   *workloadPolicy
 	Group                                                          *group
 	SourceRuntime, DestinationRuntime                              process
 	App, Kind, Namespace, SubjectUID, Tx, Phase, Target, Storage   string
@@ -188,6 +189,9 @@ func (s state) recovery() (string, error) {
 }
 
 func (s state) start() error {
+	if !s.initialPolicy() {
+		return errors.New("unexpected placement or readiness observations")
+	}
 	if err := s.beginGroup(); err != nil {
 		return err
 	}
@@ -299,6 +303,9 @@ func (s state) checkCSI(n state) error {
 }
 
 func (s state) advance(n state) error {
+	if !s.preservesPolicy(n) {
+		return errors.New("missing or changed placement and readiness evidence")
+	}
 	if s.Tx != n.Tx || s.Source != n.Source || s.Target != n.Target || s.Service != n.Service ||
 		s.Namespace != n.Namespace || s.App != n.App || s.Kind != n.Kind || s.SubjectUID != n.SubjectUID || s.Storage != n.Storage ||
 		n.DurationMs < s.DurationMs || !slices.Contains(s.next(), n.Phase) {

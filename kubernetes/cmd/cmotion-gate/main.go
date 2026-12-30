@@ -13,6 +13,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"log"
+	"maps"
 	"math/big"
 	"net"
 	"net/http"
@@ -32,6 +33,7 @@ type reservation struct {
 	App, Node, Hostname string
 	Owner               owner
 	ReplicaSlot         bool
+	NodeSelector        map[string]string
 }
 type request struct {
 	UID, Namespace, Operation, SubResource string
@@ -70,15 +72,24 @@ func (r reservation) patch(q request) ([]byte, error) {
 	o := m.OwnerReferences[0]
 	if !o.Controller || o.APIVersion != "apps/v1" || o.owner != r.Owner ||
 		s.NodeName != "" || s.RuntimeClassName != "" || s.SchedulerName != "default-scheduler" || s.RestartPolicy != "Always" ||
-		len(s.Containers) != 1 || len(s.NodeSelector)+len(s.SchedulingGates)+len(s.ReadinessGates)+len(s.InitContainers)+len(s.EphemeralContainers) != 0 ||
+		len(s.Containers) != 1 || !maps.Equal(s.NodeSelector, r.NodeSelector) ||
+		len(s.SchedulingGates)+len(s.ReadinessGates)+len(s.InitContainers)+len(s.EphemeralContainers) != 0 ||
 		!dnsLabel.MatchString(r.Hostname) || s.SetHostnameAsFQDN || s.Hostname != "" && s.Hostname != r.Hostname ||
 		s.HostNetwork || s.HostIPC || s.HostPID || s.ShareProcessNamespace || s.AutomountServiceAccountToken == nil || *s.AutomountServiceAccountToken {
 		return nil, errors.New("controller or replacement template mismatch")
 	}
+	// Narrow the original selector. Never replace a hostname requirement
+	// owned by the application, even if it happens to match this worker.
+	const hostname = "kubernetes.io/hostname"
+	if _, exists := s.NodeSelector[hostname]; exists {
+		return nil, errors.New("pre-existing hostname selector")
+	}
+	placement := map[string]string{hostname: r.Node}
+	maps.Copy(placement, s.NodeSelector)
 	operations := []map[string]any{
 		{"op": "add", "path": "/spec/schedulingGates", "value": []map[string]string{{"name": "cmotion.blueteam.au/staged"}}},
 		{"op": "add", "path": "/spec/runtimeClassName", "value": "cmotion"},
-		{"op": "add", "path": "/spec/nodeSelector", "value": map[string]string{"kubernetes.io/hostname": r.Node}},
+		{"op": "add", "path": "/spec/nodeSelector", "value": placement},
 		{"op": "add", "path": "/spec/readinessGates", "value": []map[string]string{{"conditionType": "cmotion.blueteam.au/Verified"}}},
 		{"op": "add", "path": "/spec/hostname", "value": r.Hostname},
 	}

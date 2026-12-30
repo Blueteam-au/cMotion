@@ -77,16 +77,18 @@ type Budget struct {
 
 // ContainerPlan preserves spec order but only exposes scheduling and readiness fields.
 type ContainerPlan struct {
-	Name     string            `json:"name"`
-	Role     string            `json:"role"`
-	Ready    bool              `json:"ready"`
-	Restarts int               `json:"restarts"`
-	Pinned   bool              `json:"digestPinned"`
-	Requests map[string]string `json:"requests,omitempty"`
-	Limits   map[string]string `json:"limits,omitempty"`
+	Readiness string            `json:"readinessProbe,omitempty"`
+	Name      string            `json:"name"`
+	Role      string            `json:"role"`
+	Ready     bool              `json:"ready"`
+	Restarts  int               `json:"restarts"`
+	Pinned    bool              `json:"digestPinned"`
+	Requests  map[string]string `json:"requests,omitempty"`
+	Limits    map[string]string `json:"limits,omitempty"`
 }
 
 type PodPlan struct {
+	NodeFit    NodeFit         `json:"nodeFit,omitempty"`
 	Containers []ContainerPlan `json:"containers,omitempty"`
 	FromUID    string          `json:"fromUID,omitempty"`
 	Revision   string          `json:"revision,omitempty"`
@@ -176,6 +178,24 @@ func (i inventory) report(selected []pod, kind, name string) (Report, error) {
 
 var pinnedImage = regexp.MustCompile(`@sha256:[a-f0-9]{64}$`)
 
+// Never copy commands, URLs, headers, ports or other probe inputs to a plan.
+func readinessMethod(v any) string {
+	if v == nil {
+		return ""
+	}
+	probe, _ := v.(map[string]any)
+	action := "unknown"
+	for _, name := range []string{"tcpSocket", "httpGet", "exec", "grpc"} {
+		if raw, exists := probe[name]; exists {
+			if _, ok := raw.(map[string]any); !ok || action != "unknown" {
+				return "unknown"
+			}
+			action = name
+		}
+	}
+	return action
+}
+
 func (r *PodPlan) containers(p pod) {
 	s := p.Spec
 	if len(s.EphemeralContainers) != 0 {
@@ -205,9 +225,11 @@ func (r *PodPlan) containers(p pod) {
 			r.block("ambiguous container identity")
 		}
 		seen[c.Name], ids[st.ContainerID] = true, true
+		readiness := readinessMethod(c.ReadinessProbe)
 		r.Containers = append(r.Containers, ContainerPlan{
 			Name: c.Name, Role: role, Ready: st.Ready, Restarts: st.RestartCount,
 			Pinned: pinnedImage.MatchString(c.Image), Requests: c.Resources.Requests, Limits: c.Resources.Limits,
+			Readiness: readiness,
 		})
 		if role == "init" {
 			r.block("ordinary init containers may repeat initialization")
@@ -232,8 +254,15 @@ func (r *PodPlan) containers(p pod) {
 		if !st.Ready || st.Name != c.Name || st.State.Running == nil || st.RestartCount != 0 || !strings.HasPrefix(st.ContainerID, "containerd://") || st.ImageID == "" {
 			r.block("container identity, restart history or readiness is incompatible")
 		}
-		if c.Stdin || c.TTY || c.SecurityContext.Privileged || c.LivenessProbe != nil || c.ReadinessProbe != nil || c.StartupProbe != nil || c.Lifecycle != nil {
+		if c.Stdin || c.TTY || c.SecurityContext.Privileged || c.LivenessProbe != nil || c.StartupProbe != nil || c.Lifecycle != nil {
 			r.block("terminal, privileged container or lifecycle can interfere with fencing")
+		}
+		if c.ReadinessProbe != nil {
+			if readiness == "tcpSocket" {
+				r.block("preserve TCP readiness and verify kubelet probe success before publication")
+			} else {
+				r.block("readiness action needs an independent lifecycle and traffic check")
+			}
 		}
 		for _, port := range c.Ports {
 			if port.HostPort != 0 {

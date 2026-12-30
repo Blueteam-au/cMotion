@@ -1,9 +1,21 @@
 package plan
 
 import (
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
+)
+
+// NodeFit covers only the observed worker constraints. SourceHostname
+// describes a mismatch even when a prior lab move may account for it.
+// Neither result authorizes editing the Pod or skipping the scheduler.
+type NodeFit string
+
+const (
+	NodeMatch      NodeFit = "match"
+	SourceHostname NodeFit = "source-hostname"
+	NodeBlocked    NodeFit = "blocked"
 )
 
 func ready(cs []condition) bool {
@@ -85,17 +97,32 @@ func accepts(t *terms, n node) bool {
 func (i inventory) placement(p pod, r *PodPlan) {
 	from, to := i.nodes[r.From], i.nodes[i.To]
 	info := to.Status.NodeInfo
+	r.NodeFit = NodeMatch
 	if r.From == i.To || from.Metadata.UID == to.Metadata.UID || !ready(from.Status.Conditions) || !ready(to.Status.Conditions) || to.Spec.Unschedulable || to.Metadata.DeletionTimestamp != "" || from.Metadata.DeletionTimestamp != "" {
+		r.NodeFit = NodeBlocked
 		r.block("needs distinct Ready nodes and a schedulable destination")
 	}
 	if info.OperatingSystem != "linux" || info.Architecture == "" || info.KernelVersion == "" || info.KubeletVersion == "" || !strings.HasPrefix(info.ContainerRuntimeVersion, "containerd://") || from.Status.NodeInfo != info {
+		r.NodeFit = NodeBlocked
 		r.block("requires matched Linux, architecture, kernel, kubelet and containerd versions")
 	}
 	s := p.Spec
-	if !matches(&selector{MatchLabels: s.NodeSelector}, to.Metadata.Labels) || !accepts(s.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution, to) {
+	affinity := accepts(s.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution, to)
+	if !matches(&selector{MatchLabels: s.NodeSelector}, to.Metadata.Labels) || !affinity {
+		const host = "kubernetes.io/hostname"
+		others := maps.Clone(s.NodeSelector)
+		delete(others, host)
+		if r.NodeFit == NodeMatch && affinity && s.RuntimeClassName == "cmotion" && s.NodeSelector[host] == r.From &&
+			from.Metadata.Labels[host] == r.From && to.Metadata.Labels[host] == i.To &&
+			matches(&selector{MatchLabels: others}, to.Metadata.Labels) {
+			r.NodeFit = SourceHostname
+		} else {
+			r.NodeFit = NodeBlocked
+		}
 		r.block("node selector or required node affinity excludes the destination")
 	}
 	if s.Affinity.PodAffinity != nil || s.Affinity.PodAntiAffinity != nil || len(s.TopologySpreadConstraints) > 0 {
+		r.NodeFit = NodeBlocked
 		r.block("Pod affinity or topology spread requires scheduler evaluation")
 	}
 	for _, taint := range to.Spec.Taints {
@@ -113,6 +140,7 @@ func (i inventory) placement(p pod, r *PodPlan) {
 			}
 		}
 		if !ok {
+			r.NodeFit = NodeBlocked
 			r.block("untolerated destination taint: " + taint.Key)
 		}
 	}

@@ -120,6 +120,14 @@ Three additional clusters ran the [source attachment audit](architecture.md#chec
 
 Only the StatefulSet used the disk or share. Across all 24 commits median duration was 9,950 ms and median hold was 5,076.75 ms. The four attached-disk moves held for 19,133.6 to 29,806.9 ms. The worst client gap was 29,806.662 ms and maximum latency was 29,786.473 ms. One connection attempt retried before any write. Fifteen controller and three receiver kills produced no detected integrity failures. The NFS offline check verified three AOF sets and replayed 4,295 writes. See the companion repository's `docs/results/2026-12-30-runtime-audit-{trials,moves}.csv` for individual measurements.
 
+## Workloads with readiness probes and placement rules
+
+Two [policy trials](architecture.md#preserving-readiness-and-placement) used the same four moving workloads, including normal Service and UID checks. The Docker run added eight commits and 21,927 verified writes with a median hold of 7,461.55 ms. The guest run used two replicas per controller and the local PV pair. It added eight commits and 19,967 verified writes with a median hold of 8,683.5 ms. The two stationary siblings verified 12,714 additional writes. Their largest write gap was 76.662 ms.
+
+Across both runs median duration was 11,701.05 ms. Maximum client latency was 12,665.202 ms. No dial retries or integrity failures occurred. Each trial included three rollbacks, one refusal for insufficient node rank, one for an untolerated taint, one for an exhausted disruption budget and one for a remaining attachment. The kubelet readiness probe required two successful TCP checks. The median interval from starting restore to gated ContainersReady was 1,982.55 ms. The companion repository includes `docs/results/2026-12-30-runtime-policy-{trials,moves}.csv`.
+
+The initial Docker attempt failed on the second leave-running dump with an in-flight listener connection. The new probe guard drains the queue without asking CRIU to ignore connections. The first paired VM attempt refused preflight because the harness omitted the readiness check for the stationary sibling. Both replicas now require the same policy checks. Neither attempt contributed a commit.
+
 ## What counted as a commit
 
 - Kubernetes and containerd identified a new Pod UID, sandbox, container ID, cgroup and shim on the requested worker. The image digest stayed constant. The shim owned the restored process. Its security settings, sandbox namespaces, hostname and stats were checked. A final controlled shutdown had to produce a clean kubelet exit event and logs for Redis.

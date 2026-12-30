@@ -18,7 +18,8 @@ import (
 )
 
 type owner struct {
-	Group                            *groupOwner `json:",omitempty"`
+	Policy                           *workloadPolicy `json:",omitempty"`
+	Group                            *groupOwner     `json:",omitempty"`
 	Task                             task
 	Service                          service
 	Kind, SubjectUID, Storage, RunID string
@@ -93,6 +94,7 @@ func (l *ledger) record(next json.RawMessage) error {
 			return errors.New("reused transaction")
 		}
 		if exists && (previous.Task != n.Source || previous.Service != n.Service || previous.Kind != n.Kind ||
+			!reflect.DeepEqual(previous.Policy, n.OriginalPolicy) ||
 			previous.Storage != n.Storage || n.Kind != "Pod" && previous.SubjectUID != n.SubjectUID ||
 			!reflect.DeepEqual(n.CSISource, previous.Publication) || n.DirectTCP != (previous.Session != "") ||
 			n.SessionService != previous.SessionService || !previous.Group.matches(n.Group)) {
@@ -128,7 +130,7 @@ func (l *ledger) record(next json.RawMessage) error {
 		}
 		l.Owners[n.App] = owner{Task: current, Service: n.Service, Kind: n.Kind, SubjectUID: n.SubjectUID,
 			Storage: n.Storage, RunID: n.Before.RunID, Writes: n.Resumed.Count, Publication: publication,
-			Session: n.Before.Session, SessionService: n.SessionService, Group: n.groupOwner()}
+			Session: n.Before.Session, SessionService: n.SessionService, Group: n.groupOwner(), Policy: n.OriginalPolicy}
 	}
 	l.Current = next
 	return nil
