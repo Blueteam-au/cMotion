@@ -21,8 +21,11 @@ type selection struct {
 
 const routeLabel = "cmotion.blueteam.au/route"
 
+type runtimeRelease struct{ UID, ID, Tx, Digest string }
+
 func (s state) initialSelection() bool {
-	return s.ReservedRoute == nil && s.RestoreRoute == nil && s.VerifiedRoute == nil && s.PublishingRoute == nil &&
+	return s.Release == nil && (!s.RuntimeFirst || s.ServiceIsolation) &&
+		s.ReservedRoute == nil && s.RestoreRoute == nil && s.VerifiedRoute == nil && s.PublishingRoute == nil &&
 		s.ActiveRoute == nil && s.FinalRoute == nil && (!s.ServiceIsolation ||
 		s.Kind == "Pod" && s.Storage == "none" && s.Source.IP != "" && s.Source.QoS == "Burstable" &&
 			s.Group == nil && !s.DirectTCP && s.SourceRuntime.Tree == (tasktree.Receipt{}) &&
@@ -60,7 +63,19 @@ func (s state) selectionMatches(o *selection, phase string) bool {
 }
 
 func (s state) isolatedBeforeRestore() bool {
-	return s.selectionMatches(s.ReservedRoute, "Reserved") && s.selectionMatches(s.RestoreRoute, "Restoring")
+	return s.Release == nil && (!s.RuntimeFirst || s.ServiceIsolation) &&
+		s.selectionMatches(s.ReservedRoute, "Reserved") && s.selectionMatches(s.RestoreRoute, "Restoring")
+}
+
+func (s state) checkRelease(n state) bool {
+	if s.RuntimeFirst != n.RuntimeFirst {
+		return false
+	}
+	if !s.RuntimeFirst || n.Phase != "Commit" {
+		return reflect.DeepEqual(s.Release, n.Release)
+	}
+	return s.ServiceIsolation && s.Release == nil && n.Release != nil && len(s.Rounds) == 3 &&
+		*n.Release == (runtimeRelease{s.Candidate.UID, s.Candidate.ID, s.Tx, s.Rounds[2].Digest})
 }
 
 func (s state) checkSelection(n state) bool {
@@ -70,7 +85,7 @@ func (s state) checkSelection(n state) bool {
 		}
 		return reflect.DeepEqual(prior, next)
 	}
-	return n.ServiceIsolation == s.ServiceIsolation &&
+	return n.ServiceIsolation == s.ServiceIsolation && s.checkRelease(n) &&
 		step("Reserved", s.ReservedRoute, n.ReservedRoute) &&
 		step("Restoring", s.RestoreRoute, n.RestoreRoute) &&
 		step("Commit", s.VerifiedRoute, n.VerifiedRoute) &&

@@ -25,11 +25,17 @@ type ticket struct {
 	Target    profile          `json:"target"`
 	SourceUID string           `json:"sourceUID"`
 	SessionIP string           `json:"sessionIP,omitempty"`
+	Transfer  string           `json:"transfer,omitempty"`
 }
 
 func (t ticket) validate(actual profile) error {
 	if !uidPattern.MatchString(t.SourceUID) || t.SourceUID == actual.UID || t.Target != actual {
 		return errors.New("missing or mismatched source identity or destination OCI contract")
+	}
+	if t.Transfer != "" && (!idPattern.MatchString(t.Transfer) || t.Tree != (tasktree.Receipt{}) ||
+		t.SessionIP != "" || actual.CSI || actual.LocalPV != "" || actual.ConfigDigest != "" ||
+		actual.QoS != "Burstable" || actual.Container != "redis" && actual.Container != "memcached") {
+		return errors.New("unqualified standalone transfer")
 	}
 	if actual.ConfigDigest != "" && (!idPattern.MatchString(actual.ConfigDigest) || actual.Container != "redis" ||
 		t.SessionIP != "" || t.Tree != (tasktree.Receipt{})) {
@@ -81,6 +87,14 @@ func loadSpec(id string) (spec, error) {
 }
 
 func run(args []string) error {
+	if len(args) == 5 && args[0] == "cmotion-release" {
+		proof := release{UID: args[1], ID: args[2], Tx: args[3], Digest: args[4]}
+		result, err := proof.installAndObserve()
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(result)
+	}
 	if len(args) == 4 && args[0] == "cmotion-observe" {
 		result, err := observe(args[1], args[2], args[3])
 		if err != nil {
@@ -155,7 +169,12 @@ func run(args []string) error {
 		}
 	}
 	if op == "create" {
-		return s.create(id, args, t.SessionIP != "", p.ConfigDigest)
+		return s.create(id, args, t)
+	}
+	if t.Transfer != "" {
+		if err = checkRelease(s.dir(), s.uid, id, t.Transfer); err != nil {
+			return err
+		}
 	}
 	return s.start(id, args, t.Tree)
 }
@@ -163,7 +182,7 @@ func run(args []string) error {
 // The staging directory is root-only tmpfs, provisioned by a trusted node
 // operator before releasing the Pod scheduling gate. A failed create consumes
 // the ticket too. The controller must prove cleanup before any new attempt.
-func (s spec) create(id string, args []string, established bool, config string) error {
+func (s spec) create(id string, args []string, t ticket) error {
 	d := s.dir()
 	if err := os.Mkdir(filepath.Join(d, "claimed"), 0700); err != nil {
 		return err
@@ -188,9 +207,14 @@ func (s spec) create(id string, args []string, established bool, config string) 
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+	if t.Transfer != "" {
+		if err := checkRelease(d, s.uid, id, t.Transfer); err != nil {
+			return err
+		}
+	}
 	// Kubelet may have published this directory before the checkpoint
 	// arrived. Recheck it after the wait and again at OCI start.
-	if config != "" {
+	if config := t.Target.ConfigDigest; config != "" {
 		if actual, err := configAt(s.uid); err != nil || actual != config {
 			return errConfig
 		}
@@ -213,7 +237,7 @@ func (s spec) create(id string, args []string, established bool, config string) 
 	}
 	next := append([]string{}, args[:6]...)
 	next = append(next, "restore", "--detach", "--manage-cgroups-mode", "ignore", "--image-path", filepath.Join(d, "images"), "--work-path", d)
-	if established {
+	if t.SessionIP != "" {
 		next = append(next, "--tcp-established")
 	}
 	return invoke(append(next, args[7:]...))

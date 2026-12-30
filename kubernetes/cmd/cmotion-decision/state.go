@@ -75,6 +75,8 @@ type layer struct {
 	Bytes         int64
 }
 type state struct {
+	RuntimeFirst                                                   bool
+	Release                                                        *runtimeRelease
 	ServiceIsolation                                               bool
 	ReservedRoute, RestoreRoute, VerifiedRoute, PublishingRoute    *selection
 	ActiveRoute, FinalRoute                                        *selection

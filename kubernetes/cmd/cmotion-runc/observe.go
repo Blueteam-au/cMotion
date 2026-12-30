@@ -38,6 +38,10 @@ func query(ctx context.Context, dst any, bin string, args ...string) error {
 }
 
 func observe(uid, id, mode string) (observation, error) {
+	return observeContainer(uid, id, mode, false)
+}
+
+func observeContainer(uid, id, mode string, starting bool) (observation, error) {
 	var out observation
 	mode, tree := strings.CutPrefix(mode, "tree-")
 	if tree && (!treeSupported || mode == "retired") {
@@ -146,8 +150,18 @@ func observe(uid, id, mode string) (observation, error) {
 		Info   struct{ PID json.Number }
 		Status struct{ ID, ImageRef, State string }
 	}
-	if err = query(ctx, &inspect, "/bin/crictl", "inspect", id); err != nil {
-		return out, err
+	for {
+		if err = query(ctx, &inspect, "/bin/crictl", "inspect", id); err != nil {
+			return out, err
+		}
+		if !starting || inspect.Status.ID != id || inspect.Status.State != "CONTAINER_CREATED" {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return out, ctx.Err()
+		case <-time.After(10 * time.Millisecond):
+		}
 	}
 	if inspect.Status.ID != id || inspect.Status.State != "CONTAINER_RUNNING" || inspect.Info.PID.String() != strconv.Itoa(out.PID) || !imagePattern.MatchString(inspect.Status.ImageRef) {
 		return out, errors.New("CRI and runc disagree on the running container")

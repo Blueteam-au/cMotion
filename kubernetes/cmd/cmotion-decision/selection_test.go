@@ -11,6 +11,35 @@ func isolated() state {
 	return s
 }
 
+func TestReleaseReceipt(t *testing.T) {
+	s := isolated()
+	s.RuntimeFirst = true
+	if !s.initialSelection() {
+		t.Fatal("isolated release omitted")
+	}
+	s.Candidate.UID, s.Candidate.ID = dst.UID, dst.ID
+	s.Rounds = []layer{{}, {}, {Layer: "final", Digest: src.ID}}
+	n := s
+	n.Phase = "Commit"
+	if s.checkRelease(n) {
+		t.Fatal("missing release")
+	}
+	r := runtimeRelease{dst.UID, dst.ID, s.Tx, src.ID}
+	n.Release = &r
+	if !s.checkRelease(n) {
+		t.Fatal("valid receipt rejected")
+	}
+	r.Tx = dst.ID
+	if s.checkRelease(n) {
+		t.Fatal("another transaction's release")
+	}
+	r.Tx = s.Tx
+	n.Phase = "Restoring"
+	if s.checkRelease(n) || n.initialSelection() || n.isolatedBeforeRestore() {
+		t.Fatal("premature release")
+	}
+}
+
 func TestServiceIsolation(t *testing.T) {
 	s := isolated()
 	if err := s.start(); err != nil {

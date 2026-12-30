@@ -244,6 +244,14 @@ A fresh guest pair ran two memory-only round trips with [Service isolation](arch
 
 The eight standalone moves held traffic for 1,190.5–2,643 ms, median 2,078.95 ms. The interval from recording publication to completing both selector and label edits had a median of 48.35 ms. The remaining route checks through acknowledgement took another 478.95 ms at the median. In this trial kubelet readiness was checked before commit, while all Service selectors excluded the candidate. The other eight moves still required a readiness gate and had a median hold of 5,665.4 ms. See `docs/results/2026-12-30-runtime-selection-{trials,moves}.csv`.
 
+## Single-use release trials
+
+Two fresh guest pairs used [concurrent runtime verification](architecture.md#single-use-release-and-concurrent-verification). The two-round trial verified 23,515 writes across 16 commits with a median hold of 3,393.25 ms. For the eight isolated standalone moves the median was 1,354.35 ms and the range was 1,001.5–2,020.8 ms. The other eight moves had a median hold of 5,731.4 ms. The maximum request latency was 7,232.038 ms. None met the one-second target.
+
+From the restore decision, the eight isolated moves took a median 518.5 ms to obtain the runtime and application witnesses and 368.15 ms to observe Ready. These intervals overlap. The read-only Service probe took a median 56.575 ms with 13 attempts across eight cutovers. Both probes and release sequencing changed, and the host load varied between runs.
+
+The separate recovery run verified 13,294 writes and eight commits, with a median hold of 3,905.6 ms. It inspected three running replacements after controller loss in Restoring, including the isolated Memcached replacement. A recovered task has no early witness timing. Across both trials there were six deliberate rollbacks, 11 controller interruptions, two interrupted receivers, no application dial retries and no detected integrity failures. See `docs/results/2026-12-30-runtime-release-{trials,moves}.csv`.
+
 ## What counted as a commit
 
 - Kubernetes and containerd identified a new Pod UID, sandbox, container ID, cgroup and shim on the requested worker. The image digest stayed constant. The shim owned the restored process. Its security settings, sandbox namespaces, hostname and stats were checked. A final controlled shutdown had to produce a clean kubelet exit event and logs for Redis.
