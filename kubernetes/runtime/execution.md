@@ -46,3 +46,18 @@ A nonzero exit indicates missing, incompatible, expired or conflicting observati
 - In the disposable test the original process predates RuntimeClass creation. The driver checks the original, frozen source, restored task and final owner. The [adapter](../cmd/cmotion-runc/layout.go) checks the claimed ticket while the restored init is still stopped, before sending `CONT`. The [decision journal](../cmd/cmotion-decision/layout.go) binds this receipt to the original execution, exact reserved UID and container ID. It also requires matching application evidence and an independent CRI comparison before commitment.
 
 A changed task, disabled randomization, a concurrent child, host PID namespace, missing kernel field, worker restart or a changed image can invalidate the observation. An unavailable comparison after irreversible eviction leaves the destination fenced for investigation. Keep the checkpoint private and preserve the original authority. Never retry by starting the workload from its image.
+
+## Measured on the local K3s pair
+
+On 30 December 2026 UTC, three runs on [two workers sharing one LinuxKit kernel](local-native.md) completed 28 moves and nine deliberate rollbacks. Twelve of those moves began with a workload running before RuntimeClass installation, including the return trips of the same processes.
+
+| Imported processes | Moves | Stopped layout checks | Independent CRI comparisons | Median hold | Median duration |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Standalone Redis, initial implementation | 2 | 2 | 0 | 7,663.65 ms | 13,746.9 ms |
+| Standalone Redis, independent observation | 2 | 2 | 2 | 7,019.9 ms | 12,600.95 ms |
+| Deployment and StatefulSet, two members each | 8 | 8 | 8 | 8,160.65 ms | 12,562.25 ms |
+| All imported moves | 12 | 12 | 10 | 8,047.55 ms | 12,675.95 ms |
+
+The first standalone run preceded the independent command. It used the original, frozen, stopped and running task observations. Together the four standalone moves had a 7,418.9 ms median hold. The independent command rejected a freshly started copy of the same standalone image and configuration. A correct layout by itself never passed the application checks.
+
+Across the full runs, clients verified 89,727 writes. We killed the coordinator 25 times and interrupted three receivers. Five connection attempts retried before sending bytes. No integrity failure was detected. The longest client gap was 10,742.961 ms and maximum request latency was 10,721.385 ms. No hold or client gap met the one-second goal. These results cover imported Redis processes in the isolated trial only. Use the `2026-12-30-local-native-layout` CSV pair in cMotion-testing to reproduce the totals.
