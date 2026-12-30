@@ -33,3 +33,16 @@ The experimental coordinator stores the claim comparison in the private migratio
 [Snapshot and clone](snapshots.md) comparison also checks the current source and each copy. A smaller filesystem, changing claim or incomplete operation prevents the copy from qualifying. These are consistency checks of API observations. They cannot prove an application-consistent snapshot, a mount, the real on-disk filesystem size or absence of another writer.
 
 If a comparison fails, check the claim, PV, resize controller and kubelet events. Wait for [volume expansion or its recovery](https://kubernetes.io/docs/concepts/storage/persistent-volumes/#recovering-from-failure-when-expanding-volumes) to finish, then read both objects again. Do not edit claim status, remove a resize annotation, override an attachment or loosen a storage fence to obtain a passing result. Complete any active experiment with its original matching binaries. A new decision binary rejects older disk journals missing the claim comparison. Archived reports remain readable and do not receive retroactive credit for these checks.
+
+## Live checks on the two local K3s workers
+
+The two Docker Desktop ARM64 trials below each completed eight migrations and three deliberate rollbacks. Four migrations used storage. Across both trials the clients verified 47,487 writes, retried six connections before sending any bytes and detected no integrity failures. The median hold across all 16 moves was 7,445.1 ms. The largest request latency was 15,194.516 ms and the largest client gap was 15,216.297 ms.
+
+| Storage move | Total ms | Hold ms | Recovery ms | Disk payload per pass in bytes |
+| --- | ---: | ---: | ---: | --- |
+| Local Redis to worker-b | 21,971.1 | 15,211.3 | 6,991.2 | 171125, 2875, 6875 |
+| Local Redis to worker-a | 17,373.3 | 11,631.3 | — | 425750, 1875, 3750 |
+| Dynamic NFS StatefulSet to worker-b | 19,250.2 | 12,347.3 | 6,293.7 | Reused share |
+| Dynamic NFS StatefulSet to worker-a | 18,728.1 | 11,753.0 | 2,351.7 | Reused share |
+
+The local source test lost the controller immediately after publishing the replicated directory. Recovery verified the rename and the original claims before releasing scheduling. The NFS test used ReadWriteOncePod with an exclusive export fence. Once all live migrations ended, the separate offline check verified the source, snapshot restore and clone had three distinct volumes, checked the three AOFs and replayed 5,088 writes in 17,232 ms including snapshot and clone operations. These replayed writes are excluded from the moving workload counts. The trials share a host kernel. They establish no behavior under physical worker loss or for other CSI implementations.
