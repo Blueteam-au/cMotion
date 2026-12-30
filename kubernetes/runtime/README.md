@@ -22,7 +22,7 @@ kubectl cmotion plan node/worker-01 -n sales --to worker-02
 kubectl cmotion evacuate node/worker-01 --to worker-02 --all-namespaces --dry-run --audit-volumes
 ```
 
-For `pod/`, `deployment/` and `statefulset/`, `check` and `move --dry-run` without a journal perform a read-only inspection. If you omit `-n`, the plugin uses [kubectl config view --minify](https://kubernetes.io/docs/reference/kubectl/generated/kubectl_config/kubectl_config_view/) to read only the context name and namespace. It pins that context for the inventory and defaults an unset namespace to `default`. Explicit `--context` and `--kubeconfig` are honored. A plan still requires an explicit scope.
+For `pod/`, `deployment/` and `statefulset/`, `check` and `move --dry-run` without a journal perform a read-only inspection by default. The optional [standalone admission preview](admission.md) adds a server-side dry run with Pod creation permission. An existing reservation can be compared using reads alone. If you omit `-n`, the plugin uses [kubectl config view --minify](https://kubernetes.io/docs/reference/kubectl/generated/kubectl_config/kubectl_config_view/) to read only the context name and namespace. It pins that context for the inventory and defaults an unset namespace to `default`. Explicit `--context` and `--kubeconfig` are honored. A plan still requires an explicit scope.
 
 All three commands inspect referenced claims. In a native check or preview, `--include-volumes` also requests the cluster-wide PV alias audit, just like `--audit-volumes`. Neither flag grants a restore permit. `check` exits nonzero for reported blockers after writing the JSON. An API or argument error can also fail the command without a report. Use `plan` or `move --dry-run` to collect a report regardless of blockers.
 
@@ -41,6 +41,8 @@ Use existing read credentials or grant only the following verbs as needed. The o
 | Selected namespace or all namespaces for node inventory | list | Pods, Services, policy/v1 PodDisruptionBudgets |
 | Controller resolution | list | apps/v1 ReplicaSets and Deployments, StatefulSets or DaemonSets as needed |
 | Worker compatibility | get | Nodes |
+| Optional standalone admission or reservation comparison | get | Source Pod, `cmotion` RuntimeClass and any specified pending copy |
+| `--audit-admission` only | create in namespace | Pods via server-side dry run |
 | Optional placement audit | list cluster-wide | Pods, Nodes and Namespaces |
 | Optional Service route audit | list in scope | EndpointSlices |
 | Claims | list in scope, get cluster-wide | PVCs, then the referenced PVs |

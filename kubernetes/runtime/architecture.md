@@ -43,6 +43,8 @@ The [origin check](../cmd/cmotion-decision/origin.go) follows that baseline acro
 
 This is transparent to the qualified application binary. It still relies on a controlled network, known witnesses and an immutable root filesystem. It cannot preserve mutable container layers, arbitrary projected credentials, unknown sessions, uncooperative external writers or controller changes. A Pod with no safe traffic fence or independent continuity witness is ineligible.
 
+The [standalone admission check](admission.md) reconstructs a candidate using the full current API object. Its server-side dry run is opt-in. The read-only comparison verifies an actual unscheduled reservation against the same source and RuntimeClass. The isolated trial binds both observations to a conditional gate removal.
+
 ### Memory pre-copy
 
 The default path takes two separate leave-running checkpoints while the test relay queues a write. Each capture pauses the client briefly. This path also works on the tested LinuxKit ARM64 kernel without dirty tracking.

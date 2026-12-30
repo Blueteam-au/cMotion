@@ -40,7 +40,8 @@ type options struct {
 
 func parse(args []string) (options, error) {
 	var o options
-	var all, snapshots, auditSnapshots, audit, routes, placement, auditOCI bool
+	var reservation string
+	var all, snapshots, auditSnapshots, audit, routes, placement, auditOCI, auditAdmission bool
 	f := flag.NewFlagSet("kubectl cmotion", flag.ContinueOnError)
 	f.Usage = func() {
 		fmt.Fprintln(f.Output(), `kubectl cmotion check WORKLOAD [--to NODE] [options]
@@ -52,7 +53,8 @@ kubectl cmotion plan pod/NAME|deployment/NAME|statefulset/NAME -n NS --to NODE
 kubectl cmotion plan node/NAME (-n NS | --all-namespaces) --to NODE
 kubectl cmotion evacuate node/NAME --dry-run --all-namespaces --to NODE [--audit-volumes]
 
-Native checks, plans and dry runs are read-only. A check with blockers exits nonzero.
+Native reports persist no changes. --audit-admission adds a server-side Pod dry run
+and requires create permission. A check with blockers exits nonzero.
 A successful check cannot authorize a move. Checks and move previews use the selected
 kubectl namespace when -n is omitted. Use plan for a report even when blocked.
 Experimental seed/check/move/recover pod/NAME -n cmotion-lab --journal DIR [--to NODE]. Evacuation runs all checks first.
@@ -65,6 +67,8 @@ Use kubectl get motionworkloads,migrations -n cmotion-system for status.`)
 	f.StringVar(&o.mountEvidence, "mount-evidence", "", "compare fresh cmotion-mounts output for all selected workers from a regular file or - and audit volume aliases")
 	f.StringVar(&o.ebsEvidence, "ebs-evidence", "", "compare EC2 DescribeVolumes JSON from a regular file or - and audit volume aliases")
 	f.StringVar(&o.evidence, "cri-evidence", "", "compare trusted cmotion-cri JSON receipts from a regular file or - for stdin")
+	f.StringVar(&reservation, "compare-reservation", "", "compare an existing unscheduled copy Pod with the original by name (read-only)")
+	f.BoolVar(&auditAdmission, "audit-admission", false, "compare a gated standalone Pod via server-side dry run (requires create pods)")
 	f.BoolVar(&auditOCI, "audit-oci", false, "require fresh cmotion-cri --audit-oci observations for the entire selected workload")
 	f.BoolVar(&all, "all-namespaces", false, "include all namespaces in a node plan")
 	f.BoolVar(&auditSnapshots, "audit-snapshots", false, "compare dynamic CSI snapshots, restores and clones with the selected PVCs and audit PV aliases")
@@ -137,7 +141,7 @@ Use kubectl get motionworkloads,migrations -n cmotion-system for status.`)
 		o.inspect = &plan.Options{
 			Resource: o.cmd.Name, To: o.cmd.To, AllNamespaces: all,
 			Snapshots: snapshots || auditSnapshots, AuditSnapshots: auditSnapshots,
-			AuditRoutes: routes, AuditPlacement: placement, AuditOCI: auditOCI,
+			AuditRoutes: routes, AuditPlacement: placement, AuditOCI: auditOCI, AuditAdmission: auditAdmission, Reservation: reservation,
 			AuditVolumes: audit || auditSnapshots || o.volumes || o.ebsEvidence != "" || o.csiEvidence != "" || o.mountEvidence != "",
 		}
 		if explicitNS {
@@ -152,7 +156,7 @@ Use kubectl get motionworkloads,migrations -n cmotion-system for status.`)
 		}
 		return o, o.inspect.Validate()
 	}
-	if all || snapshots || auditSnapshots || audit || routes || placement || o.workerEvidence != "" || o.evidence != "" || o.ebsEvidence != "" || o.csiEvidence != "" || o.mountEvidence != "" {
+	if all || auditAdmission || reservation != "" || snapshots || auditSnapshots || audit || routes || placement || o.workerEvidence != "" || o.evidence != "" || o.ebsEvidence != "" || o.csiEvidence != "" || o.mountEvidence != "" {
 		return o, errors.New("use inventory options with a native plan, check or dry run")
 	}
 	pod := strings.HasPrefix(o.cmd.Name, "pod/")

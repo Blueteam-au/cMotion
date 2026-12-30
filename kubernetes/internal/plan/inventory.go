@@ -12,6 +12,7 @@ import (
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/cristatus"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/csistatus"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/mountstate"
+	"github.com/Blueteam-au/cMotion/kubernetes/internal/replacement"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/workerstatus"
 )
 
@@ -24,6 +25,8 @@ type reader interface {
 type Options struct {
 	Workers                                                                             []workerstatus.Receipt
 	CSI                                                                                 []csistatus.Receipt
+	Reservation                                                                         string
+	AuditAdmission                                                                      bool
 	AuditOCI                                                                            bool
 	Mounts                                                                              []mountstate.Receipt
 	EBS                                                                                 *EBSEvidence
@@ -50,6 +53,12 @@ func (o Options) Validate() error {
 	kind, name, _ := strings.Cut(o.Resource, "/")
 	if !slices.Contains([]string{"pod", "deployment", "statefulset", "node"}, kind) || !validName(name) || !validName(o.To) {
 		return fmt.Errorf("specify pod/NAME, deployment/NAME, statefulset/NAME or node/NAME and --to NODE")
+	}
+	if o.Reservation != "" && (o.AuditAdmission || !replacement.CandidateName(o.Reservation) || kind != "pod" || o.Reservation == name) {
+		return fmt.Errorf("--compare-reservation requires pod/NAME, a separate copy name and no --audit-admission")
+	}
+	if o.AuditAdmission && kind != "pod" {
+		return fmt.Errorf("--audit-admission applies only to one standalone pod/NAME")
 	}
 	if o.AllNamespaces {
 		if kind != "node" || o.Namespace != "" {
@@ -378,6 +387,11 @@ func Inspect(ctx context.Context, k reader, o Options) (Report, error) {
 	}
 	if err = i.compareWorkers(names, &r); err != nil {
 		return Report{}, err
+	}
+	if o.AuditAdmission || o.Reservation != "" {
+		if err = i.preview(ctx, k, selected, &r); err != nil {
+			return Report{}, err
+		}
 	}
 	return r, nil
 }

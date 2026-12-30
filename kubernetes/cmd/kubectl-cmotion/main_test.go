@@ -207,6 +207,30 @@ func TestOCIAuditNeedsEvidenceAndReadOnlyScope(t *testing.T) {
 	}
 }
 
+func TestAdmissionAuditCannotExecute(t *testing.T) {
+	const reservation = "copy-aaaaaaaaaaaa"
+	for _, mode := range []string{"--audit-admission", "--compare-reservation " + reservation} {
+		for _, cmd := range []string{"plan pod/db -n ns", "check pod/db", "move pod/db --dry-run"} {
+			o, err := parse(strings.Fields(cmd + " --to b " + mode))
+			if err != nil || o.inspect == nil || o.inspect.AuditAdmission != (mode == "--audit-admission") ||
+				(o.inspect.Reservation == reservation) == o.inspect.AuditAdmission {
+				t.Fatal(cmd, mode, err)
+			}
+		}
+		for _, cmd := range []string{"check db", "move pod/db", "move pod/db --journal private",
+			"check deployment/db", "plan statefulset/db", "evacuate node/a --dry-run", "recover pod/db --journal j"} {
+			if _, err := parse(strings.Fields(cmd + " --to b -n ns " + mode)); err == nil {
+				t.Fatal(cmd, mode)
+			}
+		}
+	}
+	for _, invalid := range []string{"other", "../unsafe", "--option", reservation + " --audit-admission"} {
+		if _, err := parse(strings.Fields("plan pod/db -n ns --to b --compare-reservation " + invalid)); err == nil {
+			t.Fatal(invalid)
+		}
+	}
+}
+
 func TestWorkerEvidenceIsInventoryOnly(t *testing.T) {
 	for _, line := range []string{"check pod/db", "move deployment/web --dry-run", "plan statefulset/db", "evacuate node/a --dry-run"} {
 		o, err := parse(strings.Fields(line + " -n ns --to b --worker-evidence - --cri-evidence runtime"))

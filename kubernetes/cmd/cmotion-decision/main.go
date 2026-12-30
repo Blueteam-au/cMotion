@@ -16,10 +16,12 @@ import (
 	"github.com/Blueteam-au/cMotion/internal/migration"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/cristatus"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/csifence"
+	"github.com/Blueteam-au/cMotion/kubernetes/internal/plan"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/tasktree"
 )
 
 type owner struct {
+	PodRuntimeClass                  *plan.Identity          `json:",omitempty"`
 	Origin                           origin                  `json:",omitzero"`
 	LocalRoot                        string                  `json:",omitempty"`
 	LocalBindings                    map[string]localBinding `json:",omitempty"`
@@ -114,7 +116,7 @@ func (l *ledger) record(next json.RawMessage) error {
 		if !exists && n.Origin != (origin{}) && n.Origin.UID != n.Source.UID {
 			return errors.New("missing pre-existing Pod owner")
 		}
-		if exists && (previous.Origin != n.Origin || !reflect.DeepEqual(l.currentRoutes(n.App, previous), n.sourceBinding()) ||
+		if exists && (!previous.retainsReservation(n) || previous.Origin != n.Origin || !reflect.DeepEqual(l.currentRoutes(n.App, previous), n.sourceBinding()) ||
 			previous.LocalRoot != n.LocalRoot || !reflect.DeepEqual(previous.LocalBindings, n.localBindings()) ||
 			previous.Task != n.Source || previous.SystemdCgroup != n.SourceRuntime.SystemdCgroup || previous.CRI != n.SourceRuntime.CRI.Identity || previous.Service != n.Service || previous.Kind != n.Kind ||
 			!reflect.DeepEqual(previous.MountScope, n.MountScope) || !reflect.DeepEqual(previous.Config, n.OriginalConfig) ||
@@ -162,7 +164,7 @@ func (l *ledger) record(next json.RawMessage) error {
 			identity = n.DestinationRuntime.CRI.Identity
 			current, publication, share = n.Destination, n.CSITarget, n.ShareTarget
 		}
-		l.Owners[n.App] = owner{Origin: n.Origin, LocalRoot: localRoot, LocalBindings: n.localBindings(), MountScope: n.MountScope, Routes: n.sourceBinding(), SystemdCgroup: n.SourceRuntime.SystemdCgroup, CRI: identity, Task: current, Service: n.Service, Control: n.Control, Pool: n.pool(), Kind: n.Kind, SubjectUID: n.SubjectUID,
+		l.Owners[n.App] = owner{PodRuntimeClass: n.reservationClass(), Origin: n.Origin, LocalRoot: localRoot, LocalBindings: n.localBindings(), MountScope: n.MountScope, Routes: n.sourceBinding(), SystemdCgroup: n.SourceRuntime.SystemdCgroup, CRI: identity, Task: current, Service: n.Service, Control: n.Control, Pool: n.pool(), Kind: n.Kind, SubjectUID: n.SubjectUID,
 			Storage: n.Storage, RunID: n.Before.RunID, Writes: n.Resumed.Count, Publication: publication, Share: share,
 			Session: n.Before.Session, SessionService: n.SessionService, Group: n.groupOwner(), Policy: n.OriginalPolicy, Placement: n.OriginalPlacement,
 			Tree: n.SourceRuntime.Tree, Config: n.OriginalConfig}

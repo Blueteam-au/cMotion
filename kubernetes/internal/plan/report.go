@@ -110,6 +110,7 @@ type ContainerPlan struct {
 }
 
 type PodPlan struct {
+	Admission  *AdmissionAudit `json:"admission,omitempty"`
 	Placement  *PlacementAudit `json:"placement,omitempty"`
 	Routes     *RoutePlan      `json:"routes,omitempty"`
 	QoSClass   string          `json:"qosClass,omitempty"`

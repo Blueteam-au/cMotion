@@ -8,6 +8,36 @@ import (
 	"testing"
 )
 
+func TestPreviewPodUsesServerDryRunAndPrivateStdin(t *testing.T) {
+	dir := t.TempDir()
+	script := `#!/bin/sh
+set -eu
+test "$*" = "--request-timeout=10s --namespace=warehouse --kubeconfig=cfg --context=work create --dry-run=server --validate=strict -f - -o=json"
+IFS= read -r raw || test -n "$raw"
+test "$raw" = '{"kind":"Pod","example":"confidential"}'
+if test -n "$REJECT"; then
+  echo "$raw" >&2
+  exit 1
+fi
+printf '%s' '{"kind":"Pod"}'
+`
+	if err := os.WriteFile(filepath.Join(dir, "kubectl"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	k := Kubectl{Namespace: "warehouse", Kubeconfig: "cfg", Context: "work"}
+	input := json.RawMessage(`{"kind":"Pod","example":"confidential"}`)
+	t.Setenv("REJECT", "")
+	raw, err := k.PreviewPod(context.Background(), input)
+	if err != nil || string(raw) != `{"kind":"Pod"}` {
+		t.Fatal(err)
+	}
+	t.Setenv("REJECT", "yes")
+	if raw, err = k.PreviewPod(context.Background(), input); err == nil || err.Error() != "server dry run failed" || raw != nil {
+		t.Fatal("unexpected dry run diagnostic")
+	}
+}
+
 func TestStatusUsesIdentityAndVersionPreconditions(t *testing.T) {
 	m := Metadata{Name: "test", UID: "one", Version: "2"}
 	data, err := statusPatch(m, Status{Phase: "Running"})

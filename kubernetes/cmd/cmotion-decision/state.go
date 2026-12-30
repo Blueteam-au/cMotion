@@ -81,11 +81,12 @@ type layer struct {
 	PageBytes                                int64
 }
 type state struct {
-	RetirementMode                         string      `json:",omitempty"`
-	ToEvictedMS                            float64     `json:",omitempty"`
-	Retirement                             *retirement `json:",omitempty"`
-	SourceSpec, DestinationSpec, FinalSpec string      `json:",omitempty"`
-	Origin                                 origin      `json:",omitzero"`
+	PodPreview, PodReservation             *plan.AdmissionAudit `json:",omitempty"`
+	RetirementMode                         string               `json:",omitempty"`
+	ToEvictedMS                            float64              `json:",omitempty"`
+	Retirement                             *retirement          `json:",omitempty"`
+	SourceSpec, DestinationSpec, FinalSpec string               `json:",omitempty"`
+	Origin                                 origin               `json:",omitzero"`
 	DirtyPages                             bool
 	localJournal
 	MountScope                                                    *mountScope
@@ -215,6 +216,9 @@ func (s state) next() []string {
 // Resume only at documented, durable boundaries. All live fences must be
 // checked again by the driver before performing the returned instruction.
 func (s state) recovery() (string, error) {
+	if !s.validReservation() {
+		return "", errors.New("missing or changed standalone reservation")
+	}
 	switch s.Phase {
 	case "Paused", "Frozen", "EvictionDenied":
 		return "rollback", nil
@@ -250,7 +254,7 @@ func (s state) recovery() (string, error) {
 // endpoint on this decision. It still needs a normal gated Commit.
 func (s state) inspectable() bool {
 	c := s.Candidate
-	if !s.isolatedBeforeRestore() || !s.validTracking() || !s.validOrigin() || !s.residentMatches(s.Before) {
+	if !s.validReservation() || !s.isolatedBeforeRestore() || !s.validTracking() || !s.validOrigin() || !s.residentMatches(s.Before) {
 		return false
 	}
 	if !s.sealedConfig() || s.Group != nil || s.DirectTCP || s.VerificationGated || s.RouteVerified ||
@@ -307,6 +311,9 @@ func (s state) validTracking() bool {
 }
 
 func (s state) start() error {
+	if !s.validReservation() {
+		return errors.New("invalid standalone admission preview")
+	}
 	if !s.initialRetirement() {
 		return errors.New("invalid initial retirement profile")
 	}
@@ -472,6 +479,9 @@ func (s state) checkCSI(n state) error {
 }
 
 func (s state) advance(n state) error {
+	if !s.preservesReservation(n) {
+		return errors.New("standalone preview or live reservation mismatch")
+	}
 	if s.Origin != n.Origin || !n.validOrigin() {
 		return errors.New("pre-existing Pod origin changed")
 	}

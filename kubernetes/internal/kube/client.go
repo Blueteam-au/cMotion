@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"time"
@@ -18,6 +19,20 @@ type Kubectl struct {
 }
 
 func (k Kubectl) run(ctx context.Context, input, result any, args ...string) error {
+	return k.execute(ctx, input, result, os.Stderr, args...)
+}
+
+// PreviewPod always uses server-side dry run. A webhook or validation
+// diagnostic may echo private fields. Keep stderr out of the report.
+func (k Kubectl) PreviewPod(ctx context.Context, manifest json.RawMessage) (json.RawMessage, error) {
+	var out json.RawMessage
+	if err := k.execute(ctx, manifest, &out, io.Discard, "create", "--dry-run=server", "--validate=strict", "-f", "-"); err != nil {
+		return nil, errors.New("server dry run failed")
+	}
+	return out, nil
+}
+
+func (k Kubectl) execute(ctx context.Context, input, result any, diagnostics io.Writer, args ...string) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	options := []string{"--request-timeout=10s", "--namespace=" + k.Namespace}
@@ -28,7 +43,7 @@ func (k Kubectl) run(ctx context.Context, input, result any, args ...string) err
 		options = append(options, "--context="+k.Context)
 	}
 	cmd := exec.CommandContext(ctx, "kubectl", append(append(options, args...), "-o=json")...)
-	cmd.Stderr = os.Stderr
+	cmd.Stderr = diagnostics
 	cmd.WaitDelay = 2 * time.Second
 	if input != nil {
 		data, err := json.Marshal(input)
