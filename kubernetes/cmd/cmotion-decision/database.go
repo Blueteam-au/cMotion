@@ -11,10 +11,35 @@ func (s state) initialDatabase() bool {
 	if s.Source.Container != "postgres" {
 		return a == (progress{}) && b == (progress{})
 	}
-	return s.App == "store" && s.Kind == "StatefulSet" && s.Storage == "csi" &&
+	attached := s.App == "store" && s.Kind == "StatefulSet" && s.Storage == "csi"
+	replicated := s.App == "solo" && s.Kind == "Pod" && s.Storage == "local"
+	return (attached || replicated) &&
 		s.SourceRuntime.Tree.Count == 7 && s.SourceRuntime.Tree.Valid() &&
 		a.Count > 0 && b.Count == a.Count+1 && token.MatchString(a.Chain) && token.MatchString(b.Chain) &&
 		a.Chain != b.Chain && token.MatchString(a.DatabaseToken) && a.DatabaseToken == b.DatabaseToken
+}
+
+type diskCopy struct {
+	Receipt struct {
+		Tx, Round, Root, Base string
+		Entries, Size, Bytes  int
+	}
+}
+
+func (s state) localReceipt(index int) bool {
+	d := s.DiskCopies[index].Receipt
+	if d.Tx != s.Tx || d.Round != s.Rounds[index].Layer {
+		return false
+	}
+	if s.Source.Container != "postgres" {
+		return d.Root == "" && d.Base == ""
+	}
+	base := ""
+	if index > 0 {
+		base = s.DiskCopies[index-1].Receipt.Root
+	}
+	return txID.MatchString(d.Root) && d.Base == base && d.Entries >= 2 && d.Entries <= 4096 &&
+		d.Size > 0 && d.Size <= 64<<20 && d.Bytes >= 0 && d.Bytes <= d.Size && (index > 0 || d.Bytes > 0)
 }
 
 func (s state) checkDatabase(n state) bool {

@@ -16,6 +16,15 @@ func TestDatabaseRecoveryEvidence(t *testing.T) {
 	if !s.initialDatabase() {
 		t.Fatal("valid SQL check rejected")
 	}
+	local := s
+	local.App, local.Kind, local.Storage = "solo", "Pod", "local"
+	if !local.initialDatabase() {
+		t.Fatal("local database profile rejected")
+	}
+	local.Kind = "StatefulSet"
+	if local.initialDatabase() {
+		t.Fatal("local ordinal cannot move to a different PVC")
+	}
 	for _, change := range []func(*state){
 		func(n *state) { n.Storage = "nfs" },
 		func(n *state) { n.Kind = "Pod" },
@@ -56,5 +65,38 @@ func TestDatabaseRecoveryEvidence(t *testing.T) {
 			t.Fatal("accepted inconsistent database evidence", n.Phase)
 		}
 		s = n
+	}
+}
+
+func TestDatabaseReceiptAncestry(t *testing.T) {
+	s := fresh()
+	s.Source.Container = "postgres"
+	s.Storage = "local"
+	for i, name := range []string{"initial", "delta", "final"} {
+		s.Rounds = append(s.Rounds, layer{Layer: name})
+		var d diskCopy
+		r := &d.Receipt
+		r.Tx, r.Round, r.Root, r.Entries, r.Size, r.Bytes = s.Tx, name, strings.Repeat(string(rune('a'+i)), 64), 1500, 32000000, 17
+		if i > 0 {
+			r.Base = s.DiskCopies[i-1].Receipt.Root
+		}
+		s.DiskCopies = append(s.DiskCopies, d)
+		if !s.localReceipt(i) {
+			t.Fatal("verified block ancestor rejected")
+		}
+		for _, change := range []func(*diskCopy){
+			func(q *diskCopy) { q.Receipt.Base = strings.Repeat("d", 64) },
+			func(q *diskCopy) { q.Receipt.Root = "bad" },
+			func(q *diskCopy) { q.Receipt.Entries = 0 },
+			func(q *diskCopy) { q.Receipt.Size = 1 },
+			func(q *diskCopy) { q.Receipt.Bytes = -1 },
+			func(q *diskCopy) { q.Receipt.Round = "other" },
+		} {
+			change(&s.DiskCopies[i])
+			if s.localReceipt(i) {
+				t.Fatal("bad storage receipt accepted")
+			}
+			s.DiskCopies[i] = d
+		}
 	}
 }

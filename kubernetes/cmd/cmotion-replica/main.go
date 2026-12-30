@@ -1,4 +1,4 @@
-// Command cmotion-replica copies an append-only Redis volume in the isolated
+// Command cmotion-replica copies a qualified local volume in the isolated
 // two-worker lab. It has no daemon, network listener or user-supplied paths.
 // Only a complete verified final receipt can move a local directory into
 // or out of the path that the worker's static PV exposes to kubelet.
@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strings"
 	"syscall"
 	"time"
 
@@ -62,6 +63,9 @@ func main() {
 		os.Exit(2)
 	}
 	v := volume{base, 999, 999}
+	if strings.HasPrefix(os.Args[1], "tree-") {
+		v.uid, v.gid = 70, 70
+	}
 	if err := v.run(os.Args[1], os.Args[2], os.Args[3], os.Stdin, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -237,7 +241,11 @@ func (v volume) rename(src, dst string, want manifest) error {
 }
 
 func decode(r io.Reader, dst any) error {
-	limited := io.LimitedReader{R: r, N: 2 * maxSize}
+	return decodeLimit(r, dst, 2*maxSize)
+}
+
+func decodeLimit(r io.Reader, dst any, limit int64) error {
+	limited := io.LimitedReader{R: r, N: limit}
 	d := json.NewDecoder(&limited)
 	d.DisallowUnknownFields()
 	if err := d.Decode(dst); err != nil {
@@ -265,6 +273,9 @@ func (v volume) run(op, tx, round string, in io.Reader, out io.Writer) error {
 	}
 	if err := syscall.Flock(int(d.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		return err
+	}
+	if action, ok := strings.CutPrefix(op, "tree-"); ok {
+		return v.copyTree(action, tx, round, prev, in, out)
 	}
 	active := filepath.Join(v.dir, "active")
 	layer := func(label string) string { return filepath.Join(v.dir, tx+"-"+label) }

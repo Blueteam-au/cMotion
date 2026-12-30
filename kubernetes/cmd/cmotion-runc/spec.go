@@ -268,7 +268,7 @@ func (s spec) fingerprint(id string) (profile, error) {
 			// Only these two dedicated local volumes may change PV name.
 			// The destination ticket pins the new, separately verified PV.
 			localDir := podDir + "volumes/kubernetes.io~local-volume/"
-			if container != "postgres" && (src == localDir+"cmotion-worker-a" || src == localDir+"cmotion-worker-b") {
+			if src == localDir+"cmotion-worker-a" || src == localDir+"cmotion-worker-b" {
 				localPV = filepath.Base(src)
 				m["source"] = "volumes/kubernetes.io~local-volume/"
 				continue

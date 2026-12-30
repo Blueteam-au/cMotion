@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -134,10 +135,25 @@ type Image struct {
 	Blocks map[string][]byte
 }
 
-const chunk = 16384
+const BlockSize = 16384
 const maxImage = 24 << 20
 
 var imageName = regexp.MustCompile(`^[a-zA-Z0-9_.-]+\.img$`)
+
+// Blocks splits an immutable capture into independently verifiable pieces.
+// Checkpoint images and mutable local volumes use the same block boundaries.
+func Blocks(data []byte) iter.Seq2[string, []byte] {
+	return func(yield func(string, []byte) bool) {
+		for len(data) > 0 {
+			n := min(BlockSize, len(data))
+			part := data[:n:n]
+			if !yield(Hash(part), part) {
+				return
+			}
+			data = data[n:]
+		}
+	}
+}
 
 func Capture(dir string, previous map[string][]byte) (*Image, map[string][]byte, int64, error) {
 	entries, err := os.ReadDir(dir)
@@ -161,10 +177,7 @@ func Capture(dir string, previous map[string][]byte) (*Image, map[string][]byte,
 			return nil, nil, 0, err
 		}
 		f := File{Name: e.Name(), Digest: Hash(b)}
-		for len(b) > 0 {
-			part := b[:min(chunk, len(b))]
-			b = b[len(part):]
-			h := Hash(part)
+		for h, part := range Blocks(b) {
 			f.Parts = append(f.Parts, h)
 			if previous[h] == nil && next[h] == nil {
 				im.Blocks[h] = part
@@ -196,7 +209,7 @@ func (im *Image) Install(dir string, previous map[string][]byte) (map[string][]b
 				part = previous[h]
 			}
 			total += len(part)
-			if len(part) == 0 || len(part) > chunk || total > maxImage || Hash(part) != h {
+			if len(part) == 0 || len(part) > BlockSize || total > maxImage || Hash(part) != h {
 				return nil, errors.New("invalid CRIU block")
 			}
 			next[h] = part

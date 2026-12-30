@@ -31,8 +31,8 @@ func (t ticket) validate(actual profile) error {
 	if !uidPattern.MatchString(t.SourceUID) || t.SourceUID == actual.UID || t.Target != actual {
 		return errors.New("missing or mismatched source identity or destination OCI contract")
 	}
-	if actual.Container == "postgres" && (!actual.CSI || t.Tree.Count != 7) {
-		return errors.New("database requires its complete process tree and attached filesystem")
+	if actual.Container == "postgres" && (actual.CSI == (actual.LocalPV != "") || t.Tree.Count != 7) {
+		return errors.New("database requires its complete process tree and exactly one verified filesystem")
 	}
 	if t.Tree != (tasktree.Receipt{}) && (!treeSupported || !t.Tree.Valid() || t.SessionIP != "" ||
 		actual.Container != "redis" && actual.Container != "postgres") {

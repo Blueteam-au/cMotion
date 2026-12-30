@@ -83,6 +83,7 @@ CMOTION_SRC="$PWD" PEERS=1 LOCAL_PVC=1 POLICY=1 ../cMotion-testing/tests/runtime
 CMOTION_SRC="$PWD" ATTACH=1 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-disk
 CMOTION_SRC="$PWD" TREE=1 ATTACH=1 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-tree
 CMOTION_SRC="$PWD" POSTGRES=1 ATTACH=1 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-sql
+CMOTION_SRC="$PWD" POSTGRES=1 LOCAL_PVC=1 ROUNDS=2 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-sql-local
 CMOTION_SRC="$PWD" POSTGRES=1 ATTACH=1 ACCESS_MODE=ReadWriteOncePod ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-sql-rwop
 CMOTION_SRC="$PWD" ATTACH=1 ACCESS_MODE=ReadWriteOncePod ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-disk-rwop
 CMOTION_SRC="$PWD" DIRECT=1 ROUNDS=2 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-socket
@@ -104,6 +105,8 @@ Use `MIXED_QOS=1` to test Guaranteed and BestEffort Pods in the same evacuation,
 Use Go 1.26 or later for the optional [process tree](architecture.md#multiple-processes-in-one-container) trial. `TREE=1` keeps a shell as PID 1 and runs the unmodified Redis server as a child. The adapter refuses tree observation on an older toolchain or a non-Linux runtime. Check pidfd support, process states, cgroup v2 membership and executable digests if this trial is refused.
 
 Use Go 1.26 or later and `POSTGRES=1 ATTACH=1` for the [PostgreSQL session](architecture.md#postgresql-session-on-a-statefulset) test. It initializes a disposable database and keeps one SQL session open across both changes of owner. The test uses trust authentication on the private link. Never supply an existing data directory or expose the Service outside the two guests.
+
+Use `POSTGRES=1 LOCAL_PVC=1` to run the database in a standalone Pod and [replicate its files](architecture.md#replicating-a-postgresql-data-directory) between separate local volumes. The test must also pass an offline page checksum scan after the last migration. Both database variants are restricted to this disposable fixture.
 
 Only the private VM runner may initialize its new guest disks. Never invoke `vm-init` directly. The wrapper launches both machines, checks their distinct boot IDs and tears them down on exit. The two VMs share host hardware. Testing different CPUs, independent physical networks and storage-provider partitions remains necessary.
 

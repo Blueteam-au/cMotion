@@ -154,7 +154,7 @@ func TestProcessTreeReservation(t *testing.T) {
 	}
 }
 
-func TestDatabaseNeedsAttachedTree(t *testing.T) {
+func TestDatabaseNeedsVerifiedMountAndTree(t *testing.T) {
 	const home = "/var/lib/postgresql/data"
 	raw := strings.Replace(bundle(dstUID), `"server"`, `"postgres"`, 1)
 	p, err := contract(strings.Replace(raw, `"/data"`, `"`+home+`"`, 1))
@@ -165,7 +165,7 @@ func TestDatabaseNeedsAttachedTree(t *testing.T) {
 		raw,
 		strings.Replace(bundle(dstUID), `"/data"`, `"`+home+`"`, 1),
 		strings.Replace(strings.Replace(raw, `"/data"`, `"`+home+`"`, 1),
-			"volumes/kubernetes.io~csi/disk/mount", "volumes/kubernetes.io~local-volume/cmotion-worker-a", 1),
+			"volumes/kubernetes.io~csi/disk/mount", "volumes/kubernetes.io~local-volume/unknown", 1),
 	} {
 		if _, err := contract(bad); err == nil {
 			t.Fatal("unqualified database mount")
@@ -182,7 +182,17 @@ func TestDatabaseNeedsAttachedTree(t *testing.T) {
 	tc.Tree.Count = 7
 	tc.Target.CSI = false
 	if tc.validate(tc.Target) == nil {
-		t.Fatal("missing CSI mount")
+		t.Fatal("missing database mount")
+	}
+	local, err := contract(strings.Replace(strings.Replace(raw, `"/data"`, `"`+home+`"`, 1),
+		"volumes/kubernetes.io~csi/disk/mount", "volumes/kubernetes.io~local-volume/cmotion-worker-b", 1))
+	tc.Target = local
+	if err != nil || local.LocalPV != "cmotion-worker-b" || (tc.validate(local) == nil) != treeSupported {
+		t.Fatal("local database capability mismatch", err)
+	}
+	tc.Target.CSI = true
+	if tc.validate(tc.Target) == nil {
+		t.Fatal("ambiguous storage")
 	}
 }
 

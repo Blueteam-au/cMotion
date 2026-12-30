@@ -19,10 +19,10 @@ func TestLayerReuseAndTamper(t *testing.T) {
 	}
 	write("inventory.img", []byte("metadata"))
 	write("pstree.img", []byte("process"))
-	pages := bytes.Repeat([]byte{0x42}, chunk*2+1)
+	pages := bytes.Repeat([]byte{0x42}, BlockSize*2+1)
 	write("pages-1.img", pages)
 	im, source, n, err := Capture(dir, nil)
-	if err != nil || n != chunk+1+15 {
+	if err != nil || n != BlockSize+1+15 {
 		t.Fatal(n, err)
 	}
 	cache, err := im.Install(t.TempDir(), nil)

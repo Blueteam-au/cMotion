@@ -88,7 +88,7 @@ type state struct {
 	Held, Resumed                                                  progress
 	SocketPending                                                  *progress
 	Rounds                                                         []layer
-	DiskCopies                                                     []struct{ Receipt struct{ Tx, Round string } }
+	DiskCopies                                                     []diskCopy
 	VerificationGated, RouteVerified, SourceRetired, StorageFenced bool
 	Binding                                                        json.RawMessage
 	DurationMs                                                     float64
@@ -392,11 +392,8 @@ func (s state) advance(n state) error {
 		if r.Layer != []string{"initial", "delta", "final"}[i] || !txID.MatchString(r.Digest) || r.Bytes <= 0 {
 			return errors.New("unverified memory layer")
 		}
-		if n.Storage == "local" {
-			d := n.DiskCopies[i].Receipt
-			if d.Tx != n.Tx || d.Round != r.Layer {
-				return errors.New("foreign local receipt")
-			}
+		if n.Storage == "local" && !n.localReceipt(i) {
+			return errors.New("foreign or inconsistent local receipt")
 		}
 	}
 	if s.Candidate.UID != "" && (s.Candidate.UID != n.Candidate.UID || s.Candidate.Name != n.Candidate.Name ||

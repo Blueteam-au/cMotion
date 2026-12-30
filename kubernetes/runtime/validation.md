@@ -170,6 +170,19 @@ Both trials ran Guaranteed standalone Redis and StatefulSet Pods alongside BestE
 
 Each run first refused an evacuation with an exhausted disruption budget, completed three deliberate rollbacks and refused one unreserved container start. Twelve controller kills and two receiver kills across both trials produced no detected integrity failures or dial retries. The different workloads and storage configurations preclude isolating the cost of each resource class. See `docs/results/2026-12-30-runtime-qos-{trials,moves}.csv` in the companion checkout.
 
+## PostgreSQL on separate local volumes
+
+Two independent VM pairs moved a seven-process PostgreSQL Pod between [two retained local claims](architecture.md#replicating-a-postgresql-data-directory). Both trials recovered once after source revocation, with no volume active. Each preserved the SQL session and ran an offline page checksum scan on the final restored worker after a clean database shutdown. The data directory had 1,013 entries and ranged from 33,316,634 to 33,759,002 logical bytes across captures.
+
+| Pre-copy implementation | Database moves | SQL writes | Median database hold | Longest pre-copy request | Final distinct disk bytes per move |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Transfer while held | 2 | 3,008 | 23,952.25 ms | 8,265.498 ms | 188,416–303,104 |
+| Stage on source, then transfer after resuming writes | 4 | 5,997 | 13,313.05 ms | 1,289.164 ms | 180,224–303,104 |
+
+The second build also synced reconstructed files in bounded parallel batches. Live copies only provide reusable blocks. The final frozen pass still reads and reconstructs the full tree. The longest database holds included a deliberate coordinator crash. The sample sizes, variable host load and number of injected failures per move differ. Neither build met the one-second target. See `docs/results/2026-12-30-runtime-pg-local-{trials,moves}.csv` in the companion checkout for individual transfer sizes and timings.
+
+Including the three other workloads, these two trials completed 24 commits and six deliberate rollbacks, with 58,873 verified writes including the 9,005 inserts. There were no dial retries or detected integrity failures. A separate staged trial stopped after five commits during inspection of an already committed owner. An external SQL write created a transient backend while the runtime checked cgroup membership. The controller now drains the client during this inspection, checks the exact runtime and database session, and verifies the next acknowledgement. That partial trial is excluded from all totals.
+
 ## What counted as a commit
 
 - Kubernetes and containerd identified a new Pod UID, sandbox, container ID, cgroup and shim on the requested worker. The image digest stayed constant. The shim owned the restored process. Its security settings, sandbox namespaces, hostname and stats were checked. A final controlled shutdown had to produce a clean kubelet exit event and logs for Redis.
