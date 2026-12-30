@@ -1,0 +1,46 @@
+# Import a running StatefulSet with an existing claim
+
+This experiment combines [pre-existing processes](architecture.md#importing-a-process-that-predates-the-runtimeclass) and the [NFS release protocol](architecture.md#non-attaching-csi-exports). It uses an ordinary one-replica Deployment and a one-ordinal StatefulSet in a private local K3s cluster. Both start under the default runc handler, with their own dedicated ClusterIP, disruption budget and immutable ConfigMap. The StatefulSet has a headless Service and a mounted NFS CSI volume. The additional runtime binary is installed on the hosts. The cMotion RuntimeClass and admission webhook do not yet exist.
+
+## Claims the evidence can support
+
+1. Capture the actual original Pod and process. Record its immediate and top-level owners, revision, Pod spec fingerprint, budget identity, Service and mounted configuration. Require two independent Redis run IDs, different execution layouts and different catalog digests. Read the grant and backend, claim and PV identity, driver identity, publication and [node statistics](csi.md#optional-statistics-for-a-mounted-filesystem) for the StatefulSet.
+2. Create the RuntimeClass and repeat the original task and data checks. A different Pod, fresh runtime or changed export ends the trial. The test does not convert the running Pod in place.
+3. On each transaction, check the Deployment's exact ReplicaSet or the StatefulSet's original ordinal. Use the existing admission, disruption budget and placement checks. After frozen checkpoint and successful eviction, require the real controller to create a gated replacement. The [ledger](../cmd/cmotion-decision/import_controller.go) requires the original controller, budget and mounted configuration.
+4. The StatefulSet must release the old publication, revoke access and grant only the new worker access to the same backend. Check the backend serving instance separately from the PV UID. The original instance must match the original Pod. Every new grant must differ from the previous instance. A lost acknowledgement does not establish a release.
+5. Start the restored process through the normal destination shim. Compare the [execution layout](execution.md) while stopped and again through CRI. Require the original run ID, catalog, configuration and write chain, and the same AOF file descriptor, offset and digest on the StatefulSet. Verify the new UID, routing and the first acknowledged write. Recheck the owner after the return evacuation.
+
+The Redis catalog on the StatefulSet can also be recovered from its AOF. A matching catalog alone cannot establish execution continuity. Redis generates its run ID in memory. A cold restart would change that ID and must fail the verification. The original Pod UID, IP, shim and host PID are expected to change on successful moves.
+
+## Run the experiment
+
+Use the matching `feat/native-workload-migration` checkouts. In `cMotion-testing` follow the prerequisites in `tests/runtime/README.md` for the disposable Docker Desktop lab. The following example assumes a sibling application checkout named `C4-Migrate`.
+
+```sh
+export CMOTION_SRC="$(cd ../C4-Migrate && pwd)"
+out="$(mktemp -d)/trial"
+CLAIM_IMPORT=1 IMPORT_CONTROLLERS=1 EXEC_LAYOUT=1 MOUNT_CONFIG=1 \
+  CSI=1 DYNAMIC=0 ACCESS_MODE=ReadWriteOnce NODE_STATS=1 AUDIT_CSI=1 AUDIT_MOUNTS=1 \
+  AUDIT_ROUTES=1 DIRECT_CRI=1 AUDIT_OCI=1 LOCAL_API=1 RESTORE_CRASH=1 \
+  tests/runtime/local.sh "$out"
+python3 -B tests/runtime/report.py "$out"
+```
+
+On failure compare `controller-originals.json` with each transaction's `origin.single`, `sourceRoutes`, `mountScope`, `shareSource` and `nodeStats` as applicable. The current decision and ownership records are authoritative. Logs or workload readiness cannot replace a missing acknowledgement. Keep the private evidence off public channels.
+
+The two lab workers share a kernel. This profile does not cover a controller rollout, other ordinals writing the claim, driver failover, forced detachment, an independently administered export, general controller templates or arbitrary clients. The installed operator and read-only workload previews retain their previous behavior.
+
+## Observed round trips
+
+On 30 December 2026 UTC the above profile and a second run with `ACCESS_MODE=ReadWriteOncePod STATS_ROLLBACK=1` completed two round trips each for the imported Deployment and StatefulSet. The other two workloads in each run were storage-free standalone Pods. Across all four workloads the two runs committed 16 moves, rolled back seven deliberate faults, verified 49,987 writes and detected no integrity failure. They included 17 controller deaths, two interrupted receivers and one dial retry before any bytes were sent.
+
+| Imported workload | Moves | Verified writes | Median total (ms) | Median hold (ms) | Worst client gap (ms) | Worst latency (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Deployment | 4 | 12,025 | 12,395.6 | 8,200.45 | 8,249.143 | 8,228.846 |
+| StatefulSet with PVC | 4 | 10,914 | 19,864.5 | 12,783.0 | 13,855.007 | 13,834.798 |
+
+Every outward StatefulSet move recovered after losing the controller with the export stopped. Each return recovered following a restore. The ReadWriteOncePod run also lost the controller before eviction and verified the original publication and process during rollback. Recovery took 1,884.5 ms within a 3,818.2 ms hold. No move reached a one-second hold.
+
+For the four StatefulSet commits the checkpoint frames totalled 7,821,933 initial bytes, 1,125,183 delta bytes and 1,500,116 final bytes. The median ratio of final to initial uncompressed checkpoint bytes was 0.3588. Shared-volume reuse copied no PVC payload between workers. The median combined worker sample was 0.406 cores and the median change in worker memory was 82,556,928 bytes. These include cluster activity and are not isolated migration overhead.
+
+The first report rejected the NFS history because the layout verifier still required storage-free imports. The corrected verifier admits only the imported StatefulSet with the pinned binding. The original history passed replay without a new migration. The matching `cMotion-testing/docs/results/2026-12-30-local-native-import-volume-{trials,moves}.csv` files contain the sanitized measurements.

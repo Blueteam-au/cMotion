@@ -29,11 +29,12 @@ func (o origin) routeName(app string) string {
 // execution and data witnesses. It survives every UID change. No payload
 // bytes, Pod environment values or restart material belong in the ledger.
 type origin struct {
-	Template                                                         templateBinding `json:",omitzero"`
-	HTTP                                                             httpWitness     `json:",omitzero"`
-	Layout                                                           string          `json:",omitempty"`
-	ResidentBytes                                                    int64           `json:",omitempty"`
-	ControllerUID, ParentUID                                         string          `json:",omitempty"`
+	Single                                                           importedController `json:",omitzero"`
+	Template                                                         templateBinding    `json:",omitzero"`
+	HTTP                                                             httpWitness        `json:",omitzero"`
+	Layout                                                           string             `json:",omitempty"`
+	ResidentBytes                                                    int64              `json:",omitempty"`
+	ControllerUID, ParentUID                                         string             `json:",omitempty"`
 	UID, ID, ServiceUID, RunID, Hostname, ResidentSHA256, SpecSHA256 string
 }
 
@@ -68,8 +69,15 @@ func (s state) validOrigin() bool {
 	standalone := (external || s.Source.Container == "catalog") && s.Kind == "Pod" && o.ControllerUID == "" && o.ParentUID == ""
 	managed := s.Source.Container == "redis" && (s.Kind == "Deployment" || s.Kind == "StatefulSet") &&
 		s.Control != nil && s.Control.UID == o.ParentUID && o.ParentUID != "" && s.SubjectUID == o.ControllerUID &&
-		o.ControllerUID != "" && s.Sibling != nil && (s.Kind == "StatefulSet") == (o.ParentUID == o.ControllerUID)
-	if !standalone && !managed || s.Storage != "none" || s.DirectTCP ||
+		o.ControllerUID != "" && (s.Kind == "StatefulSet") == (o.ParentUID == o.ControllerUID)
+	if o.Single != (importedController{}) {
+		if !managed || !s.validSingleController() {
+			return false
+		}
+	} else if s.Storage != "none" || managed && s.Sibling == nil {
+		return false
+	}
+	if !standalone && !managed || s.DirectTCP ||
 		!s.DirectCRI || s.SourceRoutes == nil || s.Group != nil || s.ServiceIsolation ||
 		(s.DirtyPages || o.ResidentBytes != 0) && (!standalone || !s.SourceRuntime.SystemdCgroup || o.ResidentBytes != 4<<20) ||
 		o.ServiceUID != s.Service.UID || o.UID == "" || !txID.MatchString(o.ID) || !token.MatchString(o.RunID) ||

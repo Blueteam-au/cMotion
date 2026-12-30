@@ -32,6 +32,10 @@ func (s state) validLayout() bool {
 		frozen = false
 	case "Reserved", "SandboxReady":
 		frozen = s.lateSandbox()
+	case "ReleasingStorage", "StorageStopped", "StartingStorage", "ReleasedStorage":
+		if s.Origin.Single == (importedController{}) || s.Storage != "nfs" {
+			return false
+		}
 	case "Paused", "Frozen", "Evicting", "Evicted", "EvictionDenied", "RollingBack", "RolledBack", "Restoring":
 	case "Commit", "Publishing", "Resuming", "Activated", "Committed":
 		restored = true
