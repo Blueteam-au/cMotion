@@ -67,7 +67,7 @@ func pin(old, next json.RawMessage) error {
 	}
 	for k, v := range a {
 		switch k {
-		case "group", "mountChecks":
+		case "group", "mountChecks", "liveService":
 			if err := pin(v, b[k]); err != nil {
 				return err
 			}
@@ -189,9 +189,9 @@ func (l *ledger) record(next json.RawMessage) error {
 
 func run(args []string, in io.Reader, out io.Writer) error {
 	observing := len(args) == 2 && (args[0] == "record" || args[0] == "evacuate" || postexit.Enabled && args[0] == "after-exit")
-	addressed := len(args) == 3 && (args[0] == "recover" || args[0] == "witness-eviction" || args[0] == "prepare-pod") && txID.MatchString(args[2])
+	addressed := len(args) == 3 && (args[0] == "recover" || args[0] == "witness-eviction" || args[0] == "prepare-pod" || args[0] == "audit-service") && txID.MatchString(args[2])
 	if !observing && !addressed || !filepath.IsAbs(args[1]) {
-		return errors.New("expected record DIR, evacuate DIR, prepare-pod DIR TX, recover DIR TX or witness-eviction DIR TX")
+		return errors.New("expected record DIR, evacuate DIR, prepare-pod DIR TX, audit-service DIR TX, recover DIR TX or witness-eviction DIR TX")
 	}
 	dir := args[1]
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -220,6 +220,9 @@ func run(args []string, in io.Reader, out io.Writer) error {
 	}
 	if l.Submitting != "" {
 		return errors.New("unresolved eviction submission, do not retry the request or release either side")
+	}
+	if args[0] == "audit-service" {
+		return l.auditService(args[2], in, out)
 	}
 	if args[0] == "prepare-pod" {
 		return l.preparePod(args[2], in, out)

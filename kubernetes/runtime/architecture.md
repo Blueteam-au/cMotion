@@ -73,6 +73,8 @@ This assumes an isolated API server, trusted host and serialized lab coordinator
 
 The [local retirement experiment](local-native.md#why-controllers-take-longer) compares normal termination with an immediate CRI stop after a confirmed irreversible eviction. Its single-use release can overlap the memory witness with ContainersReady for a narrowly qualified imported replica. The custom readiness gate stays closed. It excludes data volumes and lifecycle hooks. A recovered controller never issues the stop.
 
+The guarded standalone template experiment also [checks each selector change](routes.md#verify-each-service-selector-change-in-a-guarded-move). It compares the namespace against both tasks before selecting the candidate, opening its readiness gate, releasing writes and restoring the original selector after source retirement.
+
 ### Using a dedicated Service to isolate a replacement
 
 The default protocol above uses a custom readiness gate. In a second standalone experiment the destination can attain normal kubelet readiness while its temporary labels keep it out of every [Service selector](https://kubernetes.io/docs/concepts/services-networking/service/) in the namespace. The original Pod and Service are untouched before commitment. A Ready condition by itself has no authority to release traffic.

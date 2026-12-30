@@ -36,3 +36,34 @@ With `AUDIT_ROUTES=1` the isolated runner asks for this audit before pre-copy an
 A fresh whole-node inventory must identify the exact pending owners and their audited Services at every queue boundary. Only a separately committed owner in the same controller and pool can change a peer UID. A crash after the first queue update requires a fresh comparison of the committed owner's routes before recovery continues. A new audit cannot be silently removed midway. Old trial records without these observations remain readable and do not count as audited moves.
 
 The residual-endpoint test uses an isolated unready slice for a nonexistent Service after the last Pod has left. Its presence must block both inventory clearance and the journal decision. The driver removes only its test object with an exact UID precondition and requests a second inventory. Test implementation and unit checks alone do not count as a live route-audited run.
+
+## Verify each Service selector change in a guarded move
+
+The isolated `SERVICE_SCOPE=1` exercise adds four [independent observations](../internal/plan/handoff.go) to the [live standalone reservation](admission.md#prepare-the-actual-standalone-pod). Go reads an unpaginated namespace inventory of Pods, Services and EndpointSlices on a private pipe and returns only a versioned observation. It requires one dedicated IPv4 ClusterIP, one publication per Pod, TCP port agreement, no competing selector and no reference by UID or address from another Service. It checks container IDs, names, nodes, effective labels, image digests, readiness and start times against the pinned CRI tasks. The only permitted label change is the controller's temporary route label.
+
+The [Kubernetes v1.34.1 EndpointSlice controller](https://github.com/kubernetes/kubernetes/blob/v1.34.1/staging/src/k8s.io/endpointslice/utils.go#L34-L50) derives serving from Pod readiness. [Terminating endpoints and publishNotReadyAddresses](https://kubernetes.io/docs/concepts/services-networking/endpoint-slices/#conditions) can change how clients interpret readiness. This exercise refuses both. It also waits for one unambiguous set of endpoints during reconciliation.
+
+| Observation | Selector and endpoints | Next permitted action |
+| --- | --- | --- |
+| `select` | Original Service version and configuration, original source Ready, gated candidate present and unready | Narrow the selector to the transaction label with tests on Service UID, resource version and original selector |
+| `held` | Only the candidate selected, no ready or serving endpoint | Publish the verified condition on the exact replacement |
+| `serving` | Same narrowed Service version, only the replacement Ready and serving | Release the held writer after the normal ClusterIP identity probe |
+| `retired` | Same narrowed Service version and endpoint, source absent from the API, confirmed retired in the original worker's CRI and cgroups | Restore the original selector with version preconditions and remove the temporary label |
+
+The [journal](../cmd/cmotion-decision/switch.go) checks the observations across activation and retirement. The normal final route audit then verifies the original Service configuration, new UID membership and removal of the temporary route. Only reads may repeat as EndpointSlices settle. An ambiguous patch result or changed Service requires investigation. The lab assumes a single controller, an independent held writer and no unobserved traffic. Namespace inventories are separate reads. They cannot exclude a subsequent edit, direct IP connection, external proxy or client cache.
+
+### Reproduce the Service checks
+
+In the trusted companion checkout follow the [local lab prerequisites](https://github.com/Blueteam-au/cMotion-testing/tree/main/tests/runtime) and use both matching `feat/native-workload-migration` branches. Set `CMOTION_SRC` to the application checkout and choose a fresh private output location.
+
+```sh
+out="$(mktemp -d)/trial"
+CSI=0 LOCAL_API=1 DIRECT_CRI=1 AUDIT_OCI=1 AUDIT_ROUTES=1 RESTORE_CRASH=1 \
+    PREEXISTING=1 AUDIT_ADMISSION=1 EXEC_LAYOUT=1 HTTP_COUNTER=1 GUARDED_RESTORE=1 \
+    LIVE_TEMPLATE=1 SERVICE_SCOPE=1 ROUNDS=2 tests/runtime/local.sh "$out"
+python3 -B tests/runtime/report.py "$out"
+```
+
+The one- and two-round local runs on 30 December 2026 verified six HTTP moves with 14,954 writes over three round trips including the withdrawal exercises. In both outbound recovery tests, a second real Service selected the gated candidate. Activation stopped while it was present. The negative control and recheck took 473.0 and 482.8 ms inside the holds. The six commits had a median application hold of 4,488.35 ms, a maximum observed gap of 4,943.612 ms and a maximum request latency of 4,923.135 ms. None reached one second. Both trials shared a kernel. The writer used the lab relay. This provides no evidence for general client sockets or third-party CNIs.
+
+If the ledger cannot advance, check `liveService` on the private journal, then compare the Service UID and version, its selector and each EndpointSlice owner, address, Pod UID and condition. Keep the writer held on an uncertain switch. Never open the readiness gate manually or assume an absent endpoint means the old process is gone.

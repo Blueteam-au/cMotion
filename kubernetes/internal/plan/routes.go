@@ -211,11 +211,15 @@ func podAddresses(p *pod) map[string]netip.Addr {
 }
 
 func (e endpoint) agrees(p *pod, s *service, es *endpointSlice) bool {
+	return e.matchesPod(p, s, es, true)
+}
+
+func (e endpoint) matchesPod(p *pod, s *service, es *endpointSlice, ready bool) bool {
 	ref, flags := e.TargetRef, e.Conditions
 	return ref.Kind == "Pod" && (ref.APIVersion == "" || ref.APIVersion == "v1") &&
 		ref.Namespace == p.Metadata.Namespace && ref.Name == p.Metadata.Name && ref.UID == p.Metadata.UID &&
 		e.NodeName == p.Spec.NodeName && e.NodeName != "" && e.Hints == nil &&
-		flags.Ready != nil && *flags.Ready && flags.Serving != nil && *flags.Serving &&
+		flags.Ready != nil && *flags.Ready == ready && flags.Serving != nil && *flags.Serving == ready &&
 		flags.Terminating != nil && !*flags.Terminating && portsAgree(p, s, es.Ports)
 }
 
