@@ -85,6 +85,7 @@ type layer struct {
 type state struct {
 	ClaimState *plan.ClaimState `json:",omitempty"`
 	podRetirement
+	ToFrozenMS, ToPodEvictedMS             float64              `json:",omitempty"`
 	SupervisedRelay                        bool                 `json:",omitempty"`
 	ResumeRoutes                           *plan.RoutePlan      `json:",omitempty"`
 	PodPreview, PodReservation             *plan.AdmissionAudit `json:",omitempty"`

@@ -175,6 +175,7 @@ For the systemd experiment the guest boots systemd as PID 1, starts a private sy
 | Recorded boundary | Recovery in this experiment |
 | --- | --- |
 | Paused, Frozen, EvictionDenied | Confirm the original UID and freezer, cancel a reserved candidate, verify storage, thaw, recheck witnesses and release the source |
+| Evicting | The [independent submitter](retirement.md#surviving-a-coordinator-crash-at-eviction) can finish recording an acceptance after coordinator death in one experimental profile. An unresolved request prevents retry, rollback and release |
 | Evicted | For a restartable standalone Pod, verify the API deletion, runtime retirement, gated candidate and exact worker evidence. Continue forward, including restaging sealed checkpoint layers if the private receiver directory was lost |
 | StorageStopped | Require the original stopped server, matching prior ACL, no NFS mounts, the same binding and the same unscheduled candidate before starting the new export |
 | AwaitingDetach, Detached | Wait for an authoritative release on both workers. Reconfirm a blank provider owner, the same disk, filesystem and single unscheduled replacement before granting permission to attach |

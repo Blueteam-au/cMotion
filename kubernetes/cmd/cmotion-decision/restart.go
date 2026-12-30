@@ -11,6 +11,8 @@ import (
 // When the source can restart, no restore permit may be released until
 // its UID is retired from Kubernetes, containerd and the cgroup tree.
 type podRetirement struct {
+	WitnessEviction       bool                `json:",omitempty"`
+	EvictionReceipt       *evictionReceipt    `json:",omitempty"`
 	ActivePod, RetiredPod *cristatus.PodScope `json:",omitempty"`
 	PodEviction           *plan.Identity      `json:",omitempty"`
 	PodEvicted            bool                `json:",omitempty"`
@@ -65,11 +67,13 @@ func (s state) validPodScope() bool {
 		!s.residentMatches(s.Before)) {
 		return false
 	}
-	return !retired || s.RetiredPod.RetiredFrom(*s.ActivePod, s.SourceRuntime.CRI.Identity)
+	return s.hasEvictionEvidence() && (!retired || s.RetiredPod.RetiredFrom(*s.ActivePod, s.SourceRuntime.CRI.Identity))
 }
 
 func (s state) keepsPodScope(n state) bool {
-	return n.validPodScope() && reflect.DeepEqual(s.ActivePod, n.ActivePod) &&
+	return n.validPodScope() && s.WitnessEviction == n.WitnessEviction &&
+		(n.Phase == "Evicted" || reflect.DeepEqual(s.EvictionReceipt, n.EvictionReceipt)) &&
+		reflect.DeepEqual(s.ActivePod, n.ActivePod) &&
 		(n.Phase == "Evicting" || reflect.DeepEqual(s.PodEviction, n.PodEviction)) &&
 		(n.Phase == "Evicted" || n.PodEvicted == s.PodEvicted) &&
 		(n.Phase == "Restoring" || reflect.DeepEqual(s.RetiredPod, n.RetiredPod))

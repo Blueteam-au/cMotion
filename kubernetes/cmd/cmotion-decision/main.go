@@ -51,6 +51,7 @@ type owner struct {
 	SessionService                   sessionService        `json:",omitzero"`
 }
 type ledger struct {
+	Submitting  string           `json:",omitempty"`
 	PostExit    *postexit.Permit `json:",omitempty"`
 	Namespace   string
 	Owners      map[string]owner
@@ -140,6 +141,9 @@ func (l *ledger) record(next json.RawMessage) error {
 		}
 		l.Seen[n.Tx] = true
 	} else {
+		if s.Phase == "Evicting" && s.WitnessEviction && (n.Phase != "Evicted" || l.Submitting != s.Tx) {
+			return errors.New("unconfirmed independent eviction")
+		}
 		if err := s.advance(n); err != nil {
 			return err
 		}
@@ -184,9 +188,10 @@ func (l *ledger) record(next json.RawMessage) error {
 }
 
 func run(args []string, in io.Reader, out io.Writer) error {
-	if !(len(args) == 2 && (args[0] == "record" || args[0] == "evacuate" || postexit.Enabled && args[0] == "after-exit") || len(args) == 3 && args[0] == "recover" && txID.MatchString(args[2])) ||
-		!filepath.IsAbs(args[1]) {
-		return errors.New("expected record DIR, evacuate DIR or recover DIR TRANSACTION")
+	observing := len(args) == 2 && (args[0] == "record" || args[0] == "evacuate" || postexit.Enabled && args[0] == "after-exit")
+	addressed := len(args) == 3 && (args[0] == "recover" || args[0] == "witness-eviction") && txID.MatchString(args[2])
+	if !observing && !addressed || !filepath.IsAbs(args[1]) {
+		return errors.New("expected record DIR, evacuate DIR, recover DIR TX or witness-eviction DIR TX")
 	}
 	dir := args[1]
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -212,6 +217,12 @@ func run(args []string, in io.Reader, out io.Writer) error {
 	}
 	if l.PostExit != nil && args[0] != "after-exit" {
 		return errors.New("this lab has ended and no longer has a live catalog owner")
+	}
+	if l.Submitting != "" {
+		return errors.New("unresolved eviction submission, do not retry the request or release either side")
+	}
+	if args[0] == "witness-eviction" {
+		return l.witnessEviction(path, args[2], in, out)
 	}
 	if args[0] == "recover" {
 		var current state
