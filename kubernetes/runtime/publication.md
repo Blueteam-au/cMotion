@@ -1,0 +1,47 @@
+# Recovering the first write through a Service
+
+A successful restore proves that a process is running. It cannot tell a new coordinator whether an interrupted client has already changed application state. The [decision journal](../cmd/cmotion-decision/relay.go) and an independent validation relay experiment with this boundary. Only imported, single-container, storage-free Redis members of the qualified two-member Deployment and StatefulSet use it.
+
+## Protocol
+
+1. Before the migration starts, declare the supervised relay. The transaction ID is unique in the authority. The relay keeps a single writer connection on loopback. It opens a new backend connection through the member's existing Service for each write. At cutover it queues a request without sending it to Redis and returns the current count and rolling checksum with the transaction ID.
+2. The driver evicts the frozen source through the API, confirms retirement and restores the application with its readiness gate closed. A successful `Commit` requires matching process and application evidence. The driver records `Publishing` before setting its own readiness condition.
+3. Verify the same destination UID, container, controller revision, configuration, original resident data and healthy peer. Require the exact dedicated, shared and, where applicable, headless Services and EndpointSlice memberships. Persist `Resuming`, including the destination routes. This gives the relay permission to submit the queued request once.
+4. The writer checks the new count and checksum. It retains that first reply in memory and pauses again. Persist `Activated` only if the reply is the exact next step from the held state. Continuous writes may resume after this record. Recheck retirement, traffic, readiness and budget health before the final owner and evacuation cursor change.
+
+## Recovery
+
+| Observed state | Allowed action after live checks |
+| --- | --- |
+| `Publishing` with a closed gate and held request | Verify the gated Pod, then publish with Pod UID and resource version preconditions. |
+| `Publishing` with the expected gate already open | Inspect the destination and route, skip the status patch and record the same proof. |
+| `Resuming` with a held request | Recheck the route, retired source and unchanged in-memory state. Release just the queued request. |
+| `Resuming` with a retained reply | Compare the reply with Redis and any unread response still in the pipe. Record activation without another write. |
+| `Activated` with a retained reply | Match the saved acknowledgement exactly, then reopen the writer. |
+| `Activated` with the same live stream | Check the retained first reply and bracket a live Redis read with two progress samples from the relay. Verify the rolling checksum across all three. Leave the stream running. |
+| Unknown, conflicting, missing or unsupported | Stop. Never restore a second process, retry the application write, infer success or thaw a retired source. |
+
+The driver requires the original cluster namespace, exclusive authority lock, exact CRI task, PID, parent shim, sandbox and source absence. A change in a matching Service, pool membership, application identity, immutable ConfigMap or peer blocks recovery. The relay and its pipes must survive loss of the coordinator. It has no permanent receipt store. A lost backend response can leave the write ambiguous. General application clients, direct sessions, multi-container Pods, storage, worker loss and partitions have no such recovery guarantee.
+
+## Timing and reproduction
+
+In the matching `cMotion-testing` checkout, use the publication profile in `tests/runtime/README.md`. A dedicated cluster and the external relay are mandatory. Do not point the fixture at an existing workload.
+
+* `holdMs` covers the coordinator's wait from the start of the hold through confirmation of the first write. After a lost acknowledgement this is a conservative upper bound on time to that write.
+* `relayHoldMs` measures the independent relay's monotonic time from queuing through acknowledgement. It excludes the subsequent wait to stream additional writes. Compare `maxGapMs` and `maxLatencyMs` for client effects, including any second pause.
+* `publicationRecoveryMs` measures coordinator restart through verification immediately before reopening or confirming the stream. A crash after durable activation can have a recovery interval outside the original hold. The summary keeps it separate from the time needed to recover the evacuation queue.
+
+Two independent checks protect the results. The Go state machine validates the permitted transitions, immutable identity, route membership and first acknowledgement. The companion reporter replays the complete checksum sequence, compares the inspection with the positive or negative controls and reconciles the raw Pod inventories and the final ownership journal.
+
+## Observed Docker Desktop results
+
+Two disposable K3s runs on 30 December 2026 UTC completed 24 moves, six deliberate rollbacks and 97,302 checked writes. There were two connection retries before any application bytes were sent. No integrity error was detected. Each run also exercised a refused budget, failed transfer, terminated receiver, source-frozen rollback, interruption after eviction and evacuation recovery.
+
+| Trial | Writes | Publication recoveries | Median coordinator hold (ms) | Worst client gap (ms) | Worst request (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Ordinary retirement | 48,959 | 6 | 8,959.3 | 10,063.094 | 10,041.078 |
+| CRI stop, concurrent verification and interrupted live stream | 48,343 | 7 | 7,167.05 | 9,074.022 | 9,052.133 |
+
+Across the 16 controller moves using this handshake, median relay hold was 8,346.999 ms. Thirteen interruptions during publication took a median 1,545.5 ms to recover. Six cases recovered an acknowledged, paused first write. Two of those had the acknowledgement still waiting in the pipe. In a seventh case the stream had already resumed when the coordinator died. The relay advanced 30 writes between samples during recovery. No move met the one-second target. These are failure-injection trials on a single shared Linux kernel.
+
+To isolate these results, copy `2026-12-30-local-native-publication-{trials,moves}.csv` from `cMotion-testing/docs/results` into an empty directory, then run `python3 -B tests/runtime/aggregate.py --series local-native DIRECTORY` from that checkout.

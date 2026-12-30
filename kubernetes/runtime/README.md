@@ -2,7 +2,7 @@
 
 Two paths are available on this branch. The plugin can inspect an existing Kubernetes workload using read-only API calls. The [disposable lab](#run-the-experiment) can also move real processes with the help of a destination RuntimeClass. Execution is restricted to isolated test fixtures. The host operator and [supervised ledger experiment](../native/README.md) have separate protocols and permissions.
 
-Read the [architecture and compatibility matrix](architecture.md#compatibility-and-next-steps), [two-worker EC2 results](ec2.md), [local validation series](validation.md) and [controller and storage timings](local-native.md). The dedicated Debian pair exercised 216 committed moves through containerd, including 18 moves tracing back to applications that were Ready before the Kubernetes RuntimeClass existed.
+Read the [first-write recovery protocol](publication.md), [architecture and compatibility matrix](architecture.md#compatibility-and-next-steps), [two-worker EC2 results](ec2.md), [local validation series](validation.md) and [controller and storage timings](local-native.md). The dedicated Debian pair exercised 216 committed moves through containerd, including 18 moves tracing back to applications that were Ready before the Kubernetes RuntimeClass existed.
 
 ## Inspect an existing workload
 
@@ -233,5 +233,6 @@ Read the [design and compatibility matrix](architecture.md) and [validation repo
 | The virtual disk remains detached or a CSI RPC stalls | Inspect the exact attachment UID, worker registration, permitted owner, driver logs, guest mount tables and hypervisor state. Never replay an unknown hot-unplug or force attachment |
 | Restore cannot reopen a file | Compare the mount, client ACL, export identity mapping, file owner, write access, checksum and offset. Never open both workers for concurrent writes |
 | Database tree or file evidence differs | Check for outstanding SQL clients, changes in process membership and extra image volumes. The only writable data mount must be the verified ordinal PVC at `/var/lib/postgresql/data`. Do not initialize a second database or bypass the hash check |
+| The first response was lost | Check the [publication recovery boundaries](publication.md). A missing relay, mismatched receipt or unanswered backend write cannot be retried safely |
 | A budget denies eviction | Keep the original writer fenced until the source UID, absence of a serving candidate and unchanged data are verified. Never use force deletion |
 | The controller lost a response | Treat the result as unknown. A repeat of the last API call may create a second owner. Use the recorded decision and the proven recovery boundaries only |

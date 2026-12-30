@@ -59,6 +59,8 @@ type witness struct {
 	SocketFD                              int64
 }
 type progress struct {
+	ReleaseTx                            string `json:",omitempty"`
+	ReleaseHoldUS                        int64  `json:",omitempty"`
 	DatabaseToken                        string `json:",omitempty"`
 	Count                                int64
 	Chain                                string
@@ -81,6 +83,8 @@ type layer struct {
 	PageBytes                                int64
 }
 type state struct {
+	SupervisedRelay                        bool                 `json:",omitempty"`
+	ResumeRoutes                           *plan.RoutePlan      `json:",omitempty"`
 	PodPreview, PodReservation             *plan.AdmissionAudit `json:",omitempty"`
 	RetirementMode                         string               `json:",omitempty"`
 	ToEvictedMS                            float64              `json:",omitempty"`
@@ -206,7 +210,14 @@ func (s state) next() []string {
 	case "Commit":
 		return []string{"Publishing"}
 	case "Publishing":
+		if s.SupervisedRelay {
+			return []string{"Resuming"}
+		}
 		return []string{"Activated"}
+	case "Resuming":
+		if s.SupervisedRelay {
+			return []string{"Activated"}
+		}
 	case "Activated":
 		return []string{"Committed"}
 	}
@@ -242,6 +253,10 @@ func (s state) recovery() (string, error) {
 		}
 	case "Commit":
 		return "publish", nil
+	case "Publishing", "Resuming", "Activated":
+		if s.inspectPublication() {
+			return "inspect-publication", nil
+		}
 	case "Committed", "RolledBack":
 		return "done", nil
 	}
@@ -311,6 +326,9 @@ func (s state) validTracking() bool {
 }
 
 func (s state) start() error {
+	if !s.initialRelay() {
+		return errors.New("invalid supervised relay reservation")
+	}
 	if !s.validReservation() {
 		return errors.New("invalid standalone admission preview")
 	}
@@ -479,6 +497,9 @@ func (s state) checkCSI(n state) error {
 }
 
 func (s state) advance(n state) error {
+	if !s.checkRelay(n) {
+		return errors.New("transaction, route or first write changed during supervised release")
+	}
 	if !s.preservesReservation(n) {
 		return errors.New("standalone preview or live reservation mismatch")
 	}

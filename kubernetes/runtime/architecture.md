@@ -183,6 +183,7 @@ For the systemd experiment the guest boots systemd as PID 1, starts a private sy
 | LocalRevoked | Require both active paths absent, the retired directory present, unchanged bindings and one gated claimant before exposing the verified copy |
 | Restoring | Inspect a single already-running candidate only. Check its start marker, ticket claim, container ID and sealed image digest. Recheck the exact source fence, expected Pod set, Service, storage, running process, excluded endpoint and application evidence. A missing start or incomplete proof leaves traffic held. Never send a second permit, restore again or thaw the old task |
 | Commit | Confirm destination identity, storage and frozen or retired source, then publish |
+| Publishing, Resuming, Activated | Only the [supervised relay](publication.md) profile may inspect the external writer and live membership. Reuse an exact receipt if the first write already succeeded. No replay of a released write |
 | Any ambiguous mutation, including an unknown eviction response | Keep traffic held. No blind retries, forced detach, cold recovery or success inference |
 
 The `Restoring` entry persists before the runtime receives the image. The process can therefore have started without the driver's receipt. Recovery has to prove that exact result and reach the normal durable `Commit` before it may proceed to publication. Recovered checkpoint creation, partially restored groups and in-flight socket transfers require intervention. This automatic inspection path excludes group and direct connection modes.
