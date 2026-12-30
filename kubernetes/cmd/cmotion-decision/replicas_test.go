@@ -91,7 +91,7 @@ func TestMovingSecondMember(t *testing.T) {
 	i := n.Sibling.Identity
 	c := *n.Control
 	c.Slot = "0"
-	o := owner{Kind: n.Kind, SubjectUID: n.SubjectUID, Task: i.Task, Service: i.Service, Pool: i.Pool,
+	o := owner{Kind: n.Kind, Storage: n.Storage, SubjectUID: n.SubjectUID, Task: i.Task, Service: i.Service, Pool: i.Pool,
 		RunID: i.RunID, Writes: 41, Control: &c}
 	planRow := plan.PodPlan{Revision: c.Revision, Budgets: []plan.Budget{{Identity: plan.Identity{UID: c.BudgetUID}}},
 		Owners: []plan.Identity{{Kind: "ReplicaSet", UID: c.UID, Name: c.Name}, {Kind: "Deployment", UID: n.SubjectUID}}}

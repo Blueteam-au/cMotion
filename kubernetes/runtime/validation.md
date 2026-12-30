@@ -196,6 +196,22 @@ The first trial had two dial retries before any write bytes were sent. The secon
 
 The two runs completed six deliberate rollbacks with 13 controller kills and two interrupted receivers. There were no detected integrity failures. See `docs/results/2026-12-30-runtime-replicas-{trials,moves}.csv` in the companion checkout. The Deployment routes required labels assigned before test writes began. No application session was redistributed across replicas.
 
+## Non-attaching CSI exports
+
+Three additional Docker trials verified [exclusive publication of NFS CSI exports](architecture.md#non-attaching-csi-exports). In the two six-Pod trials each ordinal had a separate static PV, server and backing volume. The coordinator was killed after the selected server stopped on each outbound storage move. On return, the static RWX run also interrupted the coordinator after five destination starts.
+
+| Configuration | Commits | CSI handoffs | Verified writes | Median hold | Longest request | Return evacuation |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Two static RWOP claims | 12 | 4 | 56,964 | 9,853.55 ms | 21,294.228 ms | 86,241.1 ms |
+| Dynamic RWX claim | 8 | 2 | 23,171 | 7,743.7 ms | 13,337.052 ms | 76,588.7 ms |
+| Two static RWX claims with restore interruptions | 12 | 4 | 64,973 | 9,258.25 ms | 28,453.158 ms | 132,994 ms |
+
+The ten moves with a volume held the application for 11,676.2–28,474 ms, median 13,668.75 ms. For this non-attaching driver, `detachMs` measures eviction to verified shutdown and `attachMs` measures granting access through the observed target mount. Their medians were 4,098.85 and 2,611.05 ms respectively. No blocks were copied by cMotion. NFS network traffic is outside the frame totals. The dynamic run checked three distinct volumes after retiring the writer, including snapshot recovery and a clone. All three AOFs matched and the replay verified 4,862 writes.
+
+The completed runs totaled 32 commits, nine intentional rollbacks, 22 controller kills, three interrupted receivers and 145,108 verified writes. None needed a dial retry or detected an integrity failure. Each evacuation refused to clear an empty worker with a residual attachment. See `docs/results/2026-12-30-runtime-exports-{trials,moves}.csv` in the companion checkout.
+
+An earlier attempt stopped after four memory moves and before the first ordinal move. The Docker worker's kubelet parent and nested Pod bind shared a propagation group and exposed two mount records per ordinal. The worker setup now creates a separate group and checks the exact initial inventory before the first migration. The verifier still refuses duplicates. The failed attempt is excluded from the totals.
+
 ## What counted as a commit
 
 - Kubernetes and containerd identified a new Pod UID, sandbox, container ID, cgroup and shim on the requested worker. The image digest stayed constant. The shim owned the restored process. Its security settings, sandbox namespaces, hostname and stats were checked. A final controlled shutdown had to produce a clean kubelet exit event and logs for Redis.

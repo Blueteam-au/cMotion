@@ -56,7 +56,7 @@ func (s state) validControl() bool {
 	if s.Sibling == nil {
 		return s.Kind == "StatefulSet" && c.Slot == "0" || s.Kind == "Deployment" && c.Slot == ""
 	}
-	if s.Storage != "none" || c.Slot != "0" && c.Slot != "1" {
+	if s.Storage != "none" && s.Storage != "nfs" || c.Slot != "0" && c.Slot != "1" {
 		return false
 	}
 	i := s.Sibling.Identity
@@ -108,13 +108,13 @@ func (l *ledger) distinctMember(n state) bool {
 		if app == n.App {
 			continue
 		}
-		if !n.Service.distinct(o.Service) || o.Task.UID == n.Source.UID || o.Task.ID == n.Source.ID {
+		if !distinctStorage(n.ShareSource, o.Share) || !n.Service.distinct(o.Service) || o.Task.UID == n.Source.UID || o.Task.ID == n.Source.ID {
 			return false
 		}
 		if o.SubjectUID != n.SubjectUID {
 			continue
 		}
-		if n.Kind != o.Kind || n.Control == nil || o.Control == nil || n.Sibling == nil || n.Control.Slot == o.Control.Slot {
+		if n.Storage != o.Storage || n.Kind != o.Kind || n.Control == nil || o.Control == nil || n.Sibling == nil || n.Control.Slot == o.Control.Slot {
 			return false
 		}
 		c := *n.Control

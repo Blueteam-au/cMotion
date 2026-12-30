@@ -19,6 +19,7 @@ import (
 )
 
 type owner struct {
+	Share                            *csifence.Share  `json:",omitempty"`
 	Control                          *control         `json:",omitempty"`
 	Pool                             service          `json:",omitzero"`
 	Tree                             tasktree.Receipt `json:",omitzero"`
@@ -104,7 +105,7 @@ func (l *ledger) record(next json.RawMessage) error {
 			!reflect.DeepEqual(previous.Control, n.Control) || previous.Pool != n.pool() ||
 			!reflect.DeepEqual(previous.Policy, n.OriginalPolicy) || previous.Tree != n.SourceRuntime.Tree ||
 			previous.Storage != n.Storage || n.Kind != "Pod" && previous.SubjectUID != n.SubjectUID ||
-			!reflect.DeepEqual(n.CSISource, previous.Publication) || n.DirectTCP != (previous.Session != "") ||
+			!reflect.DeepEqual(n.ShareSource, previous.Share) || !reflect.DeepEqual(n.CSISource, previous.Publication) || n.DirectTCP != (previous.Session != "") ||
 			n.SessionService != previous.SessionService || !previous.Group.matches(n.Group)) {
 			return errors.New("recorded owner, workload or Service changed")
 		}
@@ -132,12 +133,12 @@ func (l *ledger) record(next json.RawMessage) error {
 		}
 	}
 	if n.Phase == "Committed" || n.Phase == "RolledBack" {
-		current, publication := n.Source, n.CSISource
+		current, publication, share := n.Source, n.CSISource, n.ShareSource
 		if n.Phase == "Committed" {
-			current, publication = n.Destination, n.CSITarget
+			current, publication, share = n.Destination, n.CSITarget, n.ShareTarget
 		}
 		l.Owners[n.App] = owner{Task: current, Service: n.Service, Control: n.Control, Pool: n.pool(), Kind: n.Kind, SubjectUID: n.SubjectUID,
-			Storage: n.Storage, RunID: n.Before.RunID, Writes: n.Resumed.Count, Publication: publication,
+			Storage: n.Storage, RunID: n.Before.RunID, Writes: n.Resumed.Count, Publication: publication, Share: share,
 			Session: n.Before.Session, SessionService: n.SessionService, Group: n.groupOwner(), Policy: n.OriginalPolicy,
 			Tree: n.SourceRuntime.Tree}
 	}

@@ -68,12 +68,16 @@ CMOTION_SRC="$PWD" CSI=0 TREE=1 ../cMotion-testing/tests/runtime/local.sh /tmp/c
 CMOTION_SRC="$PWD" CSI=0 LOCAL_PVC=1 ../cMotion-testing/tests/runtime/local.sh /tmp/cmotion-local
 CMOTION_SRC="$PWD" CSI=0 MIXED_QOS=1 LOCAL_PVC=1 RESTORE_CRASH=1 ../cMotion-testing/tests/runtime/local.sh /tmp/cmotion-qos
 CMOTION_SRC="$PWD" CSI=1 ACCESS_MODE=ReadWriteOncePod ../cMotion-testing/tests/runtime/local.sh /tmp/cmotion-csi
+CMOTION_SRC="$PWD" CSI=1 PEERS=all ACCESS_MODE=ReadWriteOncePod ../cMotion-testing/tests/runtime/local.sh /tmp/cmotion-ordinal
+CMOTION_SRC="$PWD" CSI=1 DYNAMIC=1 ACCESS_MODE=ReadWriteMany ../cMotion-testing/tests/runtime/local.sh /tmp/cmotion-shared
 CMOTION_SRC="$PWD" CSI=1 DYNAMIC=1 ../cMotion-testing/tests/runtime/local.sh /tmp/cmotion-snapshot
 ```
 
 The default storage test uses a static NFS CSI PV. Set `ACCESS_MODE=ReadWriteMany` to exercise a shared mode with the same one-client fence. The dynamic option installs additional CSI controllers and snapshot CRDs only inside the disposable cluster. The snapshot and clone checks run after migration with the writer retired. Set `ROUNDS=2` to repeat all outward moves and return evacuations. With `CSI=0 PEERS=1`, each controller has a [separately routed second replica](architecture.md#selecting-one-of-two-replicas) that must stay live during the handoff. Use `PEERS=all` to move both members in turn and evacuate six Pods. Run these tests one at a time.
 
-Use `NATIVE_ARCH=amd64` for an x86-64 cross-build. The runner builds for the Docker host automatically. It creates its own loopback kubeconfig, two privileged K3s containers and a private Docker network. The optional NFS server serves only synthetic data. The runner deletes the cluster and its private checkpoint workspace on exit, including on test failure. It retains reports, events on failure and timings in the output directory. Keep encrypted local storage available for the temporary files.
+With `CSI=1 PEERS=all`, each StatefulSet ordinal gets a [separate static CSI export](architecture.md#non-attaching-csi-exports). Each handoff must leave the peer's mount intact. Dynamic provisioning uses one ordinal. Neither configuration permits concurrent writers on one claim.
+
+Use `NATIVE_ARCH=amd64` for an x86-64 cross-build. The runner builds for the Docker host automatically. It creates its own loopback kubeconfig, two privileged K3s containers and a private Docker network. The optional NFS servers serve only synthetic data. The runner deletes the cluster and its private checkpoint workspace on exit, including on test failure. It retains reports, events on failure and timings in the output directory. Keep encrypted local storage available for the temporary files.
 
 The privileged workers, test webhook and trusted checkpoint inputs have a node-level trust boundary. No user workloads, credentials or other tenants belong in the lab. The test servers accept plaintext private traffic. Do not expose them outside the isolated network. The test coordinator has administrator privileges through Docker and the ephemeral kubeconfig. The restored application has no service account token, extra capabilities or writable image layer. Do not install the adapter as a default runtime or copy the admission fixture into an existing cluster.
 

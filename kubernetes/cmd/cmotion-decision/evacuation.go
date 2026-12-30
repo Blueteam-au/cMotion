@@ -146,6 +146,9 @@ func (e evacuation) validate(l *ledger, r plan.Report) error {
 		if p.NodeFit != plan.SourceHostname {
 			return errors.New("destination constraints or recorded placement pin changed")
 		}
+		if !o.matchesExport(p, e.To) {
+			return errors.New("export binding, consumer or driver changed")
+		}
 		if !o.controls(p) {
 			return errors.New("controller, budget, revision or ordinal changed")
 		}

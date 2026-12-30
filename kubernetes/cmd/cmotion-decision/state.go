@@ -75,8 +75,9 @@ type layer struct {
 	Bytes         int64
 }
 type state struct {
-	Control                                                        *control    `json:",omitempty"`
-	Sibling, SiblingGated, SiblingAfter                            *peerSample `json:",omitempty"`
+	ShareSource, ShareStopped, ShareGranted, ShareTarget           *csifence.Share `json:",omitempty"`
+	Control                                                        *control        `json:",omitempty"`
+	Sibling, SiblingGated, SiblingAfter                            *peerSample     `json:",omitempty"`
 	TreeProbeBefore, TreeProbeAfter                                progress
 	FrozenDatabase, AttachedDatabase                               string
 	OriginalPolicy, ReservedPolicy, ReadyPolicy, PublishedPolicy   *workloadPolicy
@@ -215,6 +216,10 @@ func (s state) inspectable() bool {
 		!token.MatchString(s.Held.Chain) || s.Before.Chain != s.Held.Chain {
 		return false
 	}
+	if s.Storage == "nfs" && (s.StorageCandidate != c.UID ||
+		s.ShareTarget.Republished(s.ShareSource, s.ShareStopped, s.ShareGranted, s.Source.Node, s.Target, c.UID) != nil) {
+		return false
+	}
 	if s.Storage == "csi" && (s.StorageCandidate != c.UID ||
 		s.CSITarget.Reattached(s.CSISource, s.CSIDetached, s.Source.Node, s.Target, c.UID) != nil) {
 		return false
@@ -263,6 +268,9 @@ func (s state) start() error {
 	}
 	if svc := s.SessionService; svc != (sessionService{}) && (!s.DirectTCP || svc.target() == "" || svc.IP == s.Service.IP || svc.UID == s.Service.UID) {
 		return errors.New("invalid session Service")
+	}
+	if err := s.startShare(); err != nil {
+		return err
 	}
 	if s.CSIDetached != nil || s.CSITarget != nil || s.StorageCandidate != "" || (s.CSISource != nil) != (s.Storage == "csi") {
 		return errors.New("unexpected initial storage evidence")
@@ -370,6 +378,9 @@ func (s state) advance(n state) error {
 		s.Namespace != n.Namespace || s.App != n.App || s.Kind != n.Kind || s.SubjectUID != n.SubjectUID || s.Storage != n.Storage ||
 		n.DurationMs < s.DurationMs || !slices.Contains(s.next(), n.Phase) {
 		return fmt.Errorf("rejected transition %s to %s or changed transaction identity", s.Phase, n.Phase)
+	}
+	if err := s.checkShare(n); err != nil {
+		return err
 	}
 	if err := s.checkCSI(n); err != nil {
 		return err
