@@ -81,8 +81,11 @@ type layer struct {
 	PageBytes                                int64
 }
 type state struct {
-	SourceSpec, DestinationSpec, FinalSpec string `json:",omitempty"`
-	Origin                                 origin `json:",omitzero"`
+	RetirementMode                         string      `json:",omitempty"`
+	ToEvictedMS                            float64     `json:",omitempty"`
+	Retirement                             *retirement `json:",omitempty"`
+	SourceSpec, DestinationSpec, FinalSpec string      `json:",omitempty"`
+	Origin                                 origin      `json:",omitzero"`
 	DirtyPages                             bool
 	localJournal
 	MountScope                                                    *mountScope
@@ -304,6 +307,9 @@ func (s state) validTracking() bool {
 }
 
 func (s state) start() error {
+	if !s.initialRetirement() {
+		return errors.New("invalid initial retirement profile")
+	}
 	if !s.validOrigin() || s.Before.ResidentSHA256 != "" || s.After.ResidentSHA256 != "" {
 		return errors.New("invalid initial Pod origin")
 	}
@@ -477,6 +483,9 @@ func (s state) advance(n state) error {
 	}
 	if !s.checkMounts(n) {
 		return errors.New("missing, stale or conflicting worker mounts")
+	}
+	if !s.checkRetirement(n) {
+		return errors.New("premature or inconsistent source retirement observation")
 	}
 	if !s.checkAdmission(n) {
 		return errors.New("replacement admission identity or preview changed")
