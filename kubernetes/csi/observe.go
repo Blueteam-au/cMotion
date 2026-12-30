@@ -111,11 +111,11 @@ func (r request) control(ctx context.Context, client csi.ControllerClient) (*csi
 			return nil, errors.New("driver does not advertise both GET_VOLUME and LIST_VOLUMES_PUBLISHED_NODES")
 		}
 		v, err := client.ControllerGetVolume(ctx, &csi.ControllerGetVolumeRequest{VolumeId: handle})
-		if err != nil || v.GetVolume().GetVolumeId() != handle || v.Status == nil ||
+		if err != nil || v.GetVolume().GetVolumeId() != handle || v.GetVolume().GetCapacityBytes() < 0 || v.Status == nil ||
 			c.VolumeCondition && v.Status.VolumeCondition == nil {
 			return nil, errors.New("CSI ControllerGetVolume failed or returned inconsistent details")
 		}
-		p := csistatus.Publication{Volume: csistatus.VolumeID(handle), Nodes: []string{}, Abnormal: v.Status.GetVolumeCondition().GetAbnormal()}
+		p := csistatus.Publication{CapacityBytes: v.Volume.CapacityBytes, Volume: csistatus.VolumeID(handle), Nodes: []string{}, Abnormal: v.Status.GetVolumeCondition().GetAbnormal()}
 		for _, id := range v.Status.PublishedNodeIds {
 			if id == "" || len(id) > 256 {
 				return nil, errors.New("invalid CSI publication identity")

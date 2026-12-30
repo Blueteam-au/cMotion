@@ -101,10 +101,14 @@ func (f *fakeDriver) ControllerGetCapabilities(context.Context, *csi.ControllerG
 }
 func (f *fakeDriver) ControllerGetVolume(_ context.Context, q *csi.ControllerGetVolumeRequest) (*csi.ControllerGetVolumeResponse, error) {
 	f.queries++
-	r := &csi.ControllerGetVolumeResponse{Volume: &csi.Volume{VolumeId: q.VolumeId, VolumeContext: map[string]string{"secret": "private"}},
+	r := &csi.ControllerGetVolumeResponse{Volume: &csi.Volume{VolumeId: q.VolumeId, CapacityBytes: 1 << 30, VolumeContext: map[string]string{"secret": "private"}},
 		Status: &csi.ControllerGetVolumeResponse_VolumeStatus{PublishedNodeIds: []string{"private-a"},
 			VolumeCondition: &csi.VolumeCondition{Message: "private status"}}}
 	switch f.fault {
+	case "negative":
+		r.Volume.CapacityBytes = -1
+	case "growing":
+		r.Volume.CapacityBytes += int64(f.queries)
 	case "wrong":
 		r.Volume.VolumeId = "unrequested"
 	case "missing":
@@ -159,7 +163,7 @@ func TestObserve(t *testing.T) {
 		} else {
 			c := receipt.Controller
 			if c == nil || len(c.Publications) != 2 || !c.Publish || !c.Snapshots || !c.Clone || !c.SingleNodeMultiWriter ||
-				c.Publications[1].Volume != csistatus.VolumeID("private-2") || c.Publications[1].Nodes[0] != csistatus.NodeID("private-a") ||
+				c.Publications[1].CapacityBytes != 1<<30 || c.Publications[1].Volume != csistatus.VolumeID("private-2") || c.Publications[1].Nodes[0] != csistatus.NodeID("private-a") ||
 				receipt.Node != nil || f.queries != 4 || f.reads != 0 {
 				t.Fatal(c)
 			}
@@ -176,11 +180,11 @@ func TestObserve(t *testing.T) {
 
 func TestRefuse(t *testing.T) {
 	for _, fault := range []string{"error", "unready", "driver", "version", "nocaps", "changed", "limit", "empty", "topology",
-		"no-get", "no-list", "wrong", "missing", "condition", "duplicate", "flap", "controller-nocaps"} {
+		"no-get", "no-list", "negative", "growing", "wrong", "missing", "condition", "duplicate", "flap", "controller-nocaps"} {
 		t.Run(fault, func(t *testing.T) {
 			r := request{driver: "test.csi", node: "worker-a"}
 			switch fault {
-			case "no-get", "no-list", "wrong", "missing", "condition", "duplicate", "flap", "controller-nocaps":
+			case "no-get", "no-list", "negative", "growing", "wrong", "missing", "condition", "duplicate", "flap", "controller-nocaps":
 				r.node = ""
 				r.handles = []string{"private-volume"}
 			}

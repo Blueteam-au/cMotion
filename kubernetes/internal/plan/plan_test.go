@@ -106,8 +106,10 @@ func TestStatefulRevisionAndBudget(t *testing.T) {
 func withCSI() cluster {
 	c := base()
 	c["pods"] = strings.Replace(c["pods"], `"containers"`, `"volumes":[{"name":"v","persistentVolumeClaim":{"claimName":"data"}}],"containers"`, 1)
-	c["persistentvolumeclaims"] = `{"items":[{"metadata":{"namespace":"app","name":"data","uid":"c"},"spec":{"volumeName":"disk","volumeMode":"Filesystem","accessModes":["ReadWriteOncePod"]},"status":{"phase":"Bound"}}]}`
-	c["persistentvolumes disk"] = `{"metadata":{"name":"disk","uid":"pv"},"spec":{"csi":{"driver":"disk.csi","volumeHandle":"dont-print"},"claimRef":{"name":"data","namespace":"app","uid":"c"},"accessModes":["ReadWriteOncePod"],"volumeMode":"Filesystem","nodeAffinity":{"required":{"nodeSelectorTerms":[{"matchExpressions":[{"key":"zone","operator":"In","values":["east"]}]}]}}},"status":{"phase":"Bound"}}`
+	c["persistentvolumeclaims"] = `{"items":[{"metadata":{"namespace":"app","name":"data","uid":"c"},
+    "spec":{"volumeName":"disk","volumeMode":"Filesystem","accessModes":["ReadWriteOncePod"],"resources":{"requests":{"storage":"1024Mi"}}},
+    "status":{"phase":"Bound","capacity":{"storage":"1024Mi"},"accessModes":["ReadWriteOncePod"]}}]}`
+	c["persistentvolumes disk"] = `{"metadata":{"name":"disk","uid":"pv"},"spec":{"capacity":{"storage":"1Gi"},"csi":{"driver":"disk.csi","volumeHandle":"dont-print"},"claimRef":{"name":"data","namespace":"app","uid":"c"},"accessModes":["ReadWriteOncePod"],"volumeMode":"Filesystem","nodeAffinity":{"required":{"nodeSelectorTerms":[{"matchExpressions":[{"key":"zone","operator":"In","values":["east"]}]}]}}},"status":{"phase":"Bound"}}`
 	c["csidrivers.storage.k8s.io"] = `{"items":[{"metadata":{"name":"disk.csi","uid":"d"},"spec":{}}]}`
 	c["csinodes.storage.k8s.io"] = `{"items":[{"metadata":{"name":"a","uid":"reg-a"},"spec":{"drivers":[{"name":"disk.csi","nodeID":"a"}]}},{"metadata":{"name":"b","uid":"reg-b"},"spec":{"drivers":[{"name":"disk.csi","nodeID":"b"}]}}]}`
 	c["volumeattachments.storage.k8s.io"] = `{"items":[{"metadata":{"name":"attach","uid":"va"},"spec":{"nodeName":"a","source":{"persistentVolumeName":"disk"},"attacher":"disk.csi"},"status":{"attached":true}}]}`

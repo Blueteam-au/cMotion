@@ -10,11 +10,21 @@ type claim struct {
 	Metadata meta
 	Spec     struct {
 		VolumeName, StorageClassName, VolumeMode string
+		VolumeAttributesClassName                *string
 		DataSource, DataSourceRef                *copySource
 		Resources                                struct{ Requests map[string]string }
 		AccessModes                              []string
 	}
-	Status struct{ Phase string }
+	Status struct {
+		Phase                                                   string
+		AccessModes                                             []string
+		Capacity, AllocatedResources, AllocatedResourceStatuses map[string]string
+		Conditions                                              []condition
+		ResizeStatus                                            *string
+		CurrentVolumeAttributesClassName                        *string
+		ModifyVolumeStatus                                      *struct{}
+		HealthStatus                                            *struct{ HealthConditions []struct{ Status string } }
+	}
 }
 type persistentVolume struct {
 	Metadata meta
@@ -23,6 +33,7 @@ type persistentVolume struct {
 		ClaimRef                     struct{ Name, Namespace, UID string }
 		AccessModes                  []string
 		VolumeMode, StorageClassName string
+		VolumeAttributesClassName    *string
 		NodeAffinity                 struct{ Required *terms }
 		Local, HostPath              *hostSource
 		NFS                          *nfsSource
@@ -93,6 +104,7 @@ const (
 )
 
 type VolumePlan struct {
+	ClaimState      *ClaimState       `json:"claimState,omitempty"`
 	CSI             *CSIAudit         `json:"csi,omitempty"`
 	PathAudit       *PathAudit        `json:"pathAudit,omitempty"`
 	SnapshotAudit   *SnapshotAudit    `json:"snapshotAudit,omitempty"`
@@ -239,6 +251,10 @@ func (i inventory) volume(p pod, v volume) VolumePlan {
 		return r
 	}
 	r.StorageClass = c.Spec.StorageClassName
+	r.ClaimState = claimState(c, pv)
+	for _, why := range r.ClaimState.problems() {
+		r.block(why)
+	}
 	r.AccessModes = c.Spec.AccessModes
 	if c.Spec.VolumeMode != "Filesystem" || pv.Spec.VolumeMode != "Filesystem" || len(r.AccessModes) != 1 || !slices.Contains(pv.Spec.AccessModes, r.AccessModes[0]) {
 		r.block("requires a single confirmed filesystem access mode")

@@ -46,6 +46,8 @@ For a driver supporting both `GET_VOLUME` and `LIST_VOLUMES_PUBLISHED_NODES`, ad
 
 ## Interpret the result
 
+When a selected `ControllerGetVolume` result is available, compare `volumes[].csi.publication.capacity` to the [claim and PV state](claim-state.md). `matches-pv` requires an exact positive size in bytes. `mismatch` adds a blocker. [CSI permits zero for unknown capacity](https://github.com/container-storage-interface/spec/blob/v1.11.0/csi.proto#L505-L510), for example on an NFS export. That value is reported as `unknown` and blocks a requested attached-disk comparison. Shared storage still needs independent fencing. A negative size or a change during sampling invalidates the observation. Older receipts with no size can be collected again. The controller's capacity cannot verify that a mounted filesystem has finished growing.
+
 The observer probes twice and compares two complete projections using one connection with a ten-second deadline. It reads plugin identity, version and capabilities and the selected node or controller service. A false readiness response, conflicting projection, unsupported requested RPC or socket change aborts collection. Per [CSI Probe](https://github.com/container-storage-interface/spec/blob/v1.11.0/csi.proto#L296-L317), omitted readiness on a successful call means ready.
 
 * `csiAudited` means the observations covered the selected scope. It does not indicate approval. A missing, duplicate, foreign, expired, future or malformed receipt stops the inspection. Use synchronized clocks. The maximum age is two minutes with five seconds of positive clock allowance. Receipts include a checksum for editing errors and have no signature. Trust their origin separately.

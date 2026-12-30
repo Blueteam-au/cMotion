@@ -20,7 +20,6 @@ func snapshotCluster() cluster {
 	enrich := func(raw string) string { return strings.Replace(raw, `"metadata":{`, `"metadata":{`+date+",", 1) }
 	c["persistentvolumeclaims"] = enrich(c["persistentvolumeclaims"])
 	pv := enrich(c["persistentvolumes disk"])
-	pv = strings.Replace(pv, `"csi":`, `"capacity":{"storage":"1Gi"},"csi":`, 1)
 	c["persistentvolumes"] = `{"items":[` + pv + `]}`
 	c[snapClass] = `{"items":[{"metadata":{"uid":"sc-1","name":"backup",` + date + `},"driver":"disk.csi","deletionPolicy":"Retain","parameters":{"secret":"private-parameter"}}]}`
 	c[snapList] = `{"items":[{"metadata":{"uid":"snap-1","name":"saved","namespace":"app",` + date + `},
@@ -42,7 +41,7 @@ func addDerivative(c cluster, name, kind, origin string) {
 	from += "}"
 	extra := `{"metadata":{"namespace":"app","name":"` + name + `","uid":"pvc-` + name + `",` + date + `},
         "spec":{"volumeName":"disk-` + name + `","volumeMode":"Filesystem","accessModes":["ReadWriteOncePod"],
-        "resources":{"requests":{"storage":"1Gi"}},"dataSource":` + from + `,"dataSourceRef":` + from + `},"status":{"phase":"Bound"}}`
+        "resources":{"requests":{"storage":"1Gi"}},"dataSource":` + from + `,"dataSourceRef":` + from + `},"status":{"phase":"Bound","capacity":{"storage":"1Gi"},"accessModes":["ReadWriteOncePod"]}}`
 	k := "persistentvolumeclaims"
 	c[k] = strings.TrimSuffix(c[k], "]}") + "," + extra + "]}"
 	k = "persistentvolumes"

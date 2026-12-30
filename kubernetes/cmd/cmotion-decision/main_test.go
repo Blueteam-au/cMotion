@@ -114,7 +114,7 @@ func TestRecoveryBoundaries(t *testing.T) {
 	for phase, want := range map[string]string{"Paused": "rollback", "Frozen": "rollback", "EvictionDenied": "rollback",
 		"Evicted": "complete-eviction", "StorageStopped": "complete-eviction",
 		"Commit": "publish", "Committed": "done", "RolledBack": "done"} {
-		if got, err := (state{Phase: phase}).recovery(); err != nil || got != want {
+		if got, err := (state{Phase: phase, Storage: "none"}).recovery(); err != nil || got != want {
 			t.Error(phase, got, err)
 		}
 	}

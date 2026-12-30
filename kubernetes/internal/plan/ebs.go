@@ -41,6 +41,7 @@ func sameDisk(pv persistentVolume, driver, handle string) bool {
 type EBSEvidence struct{ volumes map[string]ebsVolume }
 
 type ebsVolume struct {
+	Size                                          int64
 	VolumeID, AvailabilityZone, State, OutpostArn string
 	MultiAttachEnabled                            *bool
 	Operator                                      *struct{ Managed *bool }
@@ -75,6 +76,7 @@ func ReadEBSEvidence(r io.Reader) (*EBSEvidence, error) {
 // EBSComparison summarizes independent observations only. It never
 // authorizes detachment, proves release or removes the normal CSI blockers.
 type EBSComparison struct {
+	CapacityMatches  bool `json:"capacityMatches"`
 	Found            bool `json:"found"`
 	WorkerIDsMatch   bool `json:"workerIDsMatch"`
 	ZoneMatches      bool `json:"zoneMatches"`
@@ -117,6 +119,12 @@ func (i inventory) compareEBS(source, handle string, r *VolumePlan) {
 	if r.Driver != standardEBS {
 		r.block("EKS Auto Mode has a separate volume controller and is outside the EBS comparison")
 		return
+	}
+	// EC2 reports GiB. Compare by division after checking exact divisibility,
+	// avoiding multiplication of an untrusted size.
+	c.CapacityMatches = r.ClaimState != nil && v.Size > 0 && r.ClaimState.VolumeBytes%(1<<30) == 0 && r.ClaimState.VolumeBytes/(1<<30) == v.Size
+	if !c.CapacityMatches {
+		r.block("EC2 size is missing or differs from PV capacity")
 	}
 	from, to := i.ebsWorker(source), i.ebsWorker(i.To)
 	c.WorkerIDsMatch = from != "" && to != "" && from != to

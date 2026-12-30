@@ -56,9 +56,10 @@ type Node struct {
 }
 
 type Publication struct {
-	Volume   string   `json:"volume"`
-	Nodes    []string `json:"nodes"`
-	Abnormal bool     `json:"abnormal"`
+	CapacityBytes int64    `json:"capacityBytes,string,omitempty"`
+	Volume        string   `json:"volume"`
+	Nodes         []string `json:"nodes"`
+	Abnormal      bool     `json:"abnormal"`
 }
 
 type Controller struct {
@@ -106,7 +107,7 @@ func (r Receipt) valid() bool {
 	}
 	seen := map[string]bool{}
 	for _, p := range c.Publications {
-		if !key.MatchString(p.Volume) || p.Volume == VolumeID("") || seen[p.Volume] || p.Nodes == nil || len(p.Nodes) > 256 || !slices.IsSorted(p.Nodes) {
+		if p.CapacityBytes < 0 || !key.MatchString(p.Volume) || p.Volume == VolumeID("") || seen[p.Volume] || p.Nodes == nil || len(p.Nodes) > 256 || !slices.IsSorted(p.Nodes) {
 			return false
 		}
 		seen[p.Volume] = true

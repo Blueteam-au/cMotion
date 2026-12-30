@@ -9,7 +9,7 @@ import (
 )
 
 const exampleVolume = `{"Volumes":[{
-	"VolumeId":"vol-0123456789abcdef0","AvailabilityZone":"ap-southeast-2a","State":"in-use",
+    "Size":1,"VolumeId":"vol-0123456789abcdef0","AvailabilityZone":"ap-southeast-2a","State":"in-use",
 	"MultiAttachEnabled":false,"Tags":[{"Key":"private","Value":"dont-print"}],
 	"Attachments":[{"VolumeId":"vol-0123456789abcdef0","State":"attached",
 		"InstanceId":"i-0123456789abcdef0","DeleteOnTermination":false,"Device":"/dev/hidden"}]
@@ -58,10 +58,13 @@ func inspectEBS(t *testing.T, c cluster, raw string) VolumePlan {
 func TestEBSComparison(t *testing.T) {
 	c := ebsCluster()
 	v := inspectEBS(t, c, exampleVolume)
-	if *v.EBS != (EBSComparison{true, true, true, true, true}) || len(v.Blockers) != 1 || v.Strategy != "detach-reattach" {
+	if *v.EBS != (EBSComparison{Found: true, WorkerIDsMatch: true, ZoneMatches: true, SingleAttachment: true, SourceMatches: true, CapacityMatches: true}) || len(v.Blockers) != 1 || v.Strategy != "detach-reattach" {
 		t.Fatal(v.EBS, v.Blockers)
 	}
 	for _, tc := range []struct{ field, old, next string }{
+		{"reply", `"Size":1,`, ""},
+		{"reply", `"Size":1`, `"Size":2`},
+		{"reply", `"Size":1`, `"Size":9223372036854775807`},
 		{"reply", "ap-southeast-2a", "ap-southeast-2b"},
 		{"reply", `"MultiAttachEnabled":false`, `"MultiAttachEnabled":true`},
 		{"reply", `"MultiAttachEnabled":false,`, ""},

@@ -24,6 +24,7 @@ Inspect each Pod's `volumes[].ebs` and `volumes[].blockers`. The individual comp
 | Field | What the observation checks |
 | --- | --- |
 | `found` | The EC2 disk ID matches the PV's CSI handle |
+| `capacityMatches` | [Volume.Size](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_Volume.html) in GiB equals the exact PV capacity. A missing or different value adds a blocker independently of the [PVC status](claim-state.md). |
 | `workerIDsMatch` | Both [node provider IDs](https://github.com/kubernetes/cloud-provider-aws/blob/master/pkg/providers/v1/instances.go) use the zonal EC2 form and match the distinct [CSI node instance IDs](https://github.com/kubernetes-sigs/aws-ebs-csi-driver/blob/master/pkg/driver/node.go) |
 | `zoneMatches` | The observation and both worker zones agree, as required for [EBS attachment](https://docs.aws.amazon.com/ebs/latest/userguide/ebs-attaching-volume.html) |
 | `singleAttachment` | The [volume](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_Volume.html) is in use, explicitly has [Multi-Attach](https://docs.aws.amazon.com/ebs/latest/userguide/ebs-volumes-multi.html) disabled and has one attachment record |

@@ -23,7 +23,7 @@ func observedCSI(t *testing.T) (cluster, Options) {
 		if name != "" {
 			s.Node = &csistatus.Node{Name: name, ID: csistatus.NodeID(name), Limit: 4, Topology: csistatus.Topology(map[string]string{"zone": "east"}), Stage: true}
 		} else {
-			s.Controller = &csistatus.Controller{Publish: true, GetVolume: true, PublishedNodes: true, Snapshots: true, Clone: true, Publications: []csistatus.Publication{{Volume: csistatus.VolumeID("dont-print"), Nodes: []string{csistatus.NodeID("a")}}}}
+			s.Controller = &csistatus.Controller{Publish: true, GetVolume: true, PublishedNodes: true, Snapshots: true, Clone: true, Publications: []csistatus.Publication{{CapacityBytes: 1 << 30, Volume: csistatus.VolumeID("dont-print"), Nodes: []string{csistatus.NodeID("a")}}}}
 		}
 		entry, err := csistatus.New(s, time.Now())
 		if err != nil {
@@ -59,7 +59,7 @@ func TestCSILiveCoverage(t *testing.T) {
 	q := v.CSI
 	if len(v.Blockers) != 1 || v.Blockers[0] != ReleaseFence || !q.SameVersion || !q.SameCapabilities || !q.Source.Stage ||
 		!q.Source.Identity || !q.Destination.Limit || !q.Destination.Topology || !q.Controller.Clone ||
-		q.Controller.Publications != nil || q.Publication == nil || q.Publication.Nodes != 1 || !q.Publication.Matches {
+		q.Controller.Publications != nil || q.Publication == nil || q.Publication.Nodes != 1 || !q.Publication.Matches || q.Publication.Capacity != "matches-pv" {
 		t.Fatal(v.Blockers, q)
 	}
 	o.CSI = o.CSI[:2]
@@ -70,7 +70,7 @@ func TestCSILiveCoverage(t *testing.T) {
 }
 
 func TestCSIChangesBlock(t *testing.T) {
-	for _, fault := range []string{"identity", "shared", "limit", "topology", "stage", "version", "controller-version", "capability", "empty", "different", "abnormal", "deleting", "label", "duplicate-key", "missing-limit", "unhealthy"} {
+	for _, fault := range []string{"identity", "shared", "limit", "topology", "stage", "version", "controller-version", "capability", "missing-size", "different-size", "empty", "different", "abnormal", "deleting", "label", "duplicate-key", "missing-limit", "unhealthy"} {
 		t.Run(fault, func(t *testing.T) {
 			c, o := observedCSI(t)
 			dst := o.CSI[1].Node
@@ -97,6 +97,10 @@ func TestCSIChangesBlock(t *testing.T) {
 				ctrl.Publications[0].Nodes = []string{}
 			case "different":
 				ctrl.Publications[0].Nodes = []string{dst.ID}
+			case "missing-size":
+				ctrl.Publications[0].CapacityBytes = 0
+			case "different-size":
+				ctrl.Publications[0].CapacityBytes = 2 << 30
 			case "abnormal":
 				ctrl.Publications[0].Abnormal = true
 			case "deleting":
@@ -163,6 +167,23 @@ func TestCSIRejectPartialAndForeign(t *testing.T) {
 		}
 		if _, err := Inspect(context.Background(), c, o); err != errCSIScope {
 			t.Fatal(fault, err)
+		}
+	}
+}
+
+func TestUnknownCSICapacityIsNotAMatch(t *testing.T) {
+	s := &ClaimState{VolumeBytes: 1 << 30}
+	for _, tc := range []struct {
+		value            int64
+		label            string
+		attached, shared bool
+	}{
+		{0, "unknown", false, true}, {1 << 30, "matches-pv", true, true},
+		{1 << 29, "mismatch", false, false}, {-1, "mismatch", false, false},
+	} {
+		q := CSIComparison{CapacityBytes: tc.value, Capacity: capacityComparison(tc.value, s)}
+		if q.Capacity != tc.label || q.CapacityConsistent(s, true) != tc.attached || q.CapacityConsistent(s, false) != tc.shared {
+			t.Fatal(tc, q)
 		}
 	}
 }

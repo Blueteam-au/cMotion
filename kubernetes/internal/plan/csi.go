@@ -28,9 +28,28 @@ type CSINodeCheck struct {
 }
 
 type CSIComparison struct {
-	Nodes    int  `json:"reportedNodeCount"`
-	Matches  bool `json:"matches"`
-	Abnormal bool `json:"abnormal"`
+	CapacityBytes int64  `json:"capacityBytes,string,omitempty"`
+	Capacity      string `json:"capacity"`
+	Nodes         int    `json:"reportedNodeCount"`
+	Matches       bool   `json:"matches"`
+	Abnormal      bool   `json:"abnormal"`
+}
+
+// A zero CSI capacity means unknown, which is legitimate for some
+// shared filesystems. It is never evidence of a matching block disk.
+func capacityComparison(bytes int64, s *ClaimState) string {
+	if bytes == 0 {
+		return "unknown"
+	}
+	if bytes > 0 && s != nil && bytes == s.VolumeBytes {
+		return "matches-pv"
+	}
+	return "mismatch"
+}
+
+func (q CSIComparison) CapacityConsistent(s *ClaimState, attached bool) bool {
+	return q.Capacity == capacityComparison(q.CapacityBytes, s) &&
+		(q.Capacity == "matches-pv" || q.Capacity == "unknown" && !attached)
 }
 
 func (i inventory) checkCSINode(v *VolumePlan, n *csistatus.Node) CSINodeCheck {
@@ -147,7 +166,11 @@ func (i inventory) compareCSI(r *Report) error {
 			matches := v.AttachRequired != nil && controller.Publish == *v.AttachRequired &&
 				(controller.Publish && len(pub.Nodes) == 1 && pub.Nodes[0] == src.Node.ID ||
 					!controller.Publish && len(pub.Nodes) == 0)
-			a.Publication = &CSIComparison{Nodes: len(pub.Nodes), Matches: matches, Abnormal: pub.Abnormal}
+			a.Publication = &CSIComparison{Nodes: len(pub.Nodes), Matches: matches, Abnormal: pub.Abnormal,
+				CapacityBytes: pub.CapacityBytes, Capacity: capacityComparison(pub.CapacityBytes, v.ClaimState)}
+			if !a.Publication.CapacityConsistent(v.ClaimState, controller.Publish) {
+				v.block("CSI controller capacity differs from the PV or is unreported for an attached disk")
+			}
 			if !matches || pub.Abnormal {
 				v.block("CSI controller returned unexpected publications or an abnormal condition")
 			}

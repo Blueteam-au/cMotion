@@ -11,6 +11,7 @@ import (
 func localStart() state {
 	s := fresh()
 	s.Storage, s.App, s.LocalRoot = "local", "solo", strings.Repeat("1", 64)
+	s.ClaimState = stableFixture("local")
 	s.Binding = json.RawMessage(`{"a":{"pv":"disk-a","claim":"claim-a"},"b":{"pv":"disk-b","claim":"claim-b"}}`)
 	return s
 }

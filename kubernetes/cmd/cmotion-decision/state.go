@@ -83,6 +83,7 @@ type layer struct {
 	PageBytes                                int64
 }
 type state struct {
+	ClaimState *plan.ClaimState `json:",omitempty"`
 	podRetirement
 	SupervisedRelay                        bool                 `json:",omitempty"`
 	ResumeRoutes                           *plan.RoutePlan      `json:",omitempty"`
@@ -231,6 +232,9 @@ func (s state) next() []string {
 // Resume only at documented, durable boundaries. All live fences must be
 // checked again by the driver before performing the returned instruction.
 func (s state) recovery() (string, error) {
+	if !stableClaim(s.Storage, s.ClaimState) {
+		return "", errors.New("unconfirmed claim state during recovery")
+	}
 	if !s.validPodScope() {
 		return "", errors.New("invalid restartable Pod source fence")
 	}
@@ -333,6 +337,9 @@ func (s state) validTracking() bool {
 }
 
 func (s state) start() error {
+	if !stableClaim(s.Storage, s.ClaimState) {
+		return errors.New("incomplete or unsettled claim state")
+	}
 	if !s.validPodScope() {
 		return errors.New("invalid or missing source Pod scope")
 	}
@@ -507,6 +514,9 @@ func (s state) checkCSI(n state) error {
 }
 
 func (s state) advance(n state) error {
+	if !sameClaim(s.Storage, s.ClaimState, n.ClaimState) {
+		return errors.New("claim capacity or status changed during handoff")
+	}
 	if !s.keepsPodScope(n) {
 		return errors.New("unverified or changed restartable Pod retirement")
 	}

@@ -71,11 +71,12 @@ type SnapshotBinding struct {
 }
 
 type CopyBinding struct {
-	Claim      Identity  `json:"claim"`
-	Volume     *Identity `json:"volume,omitempty"`
-	Source     Identity  `json:"source"`
-	LinksMatch bool      `json:"linksMatch"`
-	Problems   []string  `json:"problems,omitempty"`
+	ClaimState *ClaimState `json:"claimState,omitempty"`
+	Claim      Identity    `json:"claim"`
+	Volume     *Identity   `json:"volume,omitempty"`
+	Source     Identity    `json:"source"`
+	LinksMatch bool        `json:"linksMatch"`
+	Problems   []string    `json:"problems,omitempty"`
 }
 
 func (i *inventory) readSnapshots(ctx context.Context, k reader, needed map[string]bool) error {
@@ -243,10 +244,14 @@ func (i inventory) auditSnapshots(c claim, pv persistentVolume, v *VolumePlan) {
 	audit := &SnapshotAudit{Snapshots: []SnapshotBinding{}, Copies: []CopyBinding{}}
 	v.SnapshotAudit = audit
 	targets := map[copySource]copyOrigin{
-		{Name: c.Metadata.Name, Kind: "PersistentVolumeClaim"}: {v.Claim, c.Metadata, storageBytes(pv.Spec.Capacity["storage"]), true},
+		{Name: c.Metadata.Name, Kind: "PersistentVolumeClaim"}: {v.Claim, c.Metadata, v.ClaimState.VolumeBytes, v.ClaimState.Settled()},
 	}
 	for _, s := range i.backups.byClaim[c.Metadata.Namespace+"/"+c.Metadata.Name] {
 		result := i.backups.binding(s, c, pv)
+		if !v.ClaimState.Settled() {
+			result.LinksMatch = false
+			result.Problems = append(result.Problems, "source claim not settled")
+		}
 		if !result.LinksMatch {
 			audit.Unverified++
 		}
@@ -323,8 +328,12 @@ func (i inventory) copyBinding(original claim, source persistentVolume, c claim,
 			problem("copy backing path is ambiguous or overlaps an inline volume")
 		}
 	}
-	requested := storageBytes(c.Spec.Resources.Requests["storage"])
-	if origin.minimum == 0 || requested < origin.minimum || storageBytes(pv.Spec.Capacity["storage"]) < requested {
+	out.ClaimState = claimState(c, pv)
+	for _, why := range out.ClaimState.problems() {
+		problem(why)
+	}
+	requested := out.ClaimState.RequestedBytes
+	if origin.minimum == 0 || requested < origin.minimum || out.ClaimState.VolumeBytes < requested {
 		problem("missing or insufficient restore or clone capacity")
 	}
 	out.LinksMatch = len(out.Problems) == 0

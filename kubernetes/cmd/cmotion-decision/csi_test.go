@@ -29,6 +29,7 @@ func TestAttachSequence(t *testing.T) {
 	s.Source.Name = "db-0"
 	s.SubjectUID = "set"
 	s.Control = &control{ServiceAccountUID: creatorUID, WebhookUID: webhookUID, WebhookVersion: "1", UID: "set", Name: "db", Revision: "revision", BudgetUID: "budget", Slot: "0"}
+	s.ClaimState = stableFixture("csi")
 	s.CSISource = diskObservation("a", src.UID, "first", 1)
 	s.Binding, _ = json.Marshal(s.CSISource.Binding)
 	if err := s.start(); err != nil {

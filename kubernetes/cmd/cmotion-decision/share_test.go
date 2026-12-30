@@ -28,6 +28,7 @@ func TestSharedVolumeRecovery(t *testing.T) {
 	s := fresh()
 	s.Kind, s.Storage, s.SubjectUID, s.Source.Name = "StatefulSet", "nfs", "set", "store-0"
 	s.Control = &control{ServiceAccountUID: creatorUID, WebhookUID: webhookUID, WebhookVersion: "1", UID: "set", Name: "store", Revision: "rev", BudgetUID: "budget", Slot: "0"}
+	s.ClaimState = stableFixture("nfs")
 	s.ShareSource = exportObservation(src.UID, "a", "a", "1")
 	s.Binding, _ = json.Marshal(s.ShareSource.Binding)
 	if err := s.start(); err != nil {
@@ -83,11 +84,11 @@ func TestSharedVolumeRecovery(t *testing.T) {
 
 func TestExportInventoryAndAlias(t *testing.T) {
 	s := exportObservation(src.UID, "a", "a", "1")
-	o := owner{Storage: "nfs", Share: s}
+	o := owner{Storage: "nfs", ClaimState: stableFixture("nfs"), Share: s}
 	b := s.Binding
 	p := plan.PodPlan{From: "a", Identity: plan.Identity{UID: src.UID}, Volumes: []plan.VolumePlan{{
 		Claim: plan.Identity{UID: b.ClaimUID}, Volume: plan.Identity{UID: b.VolumeUID}, Driver: b.Driver,
-		Strategy: "shared-reuse", Blockers: []string{plan.SharedFence}, PathAudit: &plan.PathAudit{Family: "nfs"},
+		ClaimState: stableFixture("nfs"), Strategy: "shared-reuse", Blockers: []string{plan.SharedFence}, PathAudit: &plan.PathAudit{Family: "nfs"},
 		Registrations:  []plan.Identity{{Name: "a", UID: "reg-a"}, {Name: "b", UID: "reg-b"}},
 		DriverIdentity: &plan.Identity{UID: b.DriverUID}, AccessModes: []string{b.AccessMode}, AliasesAudited: true, AttachRequired: new(bool),
 	}}}

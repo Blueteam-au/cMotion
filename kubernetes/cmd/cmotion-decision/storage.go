@@ -5,6 +5,29 @@ import (
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/plan"
 )
 
+// These are the exact capacities used by the private fixtures. General
+// planning also accepts overprovisioned disks with matching PVC and PV
+// capacities. No lab profile currently supports a VolumeAttributesClass.
+func stableClaim(storage string, c *plan.ClaimState) bool {
+	var bytes int64
+	switch storage {
+	case "none":
+		return c == nil
+	case "nfs", "local":
+		bytes = 1 << 30
+	case "csi":
+		bytes = 128 << 20
+	default:
+		return false
+	}
+	return c.Settled() && c.Attributes == "none" && c.RequestedBytes == bytes && c.VolumeBytes == bytes
+}
+
+func sameClaim(storage string, previous, current *plan.ClaimState) bool {
+	return stableClaim(storage, previous) && stableClaim(storage, current) &&
+		(previous == nil || *previous == *current)
+}
+
 // Reconcile API declarations with the recorded publication on every
 // queue observation, even when the separate mount observer is disabled.
 // Only the fixture's one outstanding writer-fence requirement is allowed.
@@ -21,7 +44,7 @@ func (o owner) matchesStorage(p plan.PodPlan, to string) bool {
 		return false
 	}
 	v := p.Volumes[0]
-	if !v.AliasesAudited || len(v.Aliases) != 0 || len(v.OtherConsumers) != 0 || len(v.Blockers) != 1 ||
+	if !sameClaim(o.Storage, o.ClaimState, v.ClaimState) || !v.AliasesAudited || len(v.Aliases) != 0 || len(v.OtherConsumers) != 0 || len(v.Blockers) != 1 ||
 		len(v.AccessModes) != 1 || v.Claim.UID == "" || v.Volume.UID == "" {
 		return false
 	}
@@ -95,7 +118,7 @@ func coherentDriverChecks(r plan.Report) bool {
 				return false
 			}
 			if q := a.Publication; q != nil && (c == nil || !c.GetVolume || !c.PublishedNodes ||
-				q.Abnormal || !q.Matches || c.Publish && q.Nodes != 1 || !c.Publish && q.Nodes != 0) {
+				q.Abnormal || !q.Matches || !q.CapacityConsistent(v.ClaimState, c.Publish) || c.Publish && q.Nodes != 1 || !c.Publish && q.Nodes != 0) {
 				return false
 			}
 		}
