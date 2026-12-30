@@ -23,12 +23,13 @@ import (
 const (
 	containerdSocket = "/run/containerd/containerd.sock"
 	k3sSocket        = "/run/k3s/containerd/containerd.sock"
-	usage            = "usage: cmotion-cri inspect --pod-uid UID --container-id ID [--socket /run/containerd/containerd.sock|/run/k3s/containerd/containerd.sock] [--wait-start] [--audit-oci]\n       cmotion-cri retirement --state active|retired --pod-uid UID --container-id ID --sandbox-id ID [--socket PATH]"
+	usage            = "usage: cmotion-cri inspect --pod-uid UID --container-id ID [--socket /run/containerd/containerd.sock|/run/k3s/containerd/containerd.sock] [--wait-start] [--audit-oci] [--audit-execution]\n       cmotion-cri compare-execution --pod-uid UID --container-id ID --source-uid UID --source-container-id ID [--socket PATH] < source.json\n       cmotion-cri retirement --state active|retired --pod-uid UID --container-id ID --sandbox-id ID [--socket PATH]"
 )
 
 type request struct {
+	sourceUID, sourceID             string
 	socket, uid, id, sandbox, state string
-	wait, auditOCI                  bool
+	wait, auditOCI, auditExecution  bool
 }
 
 func parse(args []string) (request, error) {
@@ -44,7 +45,12 @@ func parse(args []string) (request, error) {
 	switch args[0] {
 	case "inspect":
 		f.BoolVar(&r.auditOCI, "audit-oci", false, "compare the stored containerd OCI specification twice and include private layout evidence")
+		f.BoolVar(&r.auditExecution, "audit-execution", false, "include a private double-sampled process layout and OCI audit")
 		f.BoolVar(&r.wait, "wait-start", false, "briefly await the exact created container")
+	case "compare-execution":
+		f.StringVar(&r.sourceUID, "source-uid", "", "original Pod UID")
+		f.StringVar(&r.sourceID, "source-container-id", "", "original containerd ID")
+		r.auditExecution = true
 	case "retirement":
 		f.StringVar(&r.sandbox, "sandbox-id", "", "complete Pod sandbox ID")
 		f.StringVar(&r.state, "state", "", "active or retired")
@@ -54,9 +60,16 @@ func parse(args []string) (request, error) {
 	if f.Parse(args[1:]) != nil || f.NArg() != 0 {
 		return request{}, errors.New(usage)
 	}
+	r.auditOCI = r.auditOCI || r.auditExecution
 	r.id = strings.TrimPrefix(r.id, "containerd://")
 	if !cristatus.Target(r.uid, r.id) || r.socket != containerdSocket && r.socket != k3sSocket {
 		return request{}, errors.New(usage)
+	}
+	if args[0] == "compare-execution" {
+		r.sourceID = strings.TrimPrefix(r.sourceID, "containerd://")
+		if !cristatus.Target(r.sourceUID, r.sourceID) || r.sourceUID == r.uid || r.sourceID == r.id {
+			return request{}, errors.New(usage)
+		}
 	}
 	if args[0] == "retirement" && (!cristatus.Target(r.uid, r.sandbox) || r.id == r.sandbox || r.state != "active" && r.state != "retired") {
 		return request{}, errors.New(usage)
@@ -64,10 +77,17 @@ func parse(args []string) (request, error) {
 	return r, nil
 }
 
-func run(args []string, out io.Writer) error {
+func run(args []string, in io.Reader, out io.Writer) error {
 	r, err := parse(args)
 	if err != nil {
 		return err
+	}
+	var source cristatus.Receipt
+	if r.sourceUID != "" {
+		source, err = r.priorExecution(in, time.Now())
+		if err != nil {
+			return err
+		}
 	}
 	// The two fixed endpoints are node-private Unix sockets. No TLS or
 	// proxy discovery. Access to either socket requires full node trust.
@@ -92,11 +112,14 @@ func run(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if r.sourceUID != "" {
+		return compareExecution(out, source, got, time.Now())
+	}
 	return json.NewEncoder(out).Encode(got)
 }
 
 func main() {
-	if err := run(os.Args[1:], os.Stdout); err != nil {
+	if err := run(os.Args[1:], os.Stdin, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

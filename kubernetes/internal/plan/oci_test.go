@@ -167,3 +167,25 @@ func TestLayoutBindings(t *testing.T) {
 	i.claims[0].Metadata.UID = "new"
 	match(false)
 }
+
+func TestExecutionComparisonKeyStaysPrivate(t *testing.T) {
+	c, opts := ociWorkload(t, false)
+	r := &opts.CRI[0]
+	key := strings.Repeat("e", 64)
+	layout, err := r.OCI.WithExecution(r.Target(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := layout.WithExecution(r.Target(), key); err == nil {
+		t.Fatal("overwrote evidence")
+	}
+	r.OCI = layout
+	plan, err := Inspect(t.Context(), c, opts)
+	if err != nil || plan.Executable || !plan.Pods[0].Containers[0].OCI.ExecutionLayout {
+		t.Fatal("layout incorrectly upgraded or dropped", err)
+	}
+	body, _ := json.Marshal(plan)
+	if strings.Contains(string(body), "executionKey") || strings.Contains(string(body), key) || strings.Contains(string(body), layout.Checksum) {
+		t.Fatal("private execution fingerprint in report")
+	}
+}

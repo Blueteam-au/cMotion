@@ -88,6 +88,10 @@ func (r request) task(ctx context.Context, c observer, wait bool) (observation, 
 }
 
 func (r request) inspect(ctx context.Context, c observer) (cristatus.Receipt, error) {
+	return r.inspectWith(ctx, c, liveExecution)
+}
+
+func (r request) inspectWith(ctx context.Context, c observer, sampleExecution func(cristatus.Identity, ocistatus.Facts) (string, error)) (cristatus.Receipt, error) {
 	var empty cristatus.Receipt
 	if !cristatus.Target(r.uid, r.id) {
 		return empty, errContainer
@@ -116,6 +120,22 @@ func (r request) inspect(ctx context.Context, c observer) (cristatus.Receipt, er
 	if !result.Valid() {
 		return empty, errSandbox
 	}
+	var layout string
+	if r.auditOCI {
+		result.OCI, err = ocistatus.Inspect(first.spec, id.Target(), time.Now())
+		if err != nil {
+			return empty, err
+		}
+	}
+	if r.auditExecution {
+		if !r.auditOCI || sampleExecution == nil {
+			return empty, errExecution
+		}
+		layout, err = sampleExecution(result.Identity, result.OCI.Facts)
+		if err != nil || layout == "" {
+			return empty, errExecution
+		}
+	}
 	stats, err := c.ContainerStats(ctx, &v1.ContainerStatsRequest{ContainerId: r.id})
 	sample := stats.GetStats()
 	attrs := sample.GetAttributes()
@@ -133,10 +153,14 @@ func (r request) inspect(ctx context.Context, c observer) (cristatus.Receipt, er
 	if err != nil || again.Identity != id || !bytes.Equal(again.spec, first.spec) || ctx.Err() != nil {
 		return empty, errContainer
 	}
-	if r.auditOCI {
-		result.OCI, err = ocistatus.Inspect(again.spec, id.Target(), time.Now())
+	if r.auditExecution {
+		last, err := sampleExecution(result.Identity, result.OCI.Facts)
+		if err != nil || last != layout || ctx.Err() != nil {
+			return empty, errExecution
+		}
+		result.OCI, err = result.OCI.WithExecution(id.Target(), last)
 		if err != nil {
-			return empty, err
+			return empty, errExecution
 		}
 	}
 	return result, nil

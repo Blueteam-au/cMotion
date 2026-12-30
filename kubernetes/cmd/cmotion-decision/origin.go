@@ -4,6 +4,7 @@ package main
 // execution and data witnesses. It survives every UID change. No payload
 // bytes, Pod environment values or restart material belong in the ledger.
 type origin struct {
+	Layout                                                           string `json:",omitempty"`
 	ResidentBytes                                                    int64  `json:",omitempty"`
 	ControllerUID, ParentUID                                         string `json:",omitempty"`
 	UID, ID, ServiceUID, RunID, Hostname, ResidentSHA256, SpecSHA256 string

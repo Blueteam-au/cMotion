@@ -29,6 +29,8 @@ A check prints a report and exits nonzero on blockers. Use `plan` to get a repor
 
 The report contains `ociAudited`, a `cri` comparison and public `oci` findings per container. Check both the identity result and the blockers. A container with the expected image can still conflict on the runtime, start time or sandbox.
 
+For a single non-root init process, `cmotion-cri inspect --audit-execution` adds [live Linux layout observations](execution.md) to the stored OCI audit. Use `compare-execution` with the private source receipt to compare a new task. This observation alone cannot establish application continuity.
+
 ## What the evidence establishes
 
 [CRI v1](https://github.com/kubernetes/kubernetes/blob/v1.34.1/staging/src/k8s.io/cri-api/pkg/apis/runtime/v1/api.proto) allows runtime-specific information in verbose status. [Containerd 2.1.4](https://github.com/containerd/containerd/blob/v2.1.4/internal/cri/server/container_status.go#L127-L168) reads its stored spec into `info.runtimeSpec`. The [current implementation](https://github.com/containerd/containerd/blob/main/internal/cri/server/container_status.go) should be rechecked for each new version. This extension is optional.

@@ -108,6 +108,8 @@ kubectl cmotion plan deployment/web -n sales --to worker-02 --cri-evidence - < w
 
 A container's `cri` result is `match`, `conflict` or `missing`. Missing or conflicting evidence adds a blocker. Unknown, duplicate, out-of-scope or malformed records fail the read. A named RuntimeClass requires `get` on that `runtimeclasses.node.k8s.io` object. The plugin reports only the comparison. It cannot authenticate the supplied file or establish that its process is still running. A match clears no other blockers. The input limit is 4,096 records and 8 MiB.
 
+For a single-process container on Linux, [`cmotion-cri inspect --audit-execution`](execution.md) also samples the init process twice. `compare-execution` checks a new task against that private source record. A matching process layout still needs application and ownership verification.
+
 Add `--audit-oci` on both clients for a [stored OCI configuration audit](oci.md) of a running source. This compares the actual image request, cgroup driver, sandbox namespace layout, effective primary account and volume bindings without exporting the spec.
 
 ## Run the experiment

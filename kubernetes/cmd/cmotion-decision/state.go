@@ -85,6 +85,7 @@ type layer struct {
 type state struct {
 	ClaimState *plan.ClaimState `json:",omitempty"`
 	podRetirement
+	executionLayout
 	ToFrozenMS, ToPodEvictedMS             float64              `json:",omitempty"`
 	SupervisedRelay                        bool                 `json:",omitempty"`
 	ResumeRoutes                           *plan.RoutePlan      `json:",omitempty"`
@@ -233,6 +234,9 @@ func (s state) next() []string {
 // Resume only at documented, durable boundaries. All live fences must be
 // checked again by the driver before performing the returned instruction.
 func (s state) recovery() (string, error) {
+	if !s.validLayout() {
+		return "", errors.New("missing or changed process layout")
+	}
 	if !stableClaim(s.Storage, s.ClaimState) {
 		return "", errors.New("unconfirmed claim state during recovery")
 	}
@@ -338,6 +342,9 @@ func (s state) validTracking() bool {
 }
 
 func (s state) start() error {
+	if !s.validLayout() {
+		return errors.New("missing or changed process layout")
+	}
 	if !stableClaim(s.Storage, s.ClaimState) {
 		return errors.New("incomplete or unsettled claim state")
 	}
@@ -515,6 +522,9 @@ func (s state) checkCSI(n state) error {
 }
 
 func (s state) advance(n state) error {
+	if !n.validLayout() {
+		return errors.New("missing or changed process layout")
+	}
 	if !sameClaim(s.Storage, s.ClaimState, n.ClaimState) {
 		return errors.New("claim capacity or status changed during handoff")
 	}

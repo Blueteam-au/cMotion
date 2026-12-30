@@ -62,7 +62,7 @@ func (i Identity) Valid() bool {
 }
 
 func (i Identity) Target() ocistatus.Target {
-	return ocistatus.Target{UID: i.UID, ID: i.ID, Namespace: i.Namespace, Name: i.Name, Container: i.Container, Sandbox: i.Sandbox, Image: i.Image, StartedAt: i.StartedAt}
+	return ocistatus.Target{PID: i.PID, UID: i.UID, ID: i.ID, Namespace: i.Namespace, Name: i.Name, Container: i.Container, Sandbox: i.Sandbox, Image: i.Image, StartedAt: i.StartedAt}
 }
 
 func (r Receipt) Valid() bool {

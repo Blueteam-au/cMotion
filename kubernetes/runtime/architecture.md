@@ -45,6 +45,8 @@ This is transparent to the qualified application binary. It still relies on a co
 
 The [standalone admission check](admission.md) reconstructs a candidate using the full current API object. Its server-side dry run is opt-in. The read-only comparison verifies an actual unscheduled reservation against the same source and RuntimeClass. The isolated trial binds both observations to a conditional gate removal.
 
+The optional [execution check](execution.md) compares a process layout across fresh Linux observations, freeze, restore while stopped and the new running task. The handler must refuse to send `CONT` when a required observation differs. Application witnesses remain mandatory.
+
 ### Memory pre-copy
 
 The default path takes two separate leave-running checkpoints while the test relay queues a write. Each capture pauses the client briefly. This path also works on the tested LinuxKit ARM64 kernel without dirty tracking.

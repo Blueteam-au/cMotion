@@ -22,6 +22,7 @@ type group struct {
 }
 
 type process struct {
+	Layout        string            `json:",omitempty"`
 	SystemdCgroup bool              `json:",omitempty"`
 	CRI           cristatus.Receipt `json:",omitzero"`
 	QoS           string

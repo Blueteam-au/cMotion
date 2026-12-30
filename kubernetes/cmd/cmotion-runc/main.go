@@ -24,6 +24,7 @@ import (
 const redisImage = "docker.io/library/redis@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2"
 
 type ticket struct {
+	Layout     string           `json:"layout,omitempty"`
 	Replica    bool             `json:"replica,omitempty"`
 	DirtyPages bool             `json:"dirtyPages,omitempty"`
 	DirectCRI  bool             `json:"directCRI,omitempty"`
@@ -35,6 +36,9 @@ type ticket struct {
 }
 
 func (t ticket) validate(actual profile) error {
+	if t.Layout != "" && (!idPattern.MatchString(t.Layout) || t.SessionIP != "" || t.Transfer != "" || t.Tree != (tasktree.Receipt{})) {
+		return errLayout
+	}
 	if !uidPattern.MatchString(t.SourceUID) || t.SourceUID == actual.UID || t.Target != actual {
 		return errors.New("missing or mismatched source identity or destination OCI contract")
 	}
@@ -214,7 +218,7 @@ func run(args []string) error {
 			return err
 		}
 	}
-	return s.start(id, globals, t.Tree)
+	return s.start(id, globals, t)
 }
 
 // The staging directory is root-only tmpfs, provisioned by a trusted node
@@ -224,6 +228,11 @@ func (s spec) create(id string, globals, options []string, t ticket) error {
 	d := s.dir()
 	if err := os.Mkdir(filepath.Join(d, "claimed"), 0700); err != nil {
 		return err
+	}
+	if t.Layout != "" {
+		if err := os.WriteFile(filepath.Join(d, "claimed", "layout"), []byte(t.Layout), 0600); err != nil {
+			return err
+		}
 	}
 	if err := os.WriteFile(filepath.Join(d, "claimed", "id"), []byte(id), 0600); err != nil {
 		return err
@@ -281,7 +290,8 @@ func (s spec) create(id string, globals, options []string, t ticket) error {
 	return invoke(append(next, options...))
 }
 
-func (s spec) start(id string, globals []string, tree tasktree.Receipt) error {
+func (s spec) start(id string, globals []string, t ticket) error {
+	tree := t.Tree
 	d := s.dir()
 	claimed, err := os.ReadFile(filepath.Join(d, "claimed", "id"))
 	if err != nil || string(claimed) != id || s.annotations["org.criu.config"] != s.conf() {
@@ -304,6 +314,9 @@ func (s spec) start(id string, globals []string, tree tasktree.Receipt) error {
 	}
 	if _, err = os.Stat(filepath.Join(d, "cancel")); !errors.Is(err, os.ErrNotExist) {
 		return errors.New("restore cancelled")
+	}
+	if err := s.confirmLayout(t, id, n); err != nil {
+		return err
 	}
 	if err = os.Mkdir(filepath.Join(d, "started"), 0700); err != nil {
 		return err

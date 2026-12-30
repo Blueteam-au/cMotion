@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/cristatus"
+	"github.com/Blueteam-au/cMotion/kubernetes/internal/execlayout"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/ocistatus"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/tasktree"
 )
@@ -20,6 +21,7 @@ import (
 // Collect the runtime and kernel observations in one worker invocation.
 // Never return the raw OCI or CRI response, which can include the environment.
 type observation struct {
+	Layout        string             `json:"layout,omitempty"`
 	SystemdCgroup bool               `json:"systemdCgroup,omitempty"`
 	CRI           *cristatus.Receipt `json:"cri,omitempty"`
 	QoS           string             `json:"qos,omitempty"`
@@ -47,8 +49,12 @@ func observe(uid, id, mode string) (observation, error) {
 
 func observeContainer(uid, id, mode string, starting bool) (observation, error) {
 	var out observation
+	mode, layout := strings.CutPrefix(mode, "layout-")
 	mode, direct := strings.CutPrefix(mode, "cri-")
 	mode, tree := strings.CutPrefix(mode, "tree-")
+	if layout && (starting || tree || mode == "retired") {
+		return out, errLayout
+	}
 	if direct && mode != "running" {
 		return out, errors.New("direct CRI observation requires a running container")
 	}
@@ -151,6 +157,12 @@ func observeContainer(uid, id, mode string, starting bool) (observation, error) 
 	parent, err := os.ReadFile("/proc/" + strconv.Itoa(out.Shim) + "/comm")
 	if err != nil || !strings.HasPrefix(string(parent), "containerd-shim") {
 		return out, errors.New("unexpected init parent")
+	}
+	if layout {
+		out.Layout, err = execlayout.Read(out.PID, group)
+		if err != nil {
+			return observation{}, errLayout
+		}
 	}
 	if mode == "paused" {
 		return out, nil
