@@ -1,6 +1,7 @@
 // Command cmotion-runc is a restore-only OCI adapter for the isolated K3s
-// experiment. Never install it as the default runtime. Its only cold create
-// path is the CRI pause sandbox. No Pod-provided checkpoint paths are read.
+// experiment. Never install it as the default runtime. The standard build
+// creates only the CRI pause sandbox cold. A separate qualification build
+// tests a single explicit kubelet restart after the lab has ended.
 package main
 
 import (
@@ -188,6 +189,11 @@ func run(args []string) error {
 	}
 	if err = t.validate(p); err != nil {
 		return err
+	}
+	if handled, err := s.postExit(op, id, t); err != nil {
+		return err
+	} else if handled {
+		return invoke(args)
 	}
 	if t.SessionIP != "" {
 		// The TCP trial has its own isolated virtual link. A general Pod

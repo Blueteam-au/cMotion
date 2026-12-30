@@ -12,15 +12,18 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"time"
 
 	"github.com/Blueteam-au/cMotion/internal/migration"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/cristatus"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/csifence"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/plan"
+	"github.com/Blueteam-au/cMotion/kubernetes/internal/postexit"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/tasktree"
 )
 
 type owner struct {
+	CatalogDigest                    string                  `json:",omitempty"`
 	RestartPolicy                    string                  `json:",omitempty"`
 	PodRuntimeClass                  *plan.Identity          `json:",omitempty"`
 	Origin                           origin                  `json:",omitzero"`
@@ -47,6 +50,7 @@ type owner struct {
 	SessionService                   sessionService        `json:",omitzero"`
 }
 type ledger struct {
+	PostExit    *postexit.Permit `json:",omitempty"`
 	Namespace   string
 	Owners      map[string]owner
 	Seen        map[string]bool
@@ -165,7 +169,11 @@ func (l *ledger) record(next json.RawMessage) error {
 			identity = n.DestinationRuntime.CRI.Identity
 			current, publication, share = n.Destination, n.CSITarget, n.ShareTarget
 		}
-		l.Owners[n.App] = owner{RestartPolicy: n.restartPolicy(), PodRuntimeClass: n.reservationClass(), Origin: n.Origin, LocalRoot: localRoot, LocalBindings: n.localBindings(), MountScope: n.MountScope, Routes: n.sourceBinding(), SystemdCgroup: n.SourceRuntime.SystemdCgroup, CRI: identity, Task: current, Service: n.Service, Control: n.Control, Pool: n.pool(), Kind: n.Kind, SubjectUID: n.SubjectUID,
+		var catalogDigest string
+		if postexit.Enabled && n.Phase == "Committed" && n.restartPolicy() == "Always" && n.Source.Container == "catalog" && n.SourceRetired {
+			catalogDigest = n.Profile.Digest
+		}
+		l.Owners[n.App] = owner{CatalogDigest: catalogDigest, RestartPolicy: n.restartPolicy(), PodRuntimeClass: n.reservationClass(), Origin: n.Origin, LocalRoot: localRoot, LocalBindings: n.localBindings(), MountScope: n.MountScope, Routes: n.sourceBinding(), SystemdCgroup: n.SourceRuntime.SystemdCgroup, CRI: identity, Task: current, Service: n.Service, Control: n.Control, Pool: n.pool(), Kind: n.Kind, SubjectUID: n.SubjectUID,
 			Storage: n.Storage, RunID: n.Before.RunID, Writes: n.Resumed.Count, Publication: publication, Share: share,
 			Session: n.Before.Session, SessionService: n.SessionService, Group: n.groupOwner(), Policy: n.OriginalPolicy, Placement: n.OriginalPlacement,
 			Tree: n.SourceRuntime.Tree, Config: n.OriginalConfig}
@@ -175,7 +183,7 @@ func (l *ledger) record(next json.RawMessage) error {
 }
 
 func run(args []string, in io.Reader, out io.Writer) error {
-	if !(len(args) == 2 && (args[0] == "record" || args[0] == "evacuate") || len(args) == 3 && args[0] == "recover" && txID.MatchString(args[2])) ||
+	if !(len(args) == 2 && (args[0] == "record" || args[0] == "evacuate" || postexit.Enabled && args[0] == "after-exit") || len(args) == 3 && args[0] == "recover" && txID.MatchString(args[2])) ||
 		!filepath.IsAbs(args[1]) {
 		return errors.New("expected record DIR, evacuate DIR or recover DIR TRANSACTION")
 	}
@@ -201,6 +209,9 @@ func run(args []string, in io.Reader, out io.Writer) error {
 	} else if !os.IsNotExist(err) {
 		return err
 	}
+	if l.PostExit != nil && args[0] != "after-exit" {
+		return errors.New("this lab has ended and no longer has a live catalog owner")
+	}
 	if args[0] == "recover" {
 		var current state
 		if err = json.Unmarshal(l.Current, &current); err != nil || current.Tx != args[2] || !l.Seen[current.Tx] || l.Namespace != current.Namespace {
@@ -216,6 +227,19 @@ func run(args []string, in io.Reader, out io.Writer) error {
 	data, err = io.ReadAll(io.LimitReader(in, max+1))
 	if err != nil || len(data) > max {
 		return errors.New("invalid journal size")
+	}
+	if args[0] == "after-exit" {
+		evidence, err := postexit.Decode[postexit.Evidence](data)
+		if err != nil {
+			return err
+		}
+		if err = l.sealExit(evidence, time.Now().Unix()); err != nil {
+			return err
+		}
+		if err = migration.SaveJournal(path, l); err != nil {
+			return err
+		}
+		return json.NewEncoder(out).Encode(l.PostExit)
 	}
 	if args[0] == "evacuate" {
 		var req observation

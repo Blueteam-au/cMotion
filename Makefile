@@ -21,6 +21,7 @@ kubernetes-linux:
 check:
 	go vet ./...
 	go test ./...
+	go test -tags cmotion_postexit ./kubernetes/internal/postexit ./kubernetes/cmd/cmotion-decision ./kubernetes/cmd/cmotion-runc
 	test -z "$$(gofmt -l main.go internal kubernetes)"
 	git diff --check
 

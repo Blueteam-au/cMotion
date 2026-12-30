@@ -108,8 +108,8 @@ type state struct {
 	OriginalConfig, FreezingConfig, ReservedConfig, RestoreConfig *configuration
 	VerifiedConfig, PublishingConfig, RollbackConfig              *configuration
 	Profile                                                       struct {
-		ConfigDigest, LocalPV string
-		SystemdCgroup         bool `json:",omitempty"`
+		ConfigDigest, LocalPV, Digest string
+		SystemdCgroup                 bool `json:",omitempty"`
 	}
 	ShareSource, ShareStopped, ShareGranted, ShareTarget           *csifence.Share `json:",omitempty"`
 	Control                                                        *control        `json:",omitempty"`
