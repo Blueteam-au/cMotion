@@ -120,11 +120,11 @@ func run(args []string) error {
 	if len(args) == 3 && (args[0] == "cmotion-send" || args[0] == "cmotion-receive") {
 		return transfer(args[0], args[1], args[2], os.Stdin, os.Stdout)
 	}
-	// Fail closed if a different shim changes the argument layout.
-	if len(args) < 8 || args[0] != "--root" || args[1] != root || args[2] != "--log" || args[4] != "--log-format" || args[5] != "json" {
-		return errors.New("unsupported shim invocation")
+	n, err := shimOperation(args)
+	if err != nil {
+		return err
 	}
-	op := args[6]
+	globals, op, options := args[:n:n], args[n], args[n+1:]
 	switch op {
 	case "delete", "state", "kill", "exec", "events", "ps", "update", "pause", "resume", "checkpoint":
 		return invoke(args)
@@ -134,13 +134,17 @@ func run(args []string) error {
 	}
 	id := args[len(args)-1]
 	dir := filepath.Join(bundles, id)
-	if op == "create" && (len(args) != 12 || args[7] != "--bundle" || args[8] != dir || args[9] != "--pid-file" || args[10] != filepath.Join(dir, "init.pid")) ||
-		op == "start" && len(args) != 8 {
+	if op == "create" && (len(options) != 5 || options[0] != "--bundle" || options[1] != dir || options[2] != "--pid-file" || options[3] != filepath.Join(dir, "init.pid")) ||
+		op == "start" && len(options) != 1 {
 		return errors.New("unexpected bundle or PID file")
 	}
 	s, err := loadSpec(id)
 	if err != nil {
 		return err
+	}
+	group, err := s.cgroup(id)
+	if err != nil || group.systemd != (globals[len(globals)-1] == "--systemd-cgroup") {
+		return errors.New("shim cgroup driver differs from OCI bundle")
 	}
 	if s.kind == "sandbox" {
 		return invoke(args)
@@ -173,20 +177,20 @@ func run(args []string) error {
 		}
 	}
 	if op == "create" {
-		return s.create(id, args, t)
+		return s.create(id, globals, options, t)
 	}
 	if t.Transfer != "" {
 		if err = checkRelease(s.dir(), s.uid, id, t.Transfer); err != nil {
 			return err
 		}
 	}
-	return s.start(id, args, t.Tree)
+	return s.start(id, globals, t.Tree)
 }
 
 // The staging directory is root-only tmpfs, provisioned by a trusted node
 // operator before releasing the Pod scheduling gate. A failed create consumes
 // the ticket too. The controller must prove cleanup before any new attempt.
-func (s spec) create(id string, args []string, t ticket) error {
+func (s spec) create(id string, globals, options []string, t ticket) error {
 	d := s.dir()
 	if err := os.Mkdir(filepath.Join(d, "claimed"), 0700); err != nil {
 		return err
@@ -239,15 +243,15 @@ func (s spec) create(id string, args []string, t ticket) error {
 	if err = os.WriteFile(filepath.Join(bundles, id, "config.json"), data, 0600); err != nil {
 		return err
 	}
-	next := append([]string{}, args[:6]...)
+	next := append([]string{}, globals...)
 	next = append(next, "restore", "--detach", "--manage-cgroups-mode", "ignore", "--image-path", filepath.Join(d, "images"), "--work-path", d)
 	if t.SessionIP != "" {
 		next = append(next, "--tcp-established")
 	}
-	return invoke(append(next, args[7:]...))
+	return invoke(append(next, options...))
 }
 
-func (s spec) start(id string, args []string, tree tasktree.Receipt) error {
+func (s spec) start(id string, globals []string, tree tasktree.Receipt) error {
 	d := s.dir()
 	claimed, err := os.ReadFile(filepath.Join(d, "claimed", "id"))
 	if err != nil || string(claimed) != id || s.annotations["org.criu.config"] != s.conf() {
@@ -278,7 +282,7 @@ func (s spec) start(id string, args []string, tree tasktree.Receipt) error {
 		return s.resumeTree(id, n, tree)
 	}
 	// Use runc's identity-checked signal path, never a bare PID from a file.
-	return invoke(append(args[:6], "kill", id, "CONT"))
+	return invoke(append(globals, "kill", id, "CONT"))
 }
 
 func (s spec) checkStopped(id string, pid int, count int) error {
@@ -290,7 +294,8 @@ func (s spec) checkStopped(id string, pid int, count int) error {
 	if err := s.checkStatus(string(status), os.Getppid()); err != nil {
 		return err
 	}
-	path, _, err := s.leaf(id)
+	leaf, err := s.cgroup(id)
+	path := leaf.kernel
 	if err != nil {
 		return err
 	}

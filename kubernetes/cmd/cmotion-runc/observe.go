@@ -19,16 +19,17 @@ import (
 // Collect the runtime and kernel observations in one worker invocation.
 // Never return the raw OCI or CRI response, which can include the environment.
 type observation struct {
-	CRI         *cristatus.Receipt `json:"cri,omitempty"`
-	QoS         string             `json:"qos,omitempty"`
-	Tree        tasktree.Receipt   `json:"tree,omitzero"`
-	Sandbox     string             `json:"sandbox,omitempty"`
-	Gone        bool               `json:"gone,omitempty"`
-	PID         int                `json:"pid,omitempty"`
-	Shim        int                `json:"shim,omitempty"`
-	Image       string             `json:"image,omitempty"`
-	MemoryBytes *int64             `json:"memoryBytes,omitempty"`
-	CPUNs       *int64             `json:"cpuNs,omitempty"`
+	SystemdCgroup bool               `json:"systemdCgroup,omitempty"`
+	CRI           *cristatus.Receipt `json:"cri,omitempty"`
+	QoS           string             `json:"qos,omitempty"`
+	Tree          tasktree.Receipt   `json:"tree,omitzero"`
+	Sandbox       string             `json:"sandbox,omitempty"`
+	Gone          bool               `json:"gone,omitempty"`
+	PID           int                `json:"pid,omitempty"`
+	Shim          int                `json:"shim,omitempty"`
+	Image         string             `json:"image,omitempty"`
+	MemoryBytes   *int64             `json:"memoryBytes,omitempty"`
+	CPUNs         *int64             `json:"cpuNs,omitempty"`
 }
 
 func query(ctx context.Context, dst any, bin string, args ...string) error {
@@ -68,8 +69,8 @@ func observeContainer(uid, id, mode string, starting bool) (observation, error) 
 				return out, nil
 			}
 		}
-		for _, parent := range qosParents {
-			_, err := os.Stat("/sys/fs/cgroup" + parent.prefix + uid + "/" + id)
+		for _, leaf := range cgroupPaths(uid, id) {
+			_, err := os.Stat("/sys/fs/cgroup" + leaf.kernel)
 			if err == nil {
 				return out, nil
 			}
@@ -87,11 +88,12 @@ func observeContainer(uid, id, mode string, starting bool) (observation, error) 
 	if s.uid != uid || s.kind != "container" {
 		return out, errors.New("runtime Pod identity changed")
 	}
-	group, qos, err := s.leaf(id)
+	leaf, err := s.cgroup(id)
 	if err != nil {
 		return out, err
 	}
-	out.QoS = qos
+	out.QoS, out.SystemdCgroup = leaf.qos, leaf.systemd
+	group := leaf.kernel
 	cg := "/sys/fs/cgroup" + group
 	var state struct {
 		ID, Status  string

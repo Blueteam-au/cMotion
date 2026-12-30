@@ -56,6 +56,10 @@ Kubernetes list permissions expose entire resources to the identity even when th
 
 `fileInputs` describes mounted ConfigMaps, Secrets, projected volumes and downward API files from Pod references alone. It identifies a projected service account token and counts mounts explicitly declared read-only. It omits referenced object names, key names, mount paths and contents. No ConfigMap reads are required by the plugin. Even a simple ConfigMap remains a blocker until a separate verifier checks the immutable object and actual mounted files.
 
+Use [the Service route audit](routes.md) with `--audit-routes` for Pod, controller or whole-node EndpointSlice checks. It adds list access to `endpointslices.discovery.k8s.io` in the chosen scope. With all namespaces selected, even a residual endpoint for a retained DaemonSet prevents traffic clearance.
+
+For the standard AWS EBS CSI driver, [compare provider attachments](ebs.md) using `--ebs-evidence FILE` or `--ebs-evidence -`. The plugin checks a private AWS CLI DescribeVolumes response against both node identities, zones, PV aliases and the source attachment. The existing storage blockers remain. The comparison never accesses AWS.
+
 ### Compare with containerd on the source worker
 
 The optional [Go CRI client](../cri) can inspect a running container without a runtime change, application hook or Pod exec. It sends only four read RPC types over a local Unix socket. The binary has no daemon, checkpoint or migration command. Access to the socket can control the node. Keep that privilege with the worker administrator. Never mount the socket into a workload or expose it on the network.
@@ -114,10 +118,13 @@ The privileged workers, test webhook and trusted checkpoint inputs have a node-l
 
 ### Crossing independent kernels
 
-On an ARM64 host with QEMU, hardware virtualization, OpenSSH and cpio, the companion runner can boot a pair of [virtual machines](https://www.qemu.org/docs/master/system/arm/virt.html). It uses Docker to package the guest filesystem and stream pinned images. Each guest gets a new 2 GiB sparse disk and 2,304 MiB RAM. Allow space for the builder cache, worker images and temporary reports. Use only a trusted dedicated lab.
+On an ARM64 host with QEMU, hardware virtualization, OpenSSH and cpio, the companion runner can boot a pair of [virtual machines](https://www.qemu.org/docs/master/system/arm/virt.html). Docker packages the guest filesystem and exports pinned images once per pair. Each guest gets a new 2 GiB sparse disk and 2,304 MiB RAM by default. Allow space for the builder cache, worker images and temporary reports. Use only a trusted dedicated lab.
 
 ```sh
 CMOTION_SRC="$PWD" ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-memory
+CMOTION_SRC="$PWD" ../cMotion-testing/tests/runtime/vm.sh --prepare /tmp/cmotion-vm-inputs
+CMOTION_SRC="$PWD" VM_INPUTS=/tmp/cmotion-vm-inputs SYSTEMD_CGROUP=1 DIRECT_CRI=1 LOCAL_API=1 SERVICE_ISOLATION=1 RUNTIME_FIRST=1 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-systemd
+CMOTION_SRC="$PWD" VM_INPUTS=/tmp/cmotion-vm-inputs SYSTEMD_CGROUP=1 DIRECT_CRI=1 LOCAL_API=1 MIXED_QOS=1 RESTORE_CRASH=1 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-systemd-mixed
 CMOTION_SRC="$PWD" LOCAL_API=1 ROUNDS=2 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-api
 CMOTION_SRC="$PWD" LOCAL_API=1 SERVICE_ISOLATION=1 ROUNDS=2 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-selection
 CMOTION_SRC="$PWD" LOCAL_API=1 SERVICE_ISOLATION=1 RUNTIME_FIRST=1 ROUNDS=2 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-release
@@ -142,6 +149,8 @@ CMOTION_SRC="$PWD" DIRECT=service ROUNDS=2 ../cMotion-testing/tests/runtime/vm.s
 CMOTION_SRC="$PWD" GROUP=regular ROUNDS=2 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-regular
 CMOTION_SRC="$PWD" GROUP=sidecar ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-sidecar
 ```
+
+The optional [systemd driver](architecture.md#pod-resource-classes) is experimental. Both guest workers must use the same driver. The `--prepare` step creates a private input directory with checked boot files and image archives. Never boot inputs from an untrusted directory. For repeated trials use the compact instructions in `tests/runtime/README.md` on the corresponding checkout. The optional `VM_MIN_FREE_MIB` stops the test on low host disk space. This is a best-effort runtime cutoff. Allow additional room for builder cache, the temporary images and host swap.
 
 Use `LOCAL_API=1` in either runner for [phase measurements](validation.md#where-the-application-waits). The test opens a temporary [kubectl proxy](https://kubernetes.io/docs/reference/kubectl/generated/kubectl_proxy/) Unix socket in its private workspace. Only the fixture's Pod, Service and EndpointSlice paths are accepted. This reuses kubectl's authenticated transport and combines several checks in one exec. The driver still requires the original UID, resource and selector preconditions. An uncertain response stops the transaction.
 

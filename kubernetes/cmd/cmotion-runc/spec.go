@@ -40,37 +40,16 @@ type spec struct {
 	group                    *reservation
 }
 type profile struct {
-	ConfigDigest string `json:"configDigest,omitempty"`
-	QoS          string `json:"qos"`
-	LocalPV      string `json:"localPV,omitempty"`
-	CSI          bool   `json:"csi,omitempty"`
-	UID          string `json:"uid"`
-	Pod          string `json:"pod"`
-	Container    string `json:"container"`
-	Image        string `json:"image"`
-	Digest       string `json:"digest"`
-}
-
-// Kubelet's cgroupfs driver uses the root as the Guaranteed parent.
-// Demand the exact leaf. The adapter never trusts an arbitrary OCI path
-// as a filename for cgroup control or as evidence of retirement.
-var qosParents = [...]struct{ class, prefix string }{
-	{"Burstable", "/kubepods/burstable/pod"},
-	{"BestEffort", "/kubepods/besteffort/pod"},
-	{"Guaranteed", "/kubepods/pod"},
-}
-
-func (s spec) leaf(id string) (path, class string, err error) {
-	linux, _ := s.raw["linux"].(object)
-	if idPattern.MatchString(id) && uidPattern.MatchString(s.uid) {
-		for _, parent := range qosParents {
-			want := parent.prefix + s.uid + "/" + id
-			if linux["cgroupsPath"] == want {
-				return want, parent.class, nil
-			}
-		}
-	}
-	return "", "", errors.New("unexpected cgroup path")
+	SystemdCgroup bool   `json:"systemdCgroup,omitempty"`
+	ConfigDigest  string `json:"configDigest,omitempty"`
+	QoS           string `json:"qos"`
+	LocalPV       string `json:"localPV,omitempty"`
+	CSI           bool   `json:"csi,omitempty"`
+	UID           string `json:"uid"`
+	Pod           string `json:"pod"`
+	Container     string `json:"container"`
+	Image         string `json:"image"`
+	Digest        string `json:"digest"`
 }
 
 func (s spec) dir() string {
@@ -192,11 +171,14 @@ func (s spec) fingerprint(id string) (profile, error) {
 	slices.Sort(values)
 	proc["env"] = values
 	linux, _ := c.raw["linux"].(object)
-	_, qos, err := c.leaf(id)
+	group, err := c.cgroup(id)
 	if err != nil {
 		return profile{}, err
 	}
-	linux["cgroupsPath"] = qos
+	linux["cgroupsPath"] = group.qos
+	if group.systemd {
+		linux["cgroupsPath"] = "systemd:" + group.qos
+	}
 	spaces, _ := linux["namespaces"].([]any)
 	want := map[string]string{"mount": "", "pid": "", "cgroup": "", "ipc": "ipc", "uts": "uts", "network": "net"}
 	var pid string
@@ -300,5 +282,5 @@ func (s spec) fingerprint(id string) (profile, error) {
 	if err != nil {
 		return profile{}, err
 	}
-	return profile{QoS: qos, ConfigDigest: config, LocalPV: localPV, CSI: csi, UID: s.uid, Pod: s.name, Container: container, Image: image, Digest: fmt.Sprintf("%x", sha256.Sum256(b))}, nil
+	return profile{QoS: group.qos, SystemdCgroup: group.systemd, ConfigDigest: config, LocalPV: localPV, CSI: csi, UID: s.uid, Pod: s.name, Container: container, Image: image, Digest: fmt.Sprintf("%x", sha256.Sum256(b))}, nil
 }

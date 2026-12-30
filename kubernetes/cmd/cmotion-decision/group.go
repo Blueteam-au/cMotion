@@ -22,11 +22,12 @@ type group struct {
 }
 
 type process struct {
-	CRI     cristatus.Receipt `json:",omitzero"`
-	QoS     string
-	Sandbox string
-	PID     int
-	Tree    tasktree.Receipt `json:",omitzero"`
+	SystemdCgroup bool              `json:",omitempty"`
+	CRI           cristatus.Receipt `json:",omitzero"`
+	QoS           string
+	Sandbox       string
+	PID           int
+	Tree          tasktree.Receipt `json:",omitzero"`
 }
 
 type groupOwner struct {
@@ -61,7 +62,7 @@ func (s state) groupOwner() *groupOwner {
 
 func together(a, b task, first, second process) bool {
 	return a.UID == b.UID && a.Name == b.Name && a.Node == b.Node && a.IP == b.IP && a.IP != "" &&
-		a.QoS == b.QoS && a.QoS == first.QoS && b.QoS == second.QoS &&
+		first.SystemdCgroup == second.SystemdCgroup && a.QoS == b.QoS && a.QoS == first.QoS && b.QoS == second.QoS &&
 		a.Container == "memcached" && b.Container == "redis" && txID.MatchString(b.ID) &&
 		a.ID != b.ID && b.Image != "" && first.PID > 1 && second.PID > 1 && first.PID != second.PID &&
 		txID.MatchString(first.Sandbox) && first.Sandbox == second.Sandbox

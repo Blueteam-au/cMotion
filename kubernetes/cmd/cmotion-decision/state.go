@@ -75,15 +75,18 @@ type layer struct {
 	Bytes         int64
 }
 type state struct {
-	DirectCRI                                                      bool
-	RuntimeFirst                                                   bool
-	Release                                                        *runtimeRelease
-	ServiceIsolation                                               bool
-	ReservedRoute, RestoreRoute, VerifiedRoute, PublishingRoute    *selection
-	ActiveRoute, FinalRoute                                        *selection
-	OriginalConfig, FreezingConfig, ReservedConfig, RestoreConfig  *configuration
-	VerifiedConfig, PublishingConfig, RollbackConfig               *configuration
-	Profile                                                        struct{ ConfigDigest string }
+	DirectCRI                                                     bool
+	RuntimeFirst                                                  bool
+	Release                                                       *runtimeRelease
+	ServiceIsolation                                              bool
+	ReservedRoute, RestoreRoute, VerifiedRoute, PublishingRoute   *selection
+	ActiveRoute, FinalRoute                                       *selection
+	OriginalConfig, FreezingConfig, ReservedConfig, RestoreConfig *configuration
+	VerifiedConfig, PublishingConfig, RollbackConfig              *configuration
+	Profile                                                       struct {
+		ConfigDigest  string
+		SystemdCgroup bool `json:",omitempty"`
+	}
 	ShareSource, ShareStopped, ShareGranted, ShareTarget           *csifence.Share `json:",omitempty"`
 	Control                                                        *control        `json:",omitempty"`
 	Sibling, SiblingGated, SiblingAfter                            *peerSample     `json:",omitempty"`
@@ -240,6 +243,9 @@ func (s state) inspectable() bool {
 }
 
 func (s state) start() error {
+	if s.Profile.SystemdCgroup != s.SourceRuntime.SystemdCgroup || s.DestinationRuntime.SystemdCgroup {
+		return errors.New("unexpected cgroup driver in runtime profile")
+	}
 	if !s.initialCRI() {
 		return errors.New("unverified initial CRI identity")
 	}
@@ -384,6 +390,11 @@ func (s state) checkCSI(n state) error {
 }
 
 func (s state) advance(n state) error {
+	if s.Profile.SystemdCgroup != n.Profile.SystemdCgroup || s.SourceRuntime.SystemdCgroup != n.SourceRuntime.SystemdCgroup ||
+		n.Phase == "Commit" && n.DestinationRuntime.SystemdCgroup != s.SourceRuntime.SystemdCgroup ||
+		n.Phase != "Commit" && s.DestinationRuntime.SystemdCgroup != n.DestinationRuntime.SystemdCgroup {
+		return errors.New("changed or mismatched cgroup driver")
+	}
 	if !s.checkCRI(n) {
 		return errors.New("unverified or changed CRI task or sandbox")
 	}

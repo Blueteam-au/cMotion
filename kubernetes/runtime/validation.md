@@ -264,6 +264,12 @@ Three trials checked 79 [CRI observations](architecture.md#read-only-cri-v1-obse
 
 The two-round trial had a 1,696.25 ms median hold for the eight isolated standalone Pods. The longest of these holds was 6,957.3 ms. The source witness alone took 4,102.9 ms in that move. Host memory pressure was high. These results do not establish a speedup. The recovery trial verified three already-started destinations after controller loss. It also made 11 independent source comparisons in the plugin, matched the guest's ordinary CoreDNS Pod, blocked a simulated one-second discrepancy and refused a foreign UID on the worker. The full observations remain private. See `docs/results/2026-12-30-runtime-cri-{trials,moves}.csv`.
 
+## Systemd and compact guest startup
+
+The systemd lab started two ARM64 workers with separate Linux boots, systemd as PID 1 and a delegated K3s service. The normal and restore handlers both reported the systemd driver. Both Nodes became Ready, CoreDNS rolled out and its real CRI receipt matched the API. The wrong-UID and stale-receipt checks refused the simulated mismatches. The 896 MiB guests used a private compressed base with separate writable overlays. The workstation free-space cutoff then stopped this run **before a migration**. Two earlier guest pairs had also reached the disk cutoff. These observations qualify startup only.
+
+Early image preparation could not fit the initial archive in a smaller guest. The preparer now uses 1,152 MiB and verifies a clean unmount. The first compact boot lacked a usable `/init` for the root transition. A regular init executable fixed the failure. None of the boot diagnostics or interrupted trials enter the migration statistics.
+
 ## What counted as a commit
 
 - Kubernetes and containerd identified a new Pod UID, sandbox, container ID, cgroup and shim on the requested worker. The image digest stayed constant. The shim owned the restored process. Its security settings, sandbox namespaces, hostname and stats were checked. A final controlled shutdown had to produce a clean kubelet exit event and logs for Redis.

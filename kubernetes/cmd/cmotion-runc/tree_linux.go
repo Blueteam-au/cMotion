@@ -122,7 +122,8 @@ func (s spec) describe(group string, init int, pids []int, stopped bool) (tasktr
 }
 
 func (s spec) inspectTree(id string, init int) (tasktree.Receipt, error) {
-	group, _, err := s.leaf(id)
+	leaf, err := s.cgroup(id)
+	group := leaf.kernel
 	if err != nil {
 		return tasktree.Receipt{}, err
 	}
@@ -165,7 +166,8 @@ func freezer(path string, value string) error {
 // then queue SIGCONT for the whole tree behind a separate freezer fence.
 // A partial signal failure must never thaw a partially resumed application.
 func (s spec) resumeTree(id string, init int, want tasktree.Receipt) error {
-	group, _, err := s.leaf(id)
+	leaf, err := s.cgroup(id)
+	group := leaf.kernel
 	if err != nil {
 		return err
 	}

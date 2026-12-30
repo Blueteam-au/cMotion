@@ -153,7 +153,7 @@ func (r release) installAndObserve() (installation, error) {
 		mode = "cri-running"
 	}
 	out.Runtime, err = observeContainer(r.UID, r.ID, mode, true)
-	if err != nil || out.Runtime.Image != t.Target.Image || out.Runtime.Sandbox != s.sandbox || out.Runtime.QoS != t.Target.QoS {
+	if err != nil || out.Runtime.Image != t.Target.Image || out.Runtime.Sandbox != s.sandbox || out.Runtime.QoS != t.Target.QoS || out.Runtime.SystemdCgroup != t.Target.SystemdCgroup {
 		return installation{}, errRelease
 	}
 	out.Proof = r
