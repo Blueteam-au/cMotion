@@ -1,0 +1,193 @@
+// Command cmotion-decision serializes experimental native workload handoffs.
+// A single trusted driver presents observations. This command owns durable
+// decisions and checks evidence continuity, with no Kubernetes credentials.
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+
+	"github.com/Blueteam-au/cMotion/internal/migration"
+)
+
+type owner struct {
+	Task                             task
+	Service                          service
+	Kind, SubjectUID, Storage, RunID string
+	Writes                           int64
+}
+type ledger struct {
+	Namespace   string
+	Owners      map[string]owner
+	Seen        map[string]bool
+	Current     json.RawMessage
+	Evacuations []evacuation `json:",omitempty"`
+}
+
+func pin(old, next json.RawMessage) error {
+	var a, b map[string]json.RawMessage
+	if json.Unmarshal(old, &a) != nil || json.Unmarshal(next, &b) != nil {
+		return errors.New("invalid evidence")
+	}
+	for k, v := range a {
+		switch k {
+		case "phase", "durationMs", "candidate", "rounds", "diskCopies", "dumpMs":
+			continue
+		}
+		if !bytes.Equal(v, b[k]) {
+			return fmt.Errorf("recorded evidence changed: %s", k)
+		}
+	}
+	for _, key := range []string{"rounds", "diskCopies"} {
+		if a[key] == nil {
+			continue
+		}
+		var first, last []json.RawMessage
+		if json.Unmarshal(a[key], &first) != nil || json.Unmarshal(b[key], &last) != nil || len(first) > len(last) {
+			return errors.New("missing transfer receipts")
+		}
+		for i, v := range first {
+			if !bytes.Equal(v, last[i]) {
+				return errors.New("prior receipt changed")
+			}
+		}
+	}
+	return nil
+}
+
+func (l *ledger) record(next json.RawMessage) error {
+	var n, s state
+	if err := json.Unmarshal(next, &n); err != nil {
+		return err
+	}
+	if l.Current != nil {
+		if err := json.Unmarshal(l.Current, &s); err != nil {
+			return err
+		}
+		if l.Namespace != n.Namespace || l.Owners == nil || !l.Seen[s.Tx] {
+			return errors.New("different namespace or incomplete journal")
+		}
+	}
+	previous, exists := l.Owners[n.App]
+	if s.Phase == "Committed" || s.Phase == "RolledBack" || l.Current == nil {
+		if err := n.start(); err != nil {
+			return err
+		}
+		if l.Seen[n.Tx] {
+			return errors.New("reused transaction")
+		}
+		if exists && (previous.Task != n.Source || previous.Service != n.Service || previous.Kind != n.Kind ||
+			previous.Storage != n.Storage || n.Kind != "Pod" && previous.SubjectUID != n.SubjectUID) {
+			return errors.New("recorded owner, workload or Service changed")
+		}
+		if l.Current == nil {
+			l.Namespace = n.Namespace
+			l.Owners = map[string]owner{}
+			l.Seen = map[string]bool{}
+		}
+		l.Seen[n.Tx] = true
+	} else {
+		if err := s.advance(n); err != nil {
+			return err
+		}
+		if err := pin(l.Current, next); err != nil {
+			return err
+		}
+	}
+	if exists && n.Phase == "Freezing" && (previous.RunID != n.Before.RunID || previous.Writes > n.Before.Count) {
+		return errors.New("process or write history changed between moves")
+	}
+	if e := l.active(); e != nil {
+		if err := e.advance(n); err != nil {
+			return err
+		}
+	}
+	if n.Phase == "Committed" || n.Phase == "RolledBack" {
+		current := n.Source
+		if n.Phase == "Committed" {
+			current = n.Destination
+		}
+		l.Owners[n.App] = owner{current, n.Service, n.Kind, n.SubjectUID, n.Storage, n.Before.RunID, n.Resumed.Count}
+	}
+	l.Current = next
+	return nil
+}
+
+func run(args []string, in io.Reader, out io.Writer) error {
+	if !(len(args) == 2 && (args[0] == "record" || args[0] == "evacuate") || len(args) == 3 && args[0] == "recover" && txID.MatchString(args[2])) ||
+		!filepath.IsAbs(args[1]) {
+		return errors.New("expected record DIR, evacuate DIR or recover DIR TRANSACTION")
+	}
+	dir := args[1]
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	if info, err := os.Lstat(dir); err != nil || !info.IsDir() || info.Mode().Perm() != 0700 {
+		return errors.New("expected private journal directory")
+	}
+	lock, err := migration.LockController(dir)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	path := filepath.Join(dir, "ownership.json")
+	var l ledger
+	data, err := os.ReadFile(path)
+	if err == nil {
+		if err = json.Unmarshal(data, &l); err != nil || len(l.Current) == 0 || l.Namespace == "" {
+			return errors.New("invalid ownership journal")
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	if args[0] == "recover" {
+		var current state
+		if err = json.Unmarshal(l.Current, &current); err != nil || current.Tx != args[2] || !l.Seen[current.Tx] || l.Namespace != current.Namespace {
+			return errors.New("no matching recovery decision")
+		}
+		action, err := current.recovery()
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(out).Encode(map[string]any{"action": action, "journal": l.Current})
+	}
+	const max = 1 << 20
+	data, err = io.ReadAll(io.LimitReader(in, max+1))
+	if err != nil || len(data) > max {
+		return errors.New("invalid journal size")
+	}
+	if args[0] == "evacuate" {
+		var req observation
+		if err := json.Unmarshal(data, &req); err != nil {
+			return err
+		}
+		e, err := l.observe(req)
+		if err != nil {
+			return err
+		}
+		if err := migration.SaveJournal(path, l); err != nil {
+			return err
+		}
+		return json.NewEncoder(out).Encode(e)
+	}
+	var raw bytes.Buffer
+	if err = json.Compact(&raw, data); err != nil {
+		return err
+	}
+	if err = l.record(raw.Bytes()); err != nil {
+		return err
+	}
+	return migration.SaveJournal(path, l)
+}
+
+func main() {
+	if err := run(os.Args[1:], os.Stdin, os.Stdout); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}

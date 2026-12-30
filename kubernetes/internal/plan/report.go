@@ -1,0 +1,371 @@
+package plan
+
+import (
+	"fmt"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// Identity pins the object observed. Resource versions across different
+// kinds are not a transaction. Re-read every fence at any future cutover.
+type Identity struct {
+	Kind      string `json:"kind"`
+	Namespace string `json:"namespace,omitempty"`
+	Name      string `json:"name"`
+	UID       string `json:"uid"`
+	Version   string `json:"resourceVersion"`
+}
+
+func ref(kind string, m meta) Identity {
+	return Identity{kind, m.Namespace, m.Name, m.UID, m.ResourceVersion}
+}
+
+type Report struct {
+	Evacuation     *Evacuation       `json:"evacuation,omitempty"`
+	DriverCapacity []DriverCapacity  `json:"driverCapacity,omitempty"`
+	Capacity       []Capacity        `json:"capacity,omitempty"`
+	Scope          string            `json:"scope"`
+	Subject        Identity          `json:"subject"`
+	Destination    Identity          `json:"destination"`
+	Allocatable    map[string]string `json:"destinationAllocatable"`
+	Executable     bool              `json:"executable"`
+	Requirements   []string          `json:"requirements"`
+	Blockers       []string          `json:"blockers,omitempty"`
+	Pods           []PodPlan         `json:"pods"`
+}
+
+// InventoryClear describes one cordoned, all-namespace observation. It is
+// never permission to terminate a worker. DaemonSets can still be serving.
+type Evacuation struct {
+	WholeNode      bool       `json:"wholeNode"`
+	Cordoned       bool       `json:"cordoned"`
+	Remaining      []Identity `json:"remaining"`
+	Retained       []Identity `json:"retainedDaemonSets"`
+	Terminal       []Identity `json:"terminal"`
+	InventoryClear bool       `json:"inventoryClear"`
+}
+
+func (i inventory) evacuation(name string, rows []PodPlan) *Evacuation {
+	n := i.nodes[name]
+	e := &Evacuation{WholeNode: i.AllNamespaces, Cordoned: n.Spec.Unschedulable, Remaining: []Identity{}, Retained: []Identity{}, Terminal: []Identity{}}
+	for _, p := range rows {
+		switch {
+		case p.Strategy == "terminal" && len(p.Blockers) == 0:
+			e.Terminal = append(e.Terminal, p.Identity)
+		case p.Strategy == "retain-daemonset" && len(p.Blockers) == 0:
+			e.Retained = append(e.Retained, p.Identity)
+		default:
+			e.Remaining = append(e.Remaining, p.Identity)
+		}
+	}
+	e.InventoryClear = e.WholeNode && e.Cordoned && ready(n.Status.Conditions) && n.Metadata.DeletionTimestamp == "" && len(e.Remaining) == 0
+	return e
+}
+
+type Budget struct {
+	Identity
+	DisruptionsAllowed int  `json:"disruptionsAllowed"`
+	Current            bool `json:"current"`
+}
+type PodPlan struct {
+	FromUID  string `json:"fromUID,omitempty"`
+	Revision string `json:"revision,omitempty"`
+	Identity
+	From     string            `json:"from"`
+	Strategy string            `json:"strategy"`
+	Owners   []Identity        `json:"owners,omitempty"`
+	Ordinal  *int              `json:"ordinal,omitempty"`
+	Services []Identity        `json:"services,omitempty"`
+	Budgets  []Budget          `json:"budgets,omitempty"`
+	Volumes  []VolumePlan      `json:"volumes,omitempty"`
+	Requests map[string]string `json:"requests,omitempty"`
+	Limits   map[string]string `json:"limits,omitempty"`
+	Blockers []string          `json:"blockers,omitempty"`
+}
+
+func (r *PodPlan) block(s string) {
+	if !slices.Contains(r.Blockers, s) {
+		r.Blockers = append(r.Blockers, s)
+	}
+}
+
+func (i inventory) report(selected []pod, kind, name string) (Report, error) {
+	dst := i.nodes[i.To]
+	r := Report{Scope: i.Namespace, Destination: ref("Node", dst.Metadata), Allocatable: dst.Status.Allocatable, Pods: []PodPlan{},
+		Requirements: []string{
+			"inspection only, with no runtime or storage handoff authorized",
+			"revalidate identities, scheduler capacity, placement, admission and disruption budgets before each move",
+			"prove source fencing, execution continuity, replacement readiness and traffic handoff",
+		},
+	}
+	if i.AllNamespaces {
+		r.Scope = "all namespaces"
+	}
+	switch kind {
+	case "node":
+		r.Subject = ref("Node", i.nodes[name].Metadata)
+		if !i.AllNamespaces {
+			r.Requirements = append(r.Requirements, "other namespaces on this node were excluded")
+		}
+		r.Requirements = append(r.Requirements, "cordon and re-inventory the entire node before and after serial moves")
+	case "pod":
+		if len(selected) == 1 {
+			r.Subject = ref("Pod", selected[0].Metadata)
+		}
+	default:
+		ws, k := i.deployments, "Deployment"
+		if kind == "statefulset" {
+			ws, k = i.sets, "StatefulSet"
+		}
+		w := lookup(ws, i.Namespace, name)
+		r.Subject = ref(k, w.Metadata)
+		if w.Spec.Replicas != len(selected) || !stable(w) {
+			r.Blockers = append(r.Blockers, "controller replica count or revision is unsettled")
+		}
+	}
+	if r.Subject.UID == "" {
+		return Report{}, fmt.Errorf("missing identity for %s", i.Resource)
+	}
+	if len(selected) == 0 && kind != "node" {
+		r.Blockers = append(r.Blockers, "no Pods in scope")
+	}
+	for _, p := range selected {
+		v := i.assess(p)
+		r.Pods = append(r.Pods, v)
+		if len(v.Blockers) > 0 {
+			r.Blockers = append(r.Blockers, fmt.Sprintf("%s/%s has blockers", v.Namespace, v.Name))
+		}
+	}
+	i.capacity(&r, selected)
+	i.driverCapacity(&r)
+	slices.SortFunc(r.Pods, func(a, b PodPlan) int { return strings.Compare(a.Namespace+"/"+a.Name, b.Namespace+"/"+b.Name) })
+	if kind == "node" {
+		r.Evacuation = i.evacuation(name, r.Pods)
+	}
+	slices.Sort(r.Blockers)
+	return r, nil
+}
+
+var pinnedImage = regexp.MustCompile(`@sha256:[a-f0-9]{64}$`)
+
+func (i inventory) assess(p pod) PodPlan {
+	m, s := p.Metadata, p.Spec
+	r := PodPlan{Identity: ref("Pod", m), From: s.NodeName, FromUID: i.nodes[s.NodeName].Metadata.UID, Strategy: "replace-standalone"}
+	if m.UID == "" || m.ResourceVersion == "" || m.DeletionTimestamp != "" || len(m.Finalizers) > 0 {
+		r.block("missing identity, deletion in progress or finalizers")
+	}
+	if _, mirror := m.Annotations["kubernetes.io/config.mirror"]; mirror {
+		r.Strategy = "retain-mirror"
+		r.block("static Pod is managed by kubelet")
+		return r
+	}
+	if p.Status.Phase == "Succeeded" || p.Status.Phase == "Failed" {
+		r.Strategy = "terminal"
+		return r
+	}
+	i.ownership(p, &r)
+	if r.Strategy == "retain-daemonset" {
+		return r
+	}
+	if p.Status.Phase != "Running" || p.Status.PodIP == "" || !ready(p.Status.Conditions) {
+		r.block("Pod is not running and ready with an address")
+	}
+	if s.HostNetwork || s.HostIPC || s.HostPID || s.ShareProcessNamespace {
+		r.block("host or shared namespaces")
+	}
+	if s.SetHostnameAsFQDN {
+		r.block("fully qualified hostnames require additional sandbox identity checks")
+	}
+	if s.SchedulerName != "" && s.SchedulerName != "default-scheduler" || len(s.SchedulingGates) > 0 {
+		r.block("custom scheduler or Pod gates")
+	}
+	if len(s.ReadinessGates) > 0 {
+		const verified = "cmotion.blueteam.au/Verified"
+		if len(s.ReadinessGates) != 1 || s.RuntimeClassName != "cmotion" || s.ReadinessGates[0].ConditionType != verified ||
+			!slices.Contains(p.Status.Conditions, condition{verified, "True"}) {
+			r.block("unknown or unsatisfied readiness gate")
+		}
+	}
+	if s.RuntimeClassName != "" {
+		r.block("existing RuntimeClass requires a qualified runtime adapter")
+	}
+	if len(s.Containers) != 1 || len(s.InitContainers)+len(s.EphemeralContainers) > 0 || len(p.Status.ContainerStatuses) != 1 {
+		r.block("requires a single container without init, sidecar or ephemeral containers")
+	} else {
+		c, st := s.Containers[0], p.Status.ContainerStatuses[0]
+		r.Requests, r.Limits = c.Resources.Requests, c.Resources.Limits
+		if !pinnedImage.MatchString(c.Image) {
+			r.block("image must be pinned by digest")
+		}
+		security := c.SecurityContext
+		user := security.RunAsUser
+		if user == nil {
+			user = s.SecurityContext.RunAsUser
+		}
+		group := security.RunAsGroup
+		if group == nil {
+			group = s.SecurityContext.RunAsGroup
+		}
+		if user == nil || *user <= 0 || group == nil || *group <= 0 || !security.ReadOnlyRootFilesystem || security.AllowPrivilegeEscalation == nil ||
+			*security.AllowPrivilegeEscalation || len(security.Capabilities.Add) > 0 || !slices.Contains(security.Capabilities.Drop, "ALL") {
+			r.block("runtime lab requires a non-root UID and GID, read-only image, no capabilities and no privilege escalation")
+		}
+		if !st.Ready || st.Name != c.Name || st.State.Running == nil || st.RestartCount != 0 || !strings.HasPrefix(st.ContainerID, "containerd://") || st.ImageID == "" {
+			r.block("container identity, restart history or readiness is incompatible")
+		}
+		if c.Stdin || c.TTY || c.SecurityContext.Privileged || c.LivenessProbe != nil || c.ReadinessProbe != nil || c.StartupProbe != nil || c.Lifecycle != nil {
+			r.block("terminal, privileged container or lifecycle can interfere with fencing")
+		}
+		for _, port := range c.Ports {
+			if port.HostPort != 0 {
+				r.block("host port requires an external traffic handoff")
+			}
+		}
+		if len(c.VolumeDevices) > 0 {
+			r.block("raw block devices are unsupported")
+		}
+		for _, mount := range c.VolumeMounts {
+			if mount.SubPath != "" || mount.SubPathExpr != "" {
+				r.block("subPath mount needs explicit remapping")
+			}
+		}
+	}
+	i.placement(p, &r)
+	for _, svc := range i.services {
+		if svc.Metadata.Namespace == m.Namespace && len(svc.Spec.Selector) > 0 && matches(&selector{MatchLabels: svc.Spec.Selector}, m.Labels) {
+			r.Services = append(r.Services, ref("Service", svc.Metadata))
+			if svc.Spec.PublishNotReadyAddresses {
+				r.block("Service publishes unready addresses: " + svc.Metadata.Name)
+			}
+		}
+	}
+	for _, b := range i.pdbs {
+		if b.Metadata.Namespace != m.Namespace || !matches(b.Spec.Selector, m.Labels) {
+			continue
+		}
+		current := b.Metadata.UID != "" && b.Metadata.DeletionTimestamp == "" && b.Metadata.Generation == b.Status.ObservedGeneration
+		r.Budgets = append(r.Budgets, Budget{ref("PodDisruptionBudget", b.Metadata), b.Status.DisruptionsAllowed, current})
+		if !current || b.Status.DisruptionsAllowed < 1 {
+			r.block("disruption budget stale or exhausted: " + b.Metadata.Name)
+		}
+	}
+	if len(r.Budgets) > 1 {
+		r.block("overlapping disruption budgets")
+	}
+	for _, v := range s.Volumes {
+		if v.PersistentVolumeClaim == nil {
+			r.block("non-PVC volume needs a separate restore contract: " + v.Name)
+			continue
+		}
+		st := i.volume(p, v)
+		r.Volumes = append(r.Volumes, st)
+		if len(st.Blockers) > 0 {
+			r.block("storage fence required: " + v.PersistentVolumeClaim.ClaimName)
+		}
+	}
+	return r
+}
+
+func lookup(ws []workload, ns, name string) workload {
+	for _, w := range ws {
+		if w.Metadata.Name == name && w.Metadata.Namespace == ns {
+			return w
+		}
+	}
+	return workload{}
+}
+func stable(w workload) bool {
+	s := w.Status
+	return w.Metadata.UID != "" && w.Metadata.DeletionTimestamp == "" && s.ObservedGeneration == w.Metadata.Generation &&
+		s.Replicas == w.Spec.Replicas && s.ReadyReplicas == w.Spec.Replicas && s.AvailableReplicas == w.Spec.Replicas
+}
+func (i inventory) ownership(p pod, r *PodPlan) {
+	m := p.Metadata
+	if len(m.OwnerReferences) == 0 {
+		if p.Spec.RestartPolicy != "Never" {
+			r.block("standalone Pod may restart on the source")
+		}
+		return
+	}
+	if len(m.OwnerReferences) != 1 || !m.OwnerReferences[0].Controller {
+		r.block("ambiguous Pod ownership")
+		return
+	}
+	o := m.OwnerReferences[0]
+	if o.Kind == "DaemonSet" && o.APIVersion == "apps/v1" && o.UID != "" {
+		w := lookup(i.daemons, m.Namespace, o.Name)
+		r.Owners = append(r.Owners, ref(o.Kind, w.Metadata))
+		if w.Metadata.UID != o.UID || w.Metadata.DeletionTimestamp != "" || !matches(w.Spec.Selector, m.Labels) {
+			r.Strategy = "unresolved-daemonset"
+			r.block("unverified DaemonSet owner")
+			return
+		}
+		r.Strategy = "retain-daemonset"
+		return
+	}
+	add := func(o owner, ws []workload) workload {
+		w := lookup(ws, m.Namespace, o.Name)
+		r.Owners = append(r.Owners, ref(o.Kind, w.Metadata))
+		if o.APIVersion != "apps/v1" || o.UID == "" || o.UID != w.Metadata.UID || !stable(w) || !matches(w.Spec.Selector, m.Labels) {
+			r.block(o.Kind + " ownership, selector or generation is stale")
+		}
+		return w
+	}
+	switch o.Kind {
+	case "ReplicaSet":
+		r.Strategy = "deployment-eviction"
+		r.Revision = m.Labels["pod-template-hash"]
+		rs := add(o, i.replicas)
+		if r.Revision == "" || rs.Metadata.Labels["pod-template-hash"] != r.Revision {
+			r.block("Deployment Pod template hash is unverified")
+		}
+		refs := rs.Metadata.OwnerReferences
+		if len(refs) != 1 || !refs[0].Controller || refs[0].Kind != "Deployment" {
+			r.block("ReplicaSet requires an unambiguous Deployment owner")
+			return
+		}
+		w := add(refs[0], i.deployments)
+		if w.Spec.Paused || w.Status.UpdatedReplicas != w.Spec.Replicas || rs.Spec.Replicas != w.Spec.Replicas {
+			r.block("Deployment rollout in progress")
+		}
+		if w.Spec.Replicas != 1 {
+			r.block("multiple Deployment replicas require individual identity and traffic isolation")
+		}
+	case "StatefulSet":
+		r.Strategy = "statefulset-ordinal-eviction"
+		r.Revision = m.Labels["controller-revision-hash"]
+		w := add(o, i.sets)
+		if w.Spec.Replicas != 1 {
+			r.block("multiple StatefulSet ordinals require independent traffic and volume fences")
+		}
+		if !slices.ContainsFunc(i.services, func(s service) bool {
+			return s.Metadata.Name == w.Spec.ServiceName && s.Metadata.Namespace == m.Namespace && s.Metadata.UID != "" && s.Metadata.DeletionTimestamp == "" && s.Spec.ClusterIP == "None" && len(s.Spec.Selector) > 0 && matches(&selector{MatchLabels: s.Spec.Selector}, m.Labels)
+		}) {
+			r.block("StatefulSet has no verified governing headless Service")
+		}
+		idx, err := strconv.Atoi(strings.TrimPrefix(m.Name, o.Name+"-"))
+		if err != nil || idx < w.Spec.Ordinals.Start || idx >= w.Spec.Ordinals.Start+w.Spec.Replicas || m.Name != o.Name+"-"+strconv.Itoa(idx) ||
+			m.Labels["statefulset.kubernetes.io/pod-name"] != m.Name || m.Labels["apps.kubernetes.io/pod-index"] != strconv.Itoa(idx) {
+			r.block("StatefulSet ordinal or Pod identity mismatch")
+		} else {
+			r.Ordinal = &idx
+		}
+		if w.Spec.ServiceName == "" || w.Status.CurrentRevision == "" || w.Status.CurrentRevision != w.Status.UpdateRevision || m.Labels["controller-revision-hash"] != w.Status.CurrentRevision {
+			r.block("StatefulSet revision or service identity is unsettled")
+		}
+		for _, t := range w.Spec.VolumeClaimTemplates {
+			if !slices.ContainsFunc(p.Spec.Volumes, func(v volume) bool {
+				return v.Name == t.Metadata.Name && v.PersistentVolumeClaim != nil && v.PersistentVolumeClaim.ClaimName == v.Name+"-"+m.Name
+			}) {
+				r.block("StatefulSet claim template mismatch: " + t.Metadata.Name)
+			}
+		}
+	default:
+		r.block("unsupported controller: " + o.Kind)
+	}
+	if r.Strategy != "replace-standalone" {
+		r.block("requires fail-closed admission of controller replacements and a UID-preconditioned eviction")
+	}
+}

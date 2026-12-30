@@ -34,3 +34,30 @@ func TestLabSyntax(t *testing.T) {
 		}
 	}
 }
+
+func TestInspectionIsSeparateFromExecution(t *testing.T) {
+	for _, args := range []string{
+		"plan pod/cache-0 -n dev --to node-2.local",
+		"plan statefulset/cache -n dev --to b --snapshot-classes --audit-volumes",
+		"plan deployment/cache --namespace=dev --to b",
+		"evacuate node/worker-a.local --all-namespaces --dry-run --to b",
+	} {
+		o, err := parse(strings.Fields(args))
+		if err != nil || o.inspect == nil {
+			t.Errorf("%s: %v", args, err)
+		}
+	}
+	for _, args := range []string{
+		"plan pod/x --to worker-b", "plan pod/x -n ns", "plan pod/--all -n ns --to b",
+		"plan node/a -n ns --all-namespaces --to b", "plan pod/a --all-namespaces --to b",
+		"plan node/a --all-namespaces --to a", "plan node/a --to b --all-namespaces extra",
+		"plan node/a --to b --all-namespaces --journal path", "plan pod/a -n ns --to b --include-volumes",
+		"plan node/../../ --to b -n ns", "plan pod/a -n ns --to --all", "evacuate node/a -n ns --to b",
+		"evacuate a --all-namespaces", "check foo --snapshot-classes", "move deployment/web --to b",
+		"move pod/ledger -n cmotion-lab --journal /tmp/test --audit-volumes",
+	} {
+		if _, err := parse(strings.Fields(args)); err == nil {
+			t.Errorf("accepted %q", args)
+		}
+	}
+}

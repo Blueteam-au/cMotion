@@ -49,6 +49,8 @@ type Disk struct {
 	Data   []byte
 }
 type Message struct {
+	ImageDigest        string `json:",omitempty"`
+	Descriptors        []byte `json:",omitempty"` // runc stdio metadata for full OCI checkpoints
 	Database           []byte
 	DatabaseDigest     string
 	Disk               Disk

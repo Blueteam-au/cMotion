@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/kube"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/native"
+	"github.com/Blueteam-au/cMotion/kubernetes/internal/plan"
 )
 
 type options struct {
@@ -22,26 +24,35 @@ type options struct {
 	timeout time.Duration
 	journal string
 	volumes bool
+	inspect *plan.Options
 }
 
 func parse(args []string) (options, error) {
 	var o options
+	var all, snapshots, audit bool
 	f := flag.NewFlagSet("kubectl cmotion", flag.ContinueOnError)
 	f.Usage = func() {
 		fmt.Fprintln(f.Output(), `kubectl cmotion check WORKLOAD [--to NODE] [options]
 kubectl cmotion move WORKLOAD [--to NODE] [options]
 kubectl cmotion evacuate SOURCE [--to NODE] [options]
+kubectl cmotion plan pod/NAME|deployment/NAME|statefulset/NAME -n NS --to NODE
+kubectl cmotion plan node/NAME (-n NS | --all-namespaces) --to NODE
+kubectl cmotion evacuate node/NAME --dry-run --all-namespaces --to NODE
 
+Plans inspect live Kubernetes resources and cannot authorize a move.
 Experimental seed/check/move/recover pod/NAME -n cmotion-lab --journal DIR [--to NODE]. Evacuation runs all checks first.
 Use kubectl get motionworkloads,migrations -n cmotion-system for status.`)
 		f.PrintDefaults()
 	}
 	f.StringVar(&o.journal, "journal", "", "private controller directory for native Pod experiments")
+	f.BoolVar(&all, "all-namespaces", false, "include all namespaces in a node plan")
+	f.BoolVar(&snapshots, "snapshot-classes", false, "also list matching CSI snapshot classes in a plan")
+	f.BoolVar(&audit, "audit-volumes", false, "list cluster PVs to detect duplicate CSI volume handles")
 	f.BoolVar(&o.volumes, "include-volumes", false, "include the two dedicated local lab PVCs")
 	f.StringVar(&o.client.Kubeconfig, "kubeconfig", "", "kubeconfig path (defaults to kubectl configuration)")
 	f.StringVar(&o.client.Context, "context", "", "kubeconfig context")
-	f.StringVar(&o.client.Namespace, "namespace", "cmotion-system", "operator namespace")
-	f.StringVar(&o.client.Namespace, "n", "cmotion-system", "operator namespace (short form)")
+	f.StringVar(&o.client.Namespace, "namespace", "cmotion-system", "operator namespace or explicit scope of a plan")
+	f.StringVar(&o.client.Namespace, "n", "cmotion-system", "namespace (short form)")
 	f.StringVar(&o.cmd.To, "to", "", "destination host (defaults to other host of a pair)")
 	f.StringVar(&o.cmd.Profile, "profile", "", "ultra-low-latency, balanced, availability or maintenance")
 	f.Int64Var(&o.cmd.MaxPauseMS, "max-pause-ms", 0, "tighten the estimated pause ceiling for checks and moves")
@@ -52,7 +63,7 @@ Use kubectl get motionworkloads,migrations -n cmotion-system for status.`)
 		f.Usage()
 		return o, flag.ErrHelp
 	}
-	if len(args) < 2 || (args[0] != "move" && args[0] != "check" && args[0] != "evacuate" && args[0] != "seed" && args[0] != "recover") {
+	if len(args) < 2 || (args[0] != "plan" && args[0] != "move" && args[0] != "check" && args[0] != "evacuate" && args[0] != "seed" && args[0] != "recover") {
 		return o, errors.New("expected check WORKLOAD, move WORKLOAD or evacuate SOURCE (see --help)")
 	}
 	o.cmd.Action, o.cmd.Name = args[0], args[1]
@@ -62,13 +73,33 @@ Use kubectl get motionworkloads,migrations -n cmotion-system for status.`)
 	// Empty shell substitutions must not select an unintended cluster or
 	// destination, or silently drop an explicit pause budget.
 	var invalid string
+	explicitNS := false
 	f.Visit(func(opt *flag.Flag) {
+		if opt.Name == "namespace" || opt.Name == "n" {
+			explicitNS = true
+		}
 		if opt.Value.String() == "" || opt.Name == "max-pause-ms" && (o.cmd.MaxPauseMS < 1 || o.cmd.MaxPauseMS > 999) {
 			invalid = opt.Name
 		}
 	})
 	if invalid != "" {
 		return o, fmt.Errorf("invalid value for --%s", invalid)
+	}
+	if o.cmd.Action == "plan" || o.cmd.Action == "evacuate" && strings.HasPrefix(o.cmd.Name, "node/") {
+		if o.cmd.Action == "evacuate" && !o.cmd.DryRun {
+			return o, errors.New("native node evacuation is inspection only, specify --dry-run")
+		}
+		if f.NArg() != 0 || o.timeout <= 0 || o.volumes || o.journal != "" || !o.cmd.Wait || o.cmd.Profile != "" || o.cmd.MaxPauseMS != 0 {
+			return o, errors.New("unexpected plan argument or execution option")
+		}
+		o.inspect = &plan.Options{Resource: o.cmd.Name, To: o.cmd.To, AllNamespaces: all, Snapshots: snapshots, AuditVolumes: audit}
+		if explicitNS {
+			o.inspect.Namespace = o.client.Namespace
+		}
+		return o, o.inspect.Validate()
+	}
+	if all || snapshots || audit {
+		return o, errors.New("use inventory options only with plan or a native evacuation dry-run")
 	}
 	pod := strings.HasPrefix(o.cmd.Name, "pod/")
 	if o.volumes && !pod {
@@ -100,7 +131,13 @@ func main() {
 		defer stop()
 		ctx, cancel := context.WithTimeout(ctx, o.timeout)
 		defer cancel()
-		if strings.HasPrefix(o.cmd.Name, "pod/") {
+		if o.inspect != nil {
+			var result plan.Report
+			result, err = plan.Inspect(ctx, o.client, *o.inspect)
+			if err == nil {
+				err = json.NewEncoder(os.Stdout).Encode(result)
+			}
+		} else if strings.HasPrefix(o.cmd.Name, "pod/") {
 			err = native.Run(ctx, o.client, o.cmd, o.journal, o.volumes, os.Stdout)
 		} else {
 			err = o.cmd.Run(ctx, o.client, os.Stdout)

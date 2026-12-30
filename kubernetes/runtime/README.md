@@ -1,0 +1,88 @@
+# Native workload inspection and PID 1 restore
+
+Two paths are available on this branch. The plugin can inspect an existing Kubernetes workload using read-only API calls. The [disposable lab](#run-the-experiment) can also move real processes with the help of a destination RuntimeClass. Execution is restricted to isolated test fixtures. The host operator and [supervised ledger experiment](../native/README.md) have separate protocols and permissions.
+
+## Inspect an existing workload
+
+Build the plugin with Go 1.25 or later. Use a trusted kubectl and kubeconfig. Review the current context before reading an inventory.
+
+```sh
+make kubernetes
+export PATH="$PWD/bin:$PATH"
+kubectl config current-context
+kubectl cmotion plan pod/postgres-0 -n sales --to worker-02
+kubectl cmotion plan deployment/api -n sales --to worker-02
+kubectl cmotion plan statefulset/postgres -n sales --to worker-02 --snapshot-classes --audit-volumes
+kubectl cmotion plan node/worker-01 -n sales --to worker-02
+kubectl cmotion evacuate node/worker-01 --to worker-02 --all-namespaces --dry-run
+```
+
+A namespace flag gives a subset of the node. Use `--all-namespaces` for a whole-node inventory. The bare `evacuate worker-01` syntax still targets registered Docker workloads. A native `node/` request without `--dry-run` fails before any operation. Existing `move pod/` commands still require the supervised lab's journal and namespace.
+
+The JSON fixes the observed subject, workers, controllers, Pod UIDs, matching Services and budgets, replica revisions, claim bindings and attachment state. It omits Pod manifests, environment values, credentials and CSI handles. A zero exit means the inventory was read. **Every report has `executable: false`.** Inspect `requirements`, `blockers`, and the per-Pod and per-volume results. A successful list cannot reserve scheduler capacity, an eviction slot, a provider lease or an uninterrupted client path. Independent API reads can race a rollout. A missing object or denied API request can fail the entire inventory.
+
+For a node plan, `evacuation.remaining` lists each unresolved Pod UID. The report separates verified DaemonSet members and finished Pods with intact identities and no pending cleanup. `inventoryClear` requires a cordoned, Ready, non-deleting worker, all namespaces and an empty remaining list. This describes the observed Pod list only. DaemonSets may still serve clients. Check mounts, attachments, out-of-band writers and any newly bound Pods before maintenance. The flag never grants permission to terminate an instance.
+
+Use existing read credentials or grant only the following verbs as needed. The operator manifests do not grant these permissions.
+
+| Scope | Verbs | Resources |
+| --- | --- | --- |
+| Selected namespace or all namespaces for node inventory | list | Pods, Services, policy/v1 PodDisruptionBudgets |
+| Controller resolution | list | apps/v1 ReplicaSets and Deployments, StatefulSets or DaemonSets as needed |
+| Worker compatibility | get | Nodes |
+| Claims | list in scope, get cluster-wide | PVCs, then the referenced PVs |
+| CSI inspection | list | CSIDrivers, CSINodes and VolumeAttachments |
+| Optional volume audit | list | PersistentVolumes instead of individual gets when using `--audit-volumes` |
+| Optional snapshot discovery | list | VolumeSnapshotClasses only with `--snapshot-classes` and CSI volumes |
+
+CPU and memory figures are in cores and bytes. Read `capacity` as lower bounds from visible requests, including Pod overhead. A namespaced inventory omits other tenants. `driverCapacity` compares known incoming PVs, visible resident volumes and attachments against the [CSINode volume limit](https://kubernetes.io/docs/reference/kubernetes-api/storage/csi-node-v1/). The audit compares [driver and volume handle](https://kubernetes.io/docs/concepts/storage/volumes/#csi) pairs across PVs. Two distinct handles can still alias one backend directory. Provider verification remains necessary.
+
+Kubernetes list permissions expose entire resources to the identity even when the output omits fields. Keep reports private. No Secret reads, Pod exec, status edits, scheduling, eviction, cordon or storage mutations are used by the planner.
+
+## Run the experiment
+
+Use a trusted Docker engine on a dedicated disposable machine, Go 1.25+, kubectl, Python 3.11+, Bash, curl, shasum and outbound registry access. The companion checkout must include `tests/runtime` from the matching feature branch. Use a new absolute output path for each run.
+
+```sh
+make check native-runtime NATIVE_ARCH=arm64
+CMOTION_SRC="$PWD" CSI=0 ../cMotion-testing/tests/runtime/local.sh /tmp/cmotion-pid1
+CMOTION_SRC="$PWD" CSI=0 PEERS=1 ../cMotion-testing/tests/runtime/local.sh /tmp/cmotion-paired
+CMOTION_SRC="$PWD" CSI=0 LOCAL_PVC=1 ../cMotion-testing/tests/runtime/local.sh /tmp/cmotion-local
+CMOTION_SRC="$PWD" CSI=1 ACCESS_MODE=ReadWriteOncePod ../cMotion-testing/tests/runtime/local.sh /tmp/cmotion-csi
+CMOTION_SRC="$PWD" CSI=1 DYNAMIC=1 ../cMotion-testing/tests/runtime/local.sh /tmp/cmotion-snapshot
+```
+
+The default storage test uses a static NFS CSI PV. Set `ACCESS_MODE=ReadWriteMany` to exercise a shared mode with the same one-client fence. The dynamic option installs additional CSI controllers and snapshot CRDs only inside the disposable cluster. The snapshot and clone checks run after migration with the writer retired. Set `ROUNDS=2` to repeat all outward moves and return evacuations. With `CSI=0 PEERS=1`, each controller has a [separately routed second replica](architecture.md#selecting-one-of-two-replicas) that must stay live during the handoff. Run these tests one at a time.
+
+Use `NATIVE_ARCH=amd64` for an x86-64 cross-build. The runner builds for the Docker host automatically. It creates its own loopback kubeconfig, two privileged K3s containers and a private Docker network. The optional NFS server serves only synthetic data. The runner deletes the cluster and its private checkpoint workspace on exit, including on test failure. It retains reports, events on failure and timings in the output directory. Keep encrypted local storage available for the temporary files.
+
+The privileged workers, test webhook and trusted checkpoint inputs have a node-level trust boundary. No user workloads, credentials or other tenants belong in the lab. The test servers accept plaintext private traffic. Do not expose them outside the isolated network. The test coordinator has administrator privileges through Docker and the ephemeral kubeconfig. The restored application has no service account token, extra capabilities or writable image layer. Do not install the adapter as a default runtime or copy the admission fixture into an existing cluster.
+
+### Crossing independent kernels
+
+On an ARM64 host with QEMU, hardware virtualization, OpenSSH and cpio, the companion runner can boot a pair of [virtual machines](https://www.qemu.org/docs/master/system/arm/virt.html). It uses Docker to package the guest filesystem and stream pinned images. Each guest gets a new 2 GiB sparse disk and 2,304 MiB RAM. Allow space for the builder cache, worker images and temporary reports. Use only a trusted dedicated lab.
+
+```sh
+CMOTION_SRC="$PWD" ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-memory
+CMOTION_SRC="$PWD" LOCAL_PVC=1 ROUNDS=2 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-local
+CMOTION_SRC="$PWD" PEERS=1 LOCAL_PVC=1 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-paired
+```
+
+Only the private guest boot path may initialize a guest disk. Never invoke `vm-init` directly. The wrapper launches both machines, checks their distinct boot IDs and tears them down on exit. The two VMs share host hardware. Testing different CPUs, independent physical networks and storage-provider partitions remains necessary.
+
+The application build creates `bin/native-runtime/kubectl-cmotion`, `cmotion-decision` and Linux binaries for the runtime, admission and replication experiments. The runner builds its own matching copies. It installs only the additional runtime handler and leaves the normal runc handler available. No manual changes to Docker Desktop, a workstation kubeconfig or an existing K3s server are required.
+
+Read the [design and compatibility matrix](architecture.md) and [validation report](validation.md) for the exact scope.
+
+## Troubleshooting
+
+| Observation | Action |
+| --- | --- |
+| The plan cannot list a resource | Check the verb, API group, namespace and context. Omit snapshot discovery on a cluster without the snapshot CRDs |
+| The runtime cannot create the workload | Check the K3s containerd v3 template, actual bundle directory, shim arguments, digest pin, OCI fingerprint, reservation and Pod UID. A rejected create consumes its ticket |
+| CRIU reports a tar option error | Verify that the worker uses GNU tar with support for CRIU tmpfs images |
+| A worker rejects tracking dirty pages | The test sends verified blocks from complete dumps. Do not claim kernel pre-dump support from a successful full checkpoint |
+| The CSI Pod cannot propagate mounts | Verify the disposable worker's private kubelet mount is shared. Do not change the workstation mount table |
+| Restore cannot reopen a file | Compare the mount, client ACL, export identity mapping, file owner, write access, checksum and offset. Never open both workers for concurrent writes |
+| A budget denies eviction | Keep the original writer fenced until the source UID, absence of a serving candidate and unchanged data are verified. Never use force deletion |
+| The controller lost a response | Treat the result as unknown. A repeat of the last API call may create a second owner. Use the recorded decision and the proven recovery boundaries only |

@@ -1,0 +1,90 @@
+# Live Kubernetes PID 1 validation
+
+These are disposable local K3s experiments from 30 December 2026 UTC. A source Pod started with the standard runc handler. Only its replacement required the additional cMotion RuntimeClass. The destination kubelet created a fresh sandbox and a new container through CRI. The application itself was the restored PID 1. This is a limited proof of execution continuity under kubelet management.
+
+Keep the [82 Docker and Compose commits](../validation.md) and [40 supervised ledger commits in 49 attempts](../native/validation.md) separate from these measurements. Those were different workloads, traffic paths, environments and hold definitions. This series used no EC2 instances.
+
+## Environment and scope
+
+Both ARM64 workers ran K3s v1.34.1+k3s1, containerd 2.1.4-k3s2, runc 1.3.1, CRIU 4.3.1 and GNU tar 1.35. Worker A also hosted the API server. The Docker runs shared a 6.10.14 LinuxKit kernel in an 8 GiB VM. A successful `criu check` also emitted a veth creation error and a missing NSID warning under LinuxKit. The runner joined the new CNI sandbox and verified the network namespace in the restored task. No test attempts to restore the original Pod IP.
+
+Each round moved four processes from worker A to B individually, then evacuated B back to A. `solo` was a standalone Redis, `memory` a standalone Memcached, `web` a Redis Deployment and `store` a Redis StatefulSet. The first series used one replica per controller. The paired trials used two. Every trial used the same stock application images. The first Memcached Pod used a tag. Restores required the resolved image digest. The local PV pair backed `solo`. In CSI trials, only `store` used a PVC. Movement totals therefore include storage-free moves in the storage trials.
+
+The sub-second objective remains open. The driver holds an in-flight request at a lab relay, serially checks Kubernetes and runtime observations and waits for endpoint convergence. Managed workloads additionally wait for real eviction and controller-created replacements. The tests intentionally retain all of these delays. They make no availability guarantees for arbitrary clients or workloads.
+
+Across the first ten completed trials, **104 moves committed, 30 intentionally rolled back, and 13 return evacuations completed**. The four moving workloads acknowledged 237,191 verified writes. The stationary siblings in the paired trials acknowledged an additional 23,241. There were zero detected integrity failures. Median total and final hold were 10,486.85 and 6,201.4 ms. None was below one second. Results span successive development builds. They exclude the interrupted experiments described below. The companion checkout contains the sanitized `docs/results/2026-12-30-runtime-{trials,moves}.csv` files.
+
+## Docker worker series
+
+Six completed development trials produced **64 commits, 18 intentional rollbacks and 158,082 verified writes** across eight successful return evacuations. No integrity failures were detected in those trials. The median total migration took 10,939.85 ms and the median final hold took 6,971.8 ms. The longest total was 24,867.2 ms. No commit achieved a hold below one second. These runs predate the evacuation queue journal. The retirement and transfer checks were tightened during this series.
+
+| Trial | Commits | Writes | Median total | Median hold | Max hold | Max client gap | Max latency | Evacuation durations |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Memory only | 8 | 17,468 | 10,269.15 | 5,877 | 8,340.5 | 8,352.299 | 8,332.201 | 45,798.1 |
+| Local PV | 16 | 33,654 | 11,050.8 | 7,103.35 | 12,023.1 | 12,031.251 | 12,010.855 | 60,959.4 and 47,919.8 |
+| Static NFS RWO | 8 | 22,854 | 10,602.7 | 5,290.75 | 12,055.9 | 12,063.996 | 12,042.198 | 51,314.2 |
+| Static NFS RWOP | 8 | 25,252 | 11,967.8 | 6,847 | 16,827.9 | 16,813.255 | 16,792.927 | 65,979.5 |
+| Static NFS RWX | 16 | 38,444 | 11,110 | 7,516.1 | 14,480.4 | 14,498.506 | 14,478.011 | 71,394.9 and 49,837.6 |
+| Dynamic NFS RWO | 8 | 20,410 | 11,376.4 | 6,440.55 | 12,698.9 | 12,699.618 | 12,678.242 | 54,015.6 |
+
+Each run denied one unreserved application start and refused one evacuation with an exhausted budget before moving any Pod. The three deliberate rollbacks per run were a real eviction denial after preflight, a truncated final transfer and controller death with the source frozen. The driver killed 22 controllers and six receiving agents in total. Six controller interruptions are already counted among rollbacks. The other 16 recovered forward in a median 5,354.15 ms, ranging from 1,970.7 to 8,758.5 ms. The median rollback took 1,003.75 ms, ranging from 943 to 4,191.6 ms. There were eight retries before sending application bytes.
+
+Of the 64 commits, four included an incremental local PV copy and ten reused a CSI volume. The dynamic run then retired its writer. Snapshot readiness took 558.6 ms. Provisioning and inspecting the restored PVC took 3,378.5 ms and the direct clone took 2,864.8 ms. The full offline exercise took 13,570.5 ms. The original and both copies had distinct handles and identical closed files. All three replayed 4,440 writes to the expected checksum. Those writes are already included in the dynamic trial.
+
+| Committed transfer bytes | Initial | Second | Frozen final | Sum |
+| --- | ---: | ---: | ---: | ---: |
+| Logical checkpoint | 331,502,162 | 115,308,863 | 164,944,640 | 611,755,665 |
+| Encoded checkpoint | 46,367,668 | 15,265,063 | 22,355,851 | 83,988,582 |
+| Local disk | 1,823,625 | 7,875 | 20,500 | 1,852,000 |
+| Encoded local disk | 2,433,880 | 15,036 | 31,848 | 2,480,764 |
+
+The median final checkpoint payload was 42.08% of the initial payload. The range was 23.45% to 94.37%. The longest client latency at a live pre-copy pause was 883.301 ms. Two-worker baseline CPU varied from 0.2776 to 0.4373 cores. During commits the median was 0.48425 cores and the peak interval average was 0.7526. The median memory delta was +45,957,120 bytes, ranging from −14,774,272 to +98,705,408 bytes.
+
+## Independent kernels and two-replica trials
+
+Three runs used separate Linux 6.12.117+deb13-cloud-arm64 kernels in QEMU 10.2 guests on one ARM64 host. Each guest had two vCPUs, 2,304 MiB RAM, a private ext4 root and a distinct verified boot ID. The first used a previously built copy of the guest filesystem. The wrapper rebuilt the guest files for the other two. CRIU's general check returned success with a missing tun device warning. These trials used the same full-dump and block transfer algorithm. The VM results qualify separate kernels with matching CPUs and runtime versions on one physical host.
+
+| Trial | Commits | Moving writes | Median total | Median hold | Max hold | Max client gap | Max latency | Evacuation durations |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| VM memory | 8 | 13,837 | 7,723.85 | 4,624.2 | 5,922.6 | 5,936.428 | 5,915.482 | 35,035.1 |
+| VM local | 16 | 26,087 | 8,830.4 | 5,838.95 | 8,951.4 | 8,957.544 | 8,932.886 | 38,719.2 and 40,331.2 |
+| Docker paired | 8 | 22,988 | 12,062.35 | 7,790.8 | 13,437.6 | 13,452.347 | 13,430.96 | 47,794.7 |
+| VM paired with local | 8 | 16,197 | 9,210 | 6,223.35 | 7,775.9 | 7,780.504 | 7,760.32 | 41,786.4 |
+
+The three VM runs accounted for 32 commits, including six local volume moves, nine deliberate rollbacks, 11 controller deaths and three receiver deaths. Median rollback was 705.4 ms. Median forward recovery within a move was 4,016.45 ms across six interruptions. Two further recoveries were between evacuation moves. Recovery from a committed local move verified the new owner and selected the next Pod in 978.7 and 958.5 ms. The Docker paired run took 1,060.7 ms at that boundary. Those intervals start at recovery entry and end when the next cordoned inventory and queue position agree. The first VM memory run predated this queue test.
+
+Across VM commits, the checkpoints sent 125,630,466 initial, 24,185,543 second and 45,399,585 final logical bytes. The encoded total was 26,773,880 bytes. The median final-to-initial ratio was 26.07%. Local disk transfers sent 1,860,875 initial, 8,000 second and 22,500 final bytes, or 2,538,976 bytes encoded. The largest pre-copy latency was 572.623 ms. Baseline CPU ranged from 0.1325 to 0.2049 cores. The median commit used 0.5491 cores and the peak interval average was 1.2049. Median memory change was +53,327,872 bytes, ranging from −22,794,240 to +130,519,040. All three runs had zero client dial retries.
+
+The two [paired trials](architecture.md#selecting-one-of-two-replicas) moved one replica per controller with independently routed writes to a live sibling. The Docker siblings verified 13,367 writes, with a maximum gap of 226.005 ms and a maximum latency of 102.868 ms. The VM siblings verified 9,874 writes, with a maximum gap of 59.438 ms and a maximum latency of 29.449 ms. Neither pair required a dial retry. The sibling measurements describe only their own traffic. They cannot substitute for measured interruptions to the migrating processes.
+
+## What counted as a commit
+
+- Kubernetes and containerd identified a new Pod UID, sandbox, container ID, cgroup and shim on the requested worker. The image digest stayed constant. The shim owned the restored process. Its security settings, sandbox namespaces, hostname and stats were checked. A final controlled shutdown had to produce a clean kubelet exit event and logs for Redis.
+- Redis retained its in-memory run ID, and Memcached retained a random nonce written only at initialization. Counters and rolling checksums matched every acknowledgement. The report generator independently reconstructed the checksum history, checked the ownership ledger and verified the worker and Pod UIDs throughout evacuation.
+- A scheduled candidate could report ContainersReady while its custom readiness gate excluded it from serving. Publication needed a durable decision, verified process continuity, a unique ready EndpointSlice and a successful read-only identity probe through the original ClusterIP. Both the old task and the old Pod UID had to be retired.
+- Storage moves checked the open descriptor, exact position, file sizes and hashes of the Redis AOF segments and manifest, and ran `redis-check-aof`. The NFS CSI driver was v4.13.6. The dedicated server allowed one worker IP at a time even for ReadWriteMany. The local experiment transferred only appended bytes between distinct, retained, worker-bound claims.
+- Each client held a persistent TCP connection to the loopback relay. The relay used a fresh Service connection for each write. Failed connects could be retried only before application bytes were sent. Existing direct TCP sessions to a restored server remain unsupported.
+
+## Timing and byte accounting
+
+Times are milliseconds. Total runs from the start of the per-move preflight through verified retirement, including phase persistence and worker observations. Hold starts before asking the client to queue a request for the final checkpoint and ends after the first validated response. It includes any injected interruption at that boundary. Gap is the longest interval between successful client acknowledgements. The clients also sleep about 20 ms between writes. Latency is measured from the queued send to its acknowledgement. The two pre-copy captures can also pause the application. Those interruptions are measured separately and included in the client maxima.
+
+Recovery time starts on entry to recovery or rollback and ends at the first resumed acknowledgement. An interruption before that call, including a deliberately killed receiver, contributes to hold and total. Evacuation runs from the successful attempt to cordon the worker through the final all-namespace inventory. It includes checks of all four workloads. The deliberately refused attempt and uncordon are outside that interval.
+
+The two live passes and the frozen final pass take complete CRIU dumps. The transport reuses matching 16 KiB blocks from the preceding image. Checkpoint bytes count new logical blocks plus standard-stream descriptors. Disk bytes count new file data. Frame bytes count serialized payloads, including metadata and any protocol compression. They describe one logical transfer per accepted layer. They exclude transport headers, a second hop through the coordinator, recovery retransmissions, rejected partial data, and provider-internal I/O. The final-to-initial ratio compares logical checkpoint payloads. It is not a kernel dirty-page rate.
+
+CPU is the sum of both workers' CPU time divided by elapsed time, in cores. The baseline covers about three seconds of normal writes. Docker samples use cgroup CPU usage and memory.current. Guest samples use uptime times the CPU count less idle time, and total RAM less MemAvailable. Memory is the signed change between per-move start and end samples. It can be negative. These are whole-worker observations including the Kubernetes control plane, clients and unrelated worker activity. They exclude the external coordinator, host overhead and NFS server. They cannot isolate migration-only cost or a simultaneous memory peak. The workstation had variable background load and swap activity during the trials.
+
+## Development failures and limits
+
+The following earlier trials are excluded from the measured series. Corrections were exercised in fresh clusters.
+
+- A prototype inspected the sandbox working directory during application creation. A cold Redis process appeared. Its changed run ID and reset counter failed the continuity test. The handler now validates the explicit bundle and requires a single-use application ticket. The negative test requires a refusal receipt.
+- BusyBox tar could not handle a CRIU tmpfs operation. GNU tar was added. An NFS test using root squashing failed to reopen the AOF on restore. The already evicted source could no longer be resumed. A manual forward recovery after checking ownership is excluded from success totals. The current isolated export maps all client requests to the fixture UID and GID.
+- A ready EndpointSlice preceded working Service routing. Another run observed a transient connection timeout. The driver now probes through the actual Service and counts failed connection attempts. It never retries an ambiguous write.
+- An activated move was left unconfirmed while the source Pod was still terminating. A later local-PV evacuation stopped after six commits when a terminal Pod with a deletion timestamp remained in the API. Retirement now checks the exact UID even when the Pod is terminal or has lost its labels. The inventory keeps unresolved finalizers and terminating UIDs in the remaining set.
+- Docker dropped the export container's live address while stopped, blocking a recovery. Recovery now pins the original container and worker identities and rechecks the active network addresses. A separate run completed its checks but exited with a shell error after the running script was edited. That run was discarded.
+- The first backup checker attempted to open a read-only AOF for writing. The second failed a digest comparison. An isolated Redis shutdown reproduced the manifest's added end offset with unchanged data segments. The checker now validates that precise edit, compares the complete closed trees and replays a verified tmpfs copy. Neither earlier backup trial is counted.
+- Three guest cluster bring-up attempts failed before migrating an application. Kube-proxy initially lacked the K3s iptables directory in its PATH. runc could not pivot from the initial RAM filesystem. Finally, containerd inherited a restrictive key-generation umask and created private image roots. The guest now supplies the K3s runtime paths, switches to a new ext4 root and starts the service with the normal 0022 umask.
+
+The [compatibility matrix](architecture.md) lists the supported runtime profile and explicit exclusions. Follow the [run instructions](README.md#run-the-experiment) and use the matching companion checkout. Keep the raw reports and transaction journals private.

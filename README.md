@@ -60,6 +60,8 @@ kubectl get migrations -n cmotion-system
 
 ## Experimental native Pod migration
 
+A [read-only planner and restore-only RuntimeClass](kubernetes/runtime/README.md) extend this work to existing Kubernetes workloads. Use `kubectl cmotion plan deployment/api -n sales --to worker-02` to inspect placement, controller, disruption and storage constraints. The separate two-worker experiment restores the original Redis or Memcached process under the destination kubelet, exercises controller replacements and evacuates a cordoned worker. See the [compatibility matrix](kubernetes/runtime/architecture.md) and [measurements](kubernetes/runtime/validation.md) before trying the disposable lab. General live moves remain disabled.
+
 A separate [two-worker K3s lab](kubernetes/native/README.md) moves a synthetic process between Kubernetes-managed Pods and can replicate an append-only ledger and SQLite database between two dedicated local PVCs. It requires a purpose-built supervisor and elevated privileges. Existing applications and arbitrary claims are outside this experiment. See the [runtime decision](kubernetes/native/architecture.md) and [native measurements](kubernetes/native/validation.md).
 
 ## Build the CLI

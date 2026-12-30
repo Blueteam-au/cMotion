@@ -1,0 +1,303 @@
+// Command cmotion-runc is a restore-only OCI adapter for the isolated K3s
+// experiment. Never install it as the default runtime. Its only cold create
+// path is the CRI pause sandbox. No Pod-provided checkpoint paths are read.
+package main
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+type ticket struct {
+	Target    profile `json:"target"`
+	SourceUID string  `json:"sourceUID"`
+}
+
+func (t ticket) validate(actual profile) error {
+	if !uidPattern.MatchString(t.SourceUID) || t.SourceUID == actual.UID || t.Target != actual {
+		return errors.New("missing or mismatched source identity or destination OCI contract")
+	}
+	return nil
+}
+func main() {
+	if err := run(os.Args[1:]); err != nil {
+		fmt.Fprintln(os.Stderr, "cmotion-runc:", err)
+		os.Exit(1)
+	}
+}
+func invoke(args []string) error {
+	return syscall.Exec(runc, append([]string{runc}, args...), os.Environ())
+}
+func loadSpec(id string) (spec, error) {
+	if !idPattern.MatchString(id) {
+		return spec{}, errors.New("invalid container ID")
+	}
+	data, err := os.ReadFile(filepath.Join(bundles, id, "config.json"))
+	if err != nil {
+		return spec{}, err
+	}
+	return parseSpec(data, id)
+}
+
+func run(args []string) error {
+	if len(args) == 4 && args[0] == "cmotion-observe" {
+		result, err := observe(args[1], args[2], args[3])
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(result)
+	}
+	if len(args) == 3 && args[0] == "cmotion-profile" {
+		s, err := loadSpec(args[1])
+		if err != nil {
+			return err
+		}
+		p, err := s.sourceProfile(args[1], args[2])
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(p)
+	}
+	if len(args) == 3 && (args[0] == "cmotion-send" || args[0] == "cmotion-receive") {
+		return transfer(args[0], args[1], args[2], os.Stdin, os.Stdout)
+	}
+	// Fail closed if a different shim changes the argument layout.
+	if len(args) < 8 || args[0] != "--root" || args[1] != root || args[2] != "--log" || args[4] != "--log-format" || args[5] != "json" {
+		return errors.New("unsupported shim invocation")
+	}
+	op := args[6]
+	switch op {
+	case "delete", "state", "kill", "exec", "events", "ps", "update", "pause", "resume", "checkpoint":
+		return invoke(args)
+	case "create", "start":
+	default:
+		return errors.New("unsupported shim operation")
+	}
+	id := args[len(args)-1]
+	dir := filepath.Join(bundles, id)
+	if op == "create" && (len(args) != 12 || args[7] != "--bundle" || args[8] != dir || args[9] != "--pid-file" || args[10] != filepath.Join(dir, "init.pid")) ||
+		op == "start" && len(args) != 8 {
+		return errors.New("unexpected bundle or PID file")
+	}
+	s, err := loadSpec(id)
+	if err != nil {
+		return err
+	}
+	if s.kind == "sandbox" {
+		return invoke(args)
+	}
+	p, err := s.fingerprint(id)
+	if err != nil {
+		return err
+	}
+	var t ticket
+	data, err := os.ReadFile(filepath.Join(s.dir(), "ticket.json"))
+	if errors.Is(err, os.ErrNotExist) && op == "create" {
+		// Keep an explicit, node-private refusal receipt. Kubelet can
+		// otherwise collapse different failures into the same StartError.
+		if err := os.WriteFile(filepath.Join(state, s.uid+".unreserved"), []byte(id), 0600); err != nil {
+			return err
+		}
+		return errors.New("no runtime reservation for this Pod UID")
+	}
+	if err != nil {
+		return err
+	}
+	if err = json.Unmarshal(data, &t); err != nil {
+		return err
+	}
+	if err = t.validate(p); err != nil {
+		return err
+	}
+	if op == "create" {
+		return s.create(id, args)
+	}
+	return s.start(id, args)
+}
+
+// The staging directory is root-only tmpfs, provisioned by a trusted node
+// operator before releasing the Pod scheduling gate. A failed create consumes
+// the ticket too. The controller must prove cleanup before any new attempt.
+func (s spec) create(id string, args []string) error {
+	d := s.dir()
+	if err := os.Mkdir(filepath.Join(d, "claimed"), 0700); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(d, "claimed", "id"), []byte(id), 0600); err != nil {
+		return err
+	}
+	deadline := time.Now().Add(60 * time.Second)
+	for {
+		if _, err := os.Stat(filepath.Join(d, "cancel")); !errors.Is(err, os.ErrNotExist) {
+			return errors.New("restore cancelled")
+		}
+		seal, err := os.ReadFile(filepath.Join(d, "digest"))
+		if err == nil {
+			sum, err := digest(filepath.Join(d, "images"))
+			if err != nil {
+				return err
+			}
+			if sum != strings.TrimSpace(string(seal)) {
+				return errors.New("checkpoint digest mismatch")
+			}
+			break
+		}
+		if !errors.Is(err, os.ErrNotExist) || time.Now().After(deadline) {
+			return errors.New("no sealed checkpoint")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err := os.WriteFile(s.conf(), []byte("leave-stopped\n"), 0600); err != nil {
+		return err
+	}
+	s.annotations["org.criu.config"] = s.conf()
+	data, err := json.Marshal(s.raw)
+	if err != nil {
+		return err
+	}
+	if err = os.WriteFile(filepath.Join(bundles, id, "config.json"), data, 0600); err != nil {
+		return err
+	}
+	next := append([]string{}, args[:6]...)
+	next = append(next, "restore", "--detach", "--manage-cgroups-mode", "ignore", "--image-path", filepath.Join(d, "images"), "--work-path", d)
+	return invoke(append(next, args[7:]...))
+}
+
+func (s spec) start(id string, args []string) error {
+	d := s.dir()
+	claimed, err := os.ReadFile(filepath.Join(d, "claimed", "id"))
+	if err != nil || string(claimed) != id || s.annotations["org.criu.config"] != s.conf() {
+		return errors.New("unclaimed restore")
+	}
+	// A later migration must not apply the one-time restore options on dump.
+	if err = os.WriteFile(s.conf(), nil, 0600); err != nil {
+		return err
+	}
+	pid, err := os.ReadFile(filepath.Join(bundles, id, "init.pid"))
+	if err != nil {
+		return err
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(string(pid)))
+	if err != nil || n < 2 {
+		return errors.New("invalid init PID")
+	}
+	if err = s.checkStopped(id, n); err != nil {
+		return err
+	}
+	if _, err = os.Stat(filepath.Join(d, "cancel")); !errors.Is(err, os.ErrNotExist) {
+		return errors.New("restore cancelled")
+	}
+	if err = os.Mkdir(filepath.Join(d, "started"), 0700); err != nil {
+		return err
+	}
+	// Use runc's identity-checked signal path, never a bare PID from a file.
+	return invoke(append(args[:6], "kill", id, "CONT"))
+}
+
+func (s spec) checkStopped(id string, pid int) error {
+	dir := fmt.Sprintf("/proc/%d", pid)
+	status, err := os.ReadFile(dir + "/status")
+	if err != nil {
+		return err
+	}
+	if err := s.checkStatus(string(status), os.Getppid()); err != nil {
+		return err
+	}
+	path := "/kubepods/burstable/pod" + s.uid + "/" + id
+	cg, err := os.ReadFile(dir + "/cgroup")
+	if err != nil || strings.TrimSpace(string(cg)) != "0::"+path {
+		return errors.New("wrong restored cgroup")
+	}
+	procs, err := os.ReadFile("/sys/fs/cgroup" + path + "/cgroup.procs")
+	if err != nil || strings.TrimSpace(string(procs)) != strconv.Itoa(pid) {
+		return errors.New("requires exactly one restored process")
+	}
+	linux := s.raw["linux"].(object)
+	for _, v := range linux["namespaces"].([]any) {
+		n := v.(object)
+		if path, ok := n["path"].(string); ok {
+			want, e1 := os.Stat(path)
+			got, e2 := os.Stat(dir + "/ns/" + filepath.Base(path))
+			if e1 != nil || e2 != nil || !os.SameFile(want, got) {
+				return errors.New("restored process is outside the destination sandbox")
+			}
+		}
+	}
+	return nil
+}
+
+func statusFields(status string) map[string]string {
+	fields := map[string]string{}
+	for _, line := range strings.Split(status, "\n") {
+		key, v, _ := strings.Cut(line, ":")
+		fields[key] = strings.TrimSpace(v)
+	}
+	return fields
+}
+
+func (s spec) checkStatus(status string, parent int) error {
+	fields := statusFields(status)
+	if fields["State"] != "T (stopped)" || !strings.HasSuffix(fields["NSpid"], "\t1") ||
+		fields["PPid"] != strconv.Itoa(parent) {
+		return errors.New("restored init is not stopped under the destination shim")
+	}
+	return s.checkCredentials(fields)
+}
+
+func (s spec) checkCredentials(fields map[string]string) error {
+	uid, gid, err := s.credentials()
+	if err != nil || fields["NoNewPrivs"] != "1" || !slices.Equal(strings.Fields(fields["Uid"]), []string{uid, uid, uid, uid}) ||
+		!slices.Equal(strings.Fields(fields["Gid"]), []string{gid, gid, gid, gid}) {
+		return errors.New("restored credentials differ from OCI contract")
+	}
+	for _, name := range []string{"CapEff", "CapInh", "CapPrm", "CapAmb", "CapBnd"} {
+		if fields[name] != "0000000000000000" {
+			return errors.New("unexpected restored capabilities")
+		}
+	}
+	return nil
+}
+
+// Hash an unambiguous sorted sequence of (name, length, bytes). Images are
+// private node inputs. Never follow links or accept device files.
+func digest(dir string) (string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return "", err
+	}
+	h := sha256.New()
+	inventory := false
+	for _, e := range entries {
+		info, err := e.Info()
+		if err != nil || !info.Mode().IsRegular() {
+			return "", errors.New("unexpected checkpoint entry")
+		}
+		if e.Name() == "inventory.img" && info.Size() > 0 {
+			inventory = true
+		}
+		fmt.Fprintf(h, "%d:%s:%d:", len(e.Name()), e.Name(), info.Size())
+		f, err := os.Open(filepath.Join(dir, e.Name()))
+		if err != nil {
+			return "", err
+		}
+		n, err := io.Copy(h, f)
+		f.Close()
+		if err != nil || n != info.Size() {
+			return "", errors.New("incomplete checkpoint file")
+		}
+	}
+	if !inventory {
+		return "", errors.New("missing checkpoint inventory")
+	}
+	return fmt.Sprintf("%x", h.Sum(nil)), nil
+}

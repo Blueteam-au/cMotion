@@ -32,3 +32,13 @@ native-lab:
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(NATIVE_ARCH) go build -trimpath -buildvcs=false -o bin/native-lab/linux-$(NATIVE_ARCH)/motion ./kubernetes/cmd/cmotion-lab
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(NATIVE_ARCH) go build -trimpath -buildvcs=false -o bin/native-lab/linux-$(NATIVE_ARCH)/kubectl-cmotion ./kubernetes/cmd/kubectl-cmotion
 	cp LICENSE NOTICE bin/native-lab/
+
+# Restore-only handler for disposable K3s workers. Never the default runtime.
+.PHONY: native-runtime
+native-runtime:
+	go build -trimpath -buildvcs=false -o bin/native-runtime/kubectl-cmotion ./kubernetes/cmd/kubectl-cmotion
+	go build -trimpath -buildvcs=false -o bin/native-runtime/cmotion-decision ./kubernetes/cmd/cmotion-decision
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(NATIVE_ARCH) go build -trimpath -buildvcs=false -o bin/native-runtime/linux-$(NATIVE_ARCH)/cmotion-runc ./kubernetes/cmd/cmotion-runc
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(NATIVE_ARCH) go build -trimpath -buildvcs=false -o bin/native-runtime/linux-$(NATIVE_ARCH)/cmotion-gate ./kubernetes/cmd/cmotion-gate
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(NATIVE_ARCH) go build -trimpath -buildvcs=false -o bin/native-runtime/linux-$(NATIVE_ARCH)/cmotion-replica ./kubernetes/cmd/cmotion-replica
+	cp LICENSE NOTICE bin/native-runtime/

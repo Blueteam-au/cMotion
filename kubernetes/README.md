@@ -16,7 +16,9 @@ Clients  →  stable handoff proxy  →  current owner
 
 A `MotionWorkload` registers a name and permitted host set. A `Migration` requests one check or one move. Kubernetes holds requests and results. The controller retains its exclusive lock, [ownership decision](../docs/design.md#durable-decision), SSH credentials, checkpoints and managed volumes. Once the controller starts a move, it can finish without the Kubernetes API.
 
-## Native Pod experiment
+## Native Kubernetes experiments
+
+Use the [native planner](runtime/README.md) to inspect Pods, Deployments, StatefulSets, PVCs and the workloads on a node. For example, `kubectl cmotion evacuate node/worker-01 --to worker-02 --all-namespaces --dry-run` reads a native inventory. The `node/` prefix distinguishes it from a cMotion host. The plugin refuses live native evacuation outside the isolated experiment. The [runtime design](runtime/architecture.md) explains how the new experiment restores PID 1, handles admission and enforces storage ownership.
 
 The [native lab](native/README.md) uses the plugin's explicit `pod/NAME` syntax with its own journal, a fixed isolated namespace and a supervisor image. It does not use these operator permissions or host registrations. Read the [compatibility matrix](native/architecture.md) and [separate test report](native/validation.md) before running it.
 
