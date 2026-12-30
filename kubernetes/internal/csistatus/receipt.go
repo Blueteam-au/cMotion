@@ -46,13 +46,14 @@ func Topology(segments map[string]string) string {
 }
 
 type Node struct {
-	Name                  string `json:"name"`
-	ID                    string `json:"id"`
-	Topology              string `json:"topology"`
-	Limit                 int64  `json:"limit"`
-	Stage                 bool   `json:"stage"`
-	SingleNodeMultiWriter bool   `json:"singleNodeMultiWriter"`
-	VolumeMountGroup      bool   `json:"volumeMountGroup"`
+	Health                *Health `json:"health,omitempty"`
+	Name                  string  `json:"name"`
+	ID                    string  `json:"id"`
+	Topology              string  `json:"topology"`
+	Limit                 int64   `json:"limit"`
+	Stage                 bool    `json:"stage"`
+	SingleNodeMultiWriter bool    `json:"singleNodeMultiWriter"`
+	VolumeMountGroup      bool    `json:"volumeMountGroup"`
 }
 
 type Publication struct {
@@ -99,7 +100,7 @@ func (r Receipt) valid() bool {
 		return false
 	}
 	if n := r.Node; n != nil {
-		return Name(n.Name) && key.MatchString(n.ID) && n.ID != NodeID("") && n.Limit >= 0 && (n.Topology == "" || key.MatchString(n.Topology))
+		return n.Health.valid() && Name(n.Name) && key.MatchString(n.ID) && n.ID != NodeID("") && n.Limit >= 0 && (n.Topology == "" || key.MatchString(n.Topology))
 	}
 	c := r.Controller
 	if len(c.Publications) > MaxVolumes || len(c.Publications) > 0 && (!c.GetVolume || !c.PublishedNodes) {

@@ -16,12 +16,16 @@ import (
 // scope is pinned on the first source plan and follows the owner on return.
 type volumeIdentity struct{ Name, UID, ClaimUID string }
 type mountScope struct {
+	Stats   *statsIdentity `json:",omitempty"`
 	Workers map[string]string
 	Volumes map[string]volumeIdentity
 }
 
 func (s state) beginMounts() bool {
 	m := s.MountScope
+	if !s.checkStats(nil, time.Now()) {
+		return false
+	}
 	if m == nil {
 		return s.MountChecks == nil
 	}
@@ -110,7 +114,7 @@ func (s state) sampleMounts(previous map[string][]mountstate.Receipt, now time.T
 }
 
 func (s state) checkMounts(n state) bool {
-	if !reflect.DeepEqual(s.MountScope, n.MountScope) {
+	if !reflect.DeepEqual(s.MountScope, n.MountScope) || !n.checkStats(&s, time.Now()) {
 		return false
 	}
 	if s.MountScope == nil {
@@ -168,6 +172,9 @@ func (o owner) matchesMounts(row plan.PodPlan) bool {
 		return false
 	}
 	v := row.Volumes[0]
+	if !o.MountScope.matchesStats(v.CSI) {
+		return false
+	}
 	return o.MountScope.Volumes[row.From] == (volumeIdentity{v.Volume.Name, v.Volume.UID, v.Claim.UID}) &&
 		v.Mounts != nil && *v.Mounts == (plan.PublicationAudit{Matches: true, SourceWritable: true, Publications: 1})
 }

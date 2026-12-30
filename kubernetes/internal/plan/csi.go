@@ -10,6 +10,7 @@ import (
 // CSIAudit exposes capability flags and comparisons, never provider IDs,
 // topology, version strings, receipt digests or the raw publication list.
 type CSIAudit struct {
+	Health           *CSIVolumeHealth      `json:"nodeStats,omitempty"`
 	Source           CSINodeCheck          `json:"source"`
 	Destination      CSINodeCheck          `json:"destination"`
 	SameVersion      bool                  `json:"sameVersion"`
@@ -83,6 +84,7 @@ func (i inventory) checkCSINode(v *VolumePlan, n *csistatus.Node) CSINodeCheck {
 }
 
 type driverScope struct {
+	health   map[string]nodeReading
 	nodes    map[string]csistatus.Receipt
 	control  csistatus.Receipt
 	volumes  map[string]csistatus.Publication
@@ -101,12 +103,18 @@ func (i inventory) compareCSI(r *Report) error {
 		}
 		d := drivers[item.Driver]
 		if d == nil {
-			d = &driverScope{nodes: map[string]csistatus.Receipt{}, volumes: map[string]csistatus.Publication{}, selected: map[string]bool{}, used: map[string]bool{}}
+			d = &driverScope{
+				health: map[string]nodeReading{}, nodes: map[string]csistatus.Receipt{},
+				volumes: map[string]csistatus.Publication{}, selected: map[string]bool{}, used: map[string]bool{},
+			}
 			drivers[item.Driver] = d
 		}
 		if n := item.Node; n != nil {
 			if d.nodes[n.Name].Node != nil {
 				return errCSIScope
+			}
+			if err := i.indexHealth(d, item); err != nil {
+				return err
 			}
 			d.nodes[n.Name] = item
 		} else {
@@ -140,6 +148,12 @@ func (i inventory) compareCSI(r *Report) error {
 				SameCapabilities: src.Node.Stage == dst.Node.Stage && src.Node.VolumeMountGroup == dst.Node.VolumeMountGroup &&
 					src.Node.SingleNodeMultiWriter == dst.Node.SingleNodeMultiWriter}
 			v.CSI = a
+			id := csistatus.VolumeID(pv.Spec.CSI.VolumeHandle)
+			if src.Node.Health != nil {
+				if err := d.compareHealth(v, p.From, p.UID, id); err != nil {
+					return err
+				}
+			}
 			if !a.SameVersion || !a.SameCapabilities || src.Node.ID == dst.Node.ID {
 				v.block("inconsistent CSI plugin versions, node capabilities or node identities")
 			}
@@ -155,7 +169,6 @@ func (i inventory) compareCSI(r *Report) error {
 			if len(d.volumes) == 0 {
 				continue
 			}
-			id := csistatus.VolumeID(pv.Spec.CSI.VolumeHandle)
 			pub, ok := d.volumes[id]
 			if !ok {
 				return errCSIScope
@@ -177,7 +190,7 @@ func (i inventory) compareCSI(r *Report) error {
 		}
 	}
 	for _, d := range drivers {
-		if len(d.used) == 0 || len(d.used) != len(d.nodes) || len(d.selected) != len(d.volumes) {
+		if len(d.health) != 0 || len(d.used) == 0 || len(d.used) != len(d.nodes) || len(d.selected) != len(d.volumes) {
 			return errCSIScope
 		}
 	}

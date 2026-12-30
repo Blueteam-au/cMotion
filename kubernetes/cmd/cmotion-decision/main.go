@@ -67,7 +67,7 @@ func pin(old, next json.RawMessage) error {
 	}
 	for k, v := range a {
 		switch k {
-		case "group", "mountChecks", "liveService":
+		case "group", "mountChecks", "nodeStats", "liveService":
 			if err := pin(v, b[k]); err != nil {
 				return err
 			}

@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/csifence"
+	"github.com/Blueteam-au/cMotion/kubernetes/internal/csistatus"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/mountstate"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/plan"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/tasktree"
@@ -101,6 +102,8 @@ type state struct {
 	localJournal
 	MountScope                                                    *mountScope
 	MountChecks                                                   map[string][]mountstate.Receipt
+	NodeStats                                                     map[string]csistatus.Receipt
+	AbsentStatsMs                                                 float64
 	AdmissionPreview                                              string
 	Admitted                                                      admittedPod
 	SourceRoutes, FinalRoutes                                     *plan.RoutePlan `json:",omitempty"`

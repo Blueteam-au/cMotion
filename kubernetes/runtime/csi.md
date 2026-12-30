@@ -30,6 +30,31 @@ kubectl cmotion check pod/db-0 -n app --to worker-b \
 
 The flag also works with a native `plan`, `move --dry-run` and `evacuate node/NAME --dry-run`. It implies a full PV alias scan. It accepts a regular file or `-` for stdin. At most one evidence flag may read stdin. Combine it with [mount inspection](mounts.md), [snapshot inventory](snapshots.md), and applicable [provider observations](ebs.md). Keep all files private. A digest of a predictable ID may still allow identification.
 
+### Optional statistics for a mounted filesystem
+
+On the source, run the observer in the kubelet's mount namespace, using a trusted host process that can read kubelet metadata. Collect [mount observations](mounts.md) for the workers at the same time. Supply the Node UID, Pod UID and **PV name** from a fresh Kubernetes inventory. Use one compact JSON object per selected PV from this driver on this source, up to 128. The node socket, kubelet metadata and mount table are local. Never put volume handles or arbitrary paths in this input.
+
+```sh
+umask 077
+printf '{"podUID":"%s","pv":"%s"}\n' "$pod_uid" "$pv_name" |
+  cmotion-csi node --node worker-a --node-uid "$node_uid" --volume-stats \
+    --driver nfs.csi.k8s.io --socket /var/lib/kubelet/plugins/csi-nfsplugin/csi.sock \
+    > worker-a.json
+```
+
+Use the ordinary identity observation on the idle destination. Combine both CSI files as above. From the inspection host run
+
+```sh
+kubectl cmotion plan pod/db-0 -n app --to worker-b --audit-volumes \
+  --csi-evidence observations.jsonl --mount-evidence mounts.jsonl
+```
+
+The [observer](../csi/health.go) requires one exact writable filesystem publication, checks the [kubelet's v1.34.1 metadata](https://github.com/kubernetes/kubernetes/blob/v1.34.1/pkg/volume/csi/csi_mounter.go#L244-L258) in the sibling `vol_data.json` and sends the local handle and published path to [NodeGetVolumeStats](https://github.com/container-storage-interface/spec/blob/v1.11.0/csi.proto#L1410-L1462). The pinned kubelet [writes a compact string map](https://github.com/kubernetes/kubernetes/blob/v1.34.1/pkg/volume/csi/csi_util.go#L52-L67). This layout is an implementation detail. Nonstandard roots, symlinks, block devices, SELinux mount contexts, ambiguous mount tables or unexpected serialization require separate qualification. The observer rejects a different mount view or handle on recheck. Only use it on trusted hosts, with a trusted driver and no competing node administrator.
+
+`volumes[].csi.nodeStats` contains `matchesPublication`, `reportsBytes`, `reportsInodes` and `condition`. The planner binds the observation to the exact Pod UID, PV name, handle, Node UID, boot and mount namespace, with a maximum 30 second skew from the corresponding mount reading. Missing or extra observations for a sampled driver and source stop the comparison. An abnormal condition or inconsistent publication blocks the plan. A driver advertising `VOLUME_CONDITION` must supply the condition. Otherwise the strict profile requires reported usage units and returns `unreported`. The [NFS implementation](https://github.com/kubernetes-csi/csi-driver-nfs/blob/v4.13.6/pkg/nfs/nodeserver.go#L253-L323) can cache usage by handle. Its totals can describe the entire export. The observer discards amounts and provider messages. Never infer PVC size, writer release or application integrity from usage or a normal condition.
+
+On refusal, compare Pod, claim, PV and worker UIDs with fresh objects. Confirm `GET_VOLUME_STATS` support, the driver's exact Unix socket and the standard kubelet publication. After an unpublish, the old Pod must fail this query even if the provider has cached data. Do not create a path or mount a second copy to make the query pass.
+
 ### Optional controller view
 
 Where the driver actually exposes a controller service, collect a single additional receipt per driver on that approved endpoint. The [pinned NFS implementation](https://github.com/kubernetes-csi/csi-driver-nfs/blob/v4.13.6/pkg/nfs/nfs.go#L111-L122) also serves controller capabilities on the node socket. This checks what that implementation advertises. It does not check another controller Pod's liveness or verify completion of a snapshot operation.
@@ -56,3 +81,16 @@ The observer probes twice and compares two complete projections using one connec
 * A blocker requires investigation. Check whether either worker re-registered, a driver rollout changed the reported capabilities, an attachment is still pending, or the topology/limit is stale. Repeat the entire observation. Do not edit a receipt to make a comparison pass.
 
 A provider may report stale or additional nodes. No positive result, empty list, access mode or snapshot class proves that data is consistent or the previous writer has relinquished access. The read-only plan stays `executable: false`. General CSI handoff still requires a qualified backend release protocol and a separate check of every mount and external writer.
+
+## Measured publication checks on the local pair
+
+Two 30 December 2026 Docker Desktop runs used the upstream NFS v4.13.6 node driver and a dedicated NFS server. The [decision ledger](../cmd/cmotion-decision/node_stats.go) pins the worker, provider handle fingerprint and plugin version. It requires fresh matching samples at preparation, eviction, restore, commit decision, publication and final commitment. A separate observation before granting access must reject the retired Pod. The shared-kernel lab cannot establish behavior on separate physical workers, general CSI drivers or external NFS clients.
+
+| Static claim | Verified StatefulSet writes | Outbound hold | Return hold | Retired Pod refusal, out and back |
+| --- | ---: | ---: | ---: | ---: |
+| ReadWriteOnce | 5,066 | 11,753.6 ms | 13,136.8 ms | 74.9 and 88.9 ms |
+| ReadWriteMany | 5,252 | 12,850.7 ms | 12,365.4 ms | 76.3 and 96.4 ms |
+
+The controller died after export revocation on each outward move and after restore on the return. Each move preserved the process witness, write sequence, file descriptor, offset and AOF digest. The four moves had a median duration of 19,300.25 ms and a maximum client gap of 13,148.795 ms. The second trial also killed the controller before eviction, resumed the original process on the same claim, then committed both moves. No integrity failures were detected. A pilot failed before eviction because the ledger rejected appending a fresh phase and the test did not collect rollback statistics. The lab was destroyed with the writer still held. That attempt is excluded.
+
+Reproduce with `NODE_STATS=1 AUDIT_CSI=1 AUDIT_MOUNTS=1 CSI=1 DYNAMIC=0 LOCAL_API=1 DIRECT_CRI=1 AUDIT_OCI=1 AUDIT_ROUTES=1 RESTORE_CRASH=1` in the matching testing checkout. Add `ACCESS_MODE=ReadWriteOnce` or `ACCESS_MODE=ReadWriteMany STATS_ROLLBACK=1` and run `tests/runtime/local.sh` with a new output path. Verify the private directory with `python3 -B tests/runtime/report.py`. See the companion `tests/runtime/README.md` for prerequisites, timing boundaries and CSV evidence.

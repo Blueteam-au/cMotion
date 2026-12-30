@@ -23,9 +23,11 @@ import (
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/csistatus"
 )
 
-const usage = "usage: cmotion-csi node --driver DRIVER --node NODE [--socket PATH] | cmotion-csi controller --driver DRIVER [--socket PATH] [--volume-ids]"
+const usage = "usage: cmotion-csi node --driver DRIVER --node NODE [--socket PATH] [--volume-stats --node-uid UID] | cmotion-csi controller --driver DRIVER [--socket PATH] [--volume-ids]"
 
 type request struct {
+	uid                  string
+	publications         []publication
 	driver, node, socket string
 	handles              []string
 }
@@ -40,9 +42,11 @@ func parse(args []string, in io.Reader) (request, error) {
 	f.SetOutput(io.Discard)
 	f.StringVar(&r.driver, "driver", "", "expected CSI driver name")
 	f.StringVar(&r.socket, "socket", "", "approved local CSI socket")
-	var query bool
+	var query, stats bool
 	if args[0] == "node" {
 		f.StringVar(&r.node, "node", "", "Kubernetes worker name")
+		f.StringVar(&r.uid, "node-uid", "", "worker UID for local CSI publication checks")
+		f.BoolVar(&stats, "volume-stats", false, "read compact Pod UID and PV name pairs on stdin")
 	} else {
 		f.BoolVar(&query, "volume-ids", false, "read volume handles from stdin, one per line")
 	}
@@ -63,6 +67,16 @@ func parse(args []string, in io.Reader) (request, error) {
 	dir := filepath.Base(filepath.Dir(r.socket))
 	if r.socket != mounted && (!csistatus.Name(dir) || r.socket != "/var/lib/kubelet/plugins/"+dir+"/csi.sock") {
 		return request{}, bad
+	}
+	if stats != (r.uid != "") {
+		return request{}, bad
+	}
+	if stats {
+		var err error
+		r.publications, err = targets(in, r.uid)
+		if err != nil {
+			return request{}, bad
+		}
 	}
 	if query {
 		const max = 128 << 10

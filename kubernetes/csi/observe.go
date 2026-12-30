@@ -68,14 +68,28 @@ func (r request) worker(ctx context.Context, client csi.NodeClient, topology boo
 	if err != nil || caps == nil {
 		return nil, errors.New("CSI NodeGetCapabilities failed")
 	}
+	var stats, condition bool
 	for _, c := range caps.Capabilities {
 		switch c.GetRpc().GetType() {
+		case csi.NodeServiceCapability_RPC_GET_VOLUME_STATS:
+			stats = true
+		case csi.NodeServiceCapability_RPC_VOLUME_CONDITION:
+			condition = true
 		case csi.NodeServiceCapability_RPC_STAGE_UNSTAGE_VOLUME:
 			n.Stage = true
 		case csi.NodeServiceCapability_RPC_SINGLE_NODE_MULTI_WRITER:
 			n.SingleNodeMultiWriter = true
 		case csi.NodeServiceCapability_RPC_VOLUME_MOUNT_GROUP:
 			n.VolumeMountGroup = true
+		}
+	}
+	if len(r.publications) > 0 {
+		if !stats {
+			return nil, errors.New("CSI node does not advertise GET_VOLUME_STATS")
+		}
+		n.Health, err = r.health(ctx, client, condition, r.mounts)
+		if err != nil {
+			return nil, err
 		}
 	}
 	return n, nil
