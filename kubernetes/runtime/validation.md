@@ -238,6 +238,12 @@ Two new clusters ran Redis with [configuration supplied as mounted files](archit
 
 The runs verified 38,779 writes, six rollbacks, 15 controller interruptions and two interrupted checkpoint receivers. Both used `LOCAL_API=1 RESTORE_CRASH=1`. Each return evacuation inspected three destinations that had already started when the controller was killed. Neither trial required a dial retry or detected an integrity failure. The local copy and disk handoff protocols remained separate from the configuration checks. See `docs/results/2026-12-30-runtime-config-{trials,moves}.csv`.
 
+## Dedicated Service selector trial
+
+A fresh guest pair ran two memory-only round trips with [Service isolation](architecture.md#using-a-dedicated-service-to-isolate-a-replacement). The run completed 16 moves including eight isolated standalone moves. It verified 22,791 writes with three intentional rollbacks, four controller deaths, one interrupted receiver, no dial retries and no detected integrity failures. Median hold across all workloads was 3,734.55 ms. The longest request took 8,750.891 ms.
+
+The eight standalone moves held traffic for 1,190.5–2,643 ms, median 2,078.95 ms. The interval from recording publication to completing both selector and label edits had a median of 48.35 ms. The remaining route checks through acknowledgement took another 478.95 ms at the median. In this trial kubelet readiness was checked before commit, while all Service selectors excluded the candidate. The other eight moves still required a readiness gate and had a median hold of 5,665.4 ms. See `docs/results/2026-12-30-runtime-selection-{trials,moves}.csv`.
+
 ## What counted as a commit
 
 - Kubernetes and containerd identified a new Pod UID, sandbox, container ID, cgroup and shim on the requested worker. The image digest stayed constant. The shim owned the restored process. Its security settings, sandbox namespaces, hostname and stats were checked. A final controlled shutdown had to produce a clean kubelet exit event and logs for Redis.

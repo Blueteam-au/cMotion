@@ -75,6 +75,9 @@ type layer struct {
 	Bytes         int64
 }
 type state struct {
+	ServiceIsolation                                               bool
+	ReservedRoute, RestoreRoute, VerifiedRoute, PublishingRoute    *selection
+	ActiveRoute, FinalRoute                                        *selection
 	OriginalConfig, FreezingConfig, ReservedConfig, RestoreConfig  *configuration
 	VerifiedConfig, PublishingConfig, RollbackConfig               *configuration
 	Profile                                                        struct{ ConfigDigest string }
@@ -210,6 +213,9 @@ func (s state) recovery() (string, error) {
 // endpoint on this decision. It still needs a normal gated Commit.
 func (s state) inspectable() bool {
 	c := s.Candidate
+	if !s.isolatedBeforeRestore() {
+		return false
+	}
 	if !s.sealedConfig() || s.Group != nil || s.DirectTCP || s.VerificationGated || s.RouteVerified ||
 		s.SourceRetired != s.evictFirst() || s.StorageFenced != (s.Storage != "none") ||
 		c.UID == "" || c.Name == "" || c.UID == s.Source.UID || c.ID == s.Source.ID || !txID.MatchString(c.ID) ||
@@ -231,6 +237,9 @@ func (s state) inspectable() bool {
 }
 
 func (s state) start() error {
+	if !s.initialSelection() {
+		return errors.New("unsupported initial Service isolation")
+	}
 	if !s.validConfig() || s.FreezingConfig != nil || s.ReservedConfig != nil || s.RestoreConfig != nil ||
 		s.VerifiedConfig != nil || s.PublishingConfig != nil || s.RollbackConfig != nil {
 		return errors.New("invalid initial configuration evidence")
@@ -369,6 +378,9 @@ func (s state) checkCSI(n state) error {
 }
 
 func (s state) advance(n state) error {
+	if !s.checkSelection(n) {
+		return errors.New("service selector, endpoint or isolation proof changed")
+	}
 	if !s.checkSibling(n) {
 		return errors.New("controller, replica or peer progress changed")
 	}

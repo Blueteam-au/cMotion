@@ -91,6 +91,7 @@ On an ARM64 host with QEMU, hardware virtualization, OpenSSH and cpio, the compa
 ```sh
 CMOTION_SRC="$PWD" ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-memory
 CMOTION_SRC="$PWD" LOCAL_API=1 ROUNDS=2 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-api
+CMOTION_SRC="$PWD" LOCAL_API=1 SERVICE_ISOLATION=1 ROUNDS=2 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-selection
 CMOTION_SRC="$PWD" EVENTED=1 ROUNDS=2 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-events
 CMOTION_SRC="$PWD" MIXED_QOS=1 TREE=1 ATTACH=1 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-qos
 CMOTION_SRC="$PWD" LOCAL_PVC=1 ROUNDS=2 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-local
@@ -113,6 +114,8 @@ CMOTION_SRC="$PWD" GROUP=sidecar ../cMotion-testing/tests/runtime/vm.sh /tmp/cmo
 Use `LOCAL_API=1` in either runner for [phase measurements](validation.md#where-the-application-waits). The test opens a temporary [kubectl proxy](https://kubernetes.io/docs/reference/kubectl/generated/kubectl_proxy/) Unix socket in its private workspace. Only the fixture's Pod, Service and EndpointSlice paths are accepted. This reuses kubectl's authenticated transport and combines several checks in one exec. The driver still requires the original UID, resource and selector preconditions. An uncertain response stops the transaction.
 
 With `ATTACH=1`, the runner builds a separate test-only Go module and loads two digest-pinned upstream CSI sidecars. It creates a 128 MiB data disk with one ext4 filesystem. The [provider and journal checks](architecture.md#attachment-and-release) require verified release before the second guest gets access. This option is incompatible with peer, local PV and NFS tests.
+
+Use `LOCAL_API=1 SERVICE_ISOLATION=1` on the default memory fixtures to exercise [Service selector isolation](architecture.md#using-a-dedicated-service-to-isolate-a-replacement). A staged standalone Pod can be Ready before it is allowed to serve. Confirm its UID and address appear in no EndpointSlice until commit. This option assumes no direct Pod IP clients or other routing path.
 
 Use `MOUNT_CONFIG=1` to exercise [read-only ConfigMap directories](architecture.md#immutable-configuration-files) with Redis. This excludes group, tree, PostgreSQL and direct socket trials. The private controller reads only the specific synthetic configuration objects. A replaced object, altered link or digest mismatch stops the test even if the application reports the same setting.
 
