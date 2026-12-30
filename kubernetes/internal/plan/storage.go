@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"strings"
 )
 
 type claim struct {
@@ -25,10 +24,12 @@ type persistentVolume struct {
 		AccessModes                  []string
 		VolumeMode, StorageClassName string
 		NodeAffinity                 struct{ Required *terms }
-		Local, NFS                   *struct{}
+		Local, HostPath              *hostSource
+		NFS                          *nfsSource
 		AWSElasticBlockStore         *struct{ VolumeID string }
 		CSI                          *struct {
 			Driver, VolumeHandle string
+			VolumeAttributes     map[string]string
 			ReadOnly             bool
 		}
 	}
@@ -82,7 +83,17 @@ type Attachment struct {
 	Attached bool   `json:"attached"`
 	Healthy  bool   `json:"healthy"`
 }
+
+// A plan always retains the provider-specific fence requirement. The
+// isolated evacuation coordinator rejects any additional blocker.
+const (
+	LocalFence   = "requires a distinct destination PV, consistent final delta and verified writer transfer"
+	SharedFence  = "shared mount needs a backend-enforced exclusive writer fence"
+	ReleaseFence = "require source unpublish and verified provider release before destination access"
+)
+
 type VolumePlan struct {
+	PathAudit       *PathAudit        `json:"pathAudit,omitempty"`
 	SnapshotAudit   *SnapshotAudit    `json:"snapshotAudit,omitempty"`
 	Mounts          *PublicationAudit `json:"mounts,omitempty"`
 	EBS             *EBSComparison    `json:"ebs,omitempty"`
@@ -237,11 +248,12 @@ func (i inventory) volume(p pod, v volume) VolumePlan {
 	}
 	mode := r.AccessModes[0]
 	if pv.Spec.Local != nil {
+		i.auditAliases(pv, p.Spec.NodeName, &r)
 		r.Strategy = "local-replication"
 		if pv.Spec.NodeAffinity.Required == nil || !accepts(pv.Spec.NodeAffinity.Required, i.nodes[p.Spec.NodeName]) {
 			r.block("local PV source topology is unverified")
 		}
-		r.block("requires a distinct destination PV, consistent final delta and verified writer transfer")
+		r.block(LocalFence)
 		return r
 	}
 	if !accepts(pv.Spec.NodeAffinity.Required, i.nodes[p.Spec.NodeName]) || !accepts(pv.Spec.NodeAffinity.Required, i.nodes[i.To]) {
@@ -273,6 +285,7 @@ func (i inventory) volume(p pod, v volume) VolumePlan {
 		}
 	} else if pv.Spec.NFS != nil {
 		r.Driver = "in-tree NFS"
+		i.auditAliases(pv, p.Spec.NodeName, &r)
 	} else {
 		r.block("unqualified storage provider")
 		return r
@@ -280,13 +293,13 @@ func (i inventory) volume(p pod, v volume) VolumePlan {
 	switch mode {
 	case "ReadWriteMany":
 		r.Strategy = "shared-reuse"
-		r.block("shared mount needs a backend-enforced exclusive writer fence")
+		r.block(SharedFence)
 	case "ReadWriteOnce", "ReadWriteOncePod":
 		r.Strategy = "unpublish-republish"
 		if r.AttachRequired != nil && *r.AttachRequired {
 			r.Strategy = "detach-reattach"
 		}
-		r.block("require source unpublish and verified provider release before destination access")
+		r.block(ReleaseFence)
 		if mode == "ReadWriteOncePod" && pv.Spec.CSI == nil {
 			r.block("ReadWriteOncePod requires CSI")
 		}
@@ -297,20 +310,10 @@ func (i inventory) volume(p pod, v volume) VolumePlan {
 }
 
 func (i inventory) csi(p pod, pv persistentVolume, r *VolumePlan) {
-	r.AliasesAudited = i.AuditVolumes
 	if r.Driver == "" || pv.Spec.CSI.VolumeHandle == "" {
 		r.block("missing CSI driver or volume handle")
-	} else {
-		for _, other := range i.volumes {
-			if other.Metadata.Name != pv.Metadata.Name && sameDisk(other, r.Driver, pv.Spec.CSI.VolumeHandle) {
-				r.Aliases = append(r.Aliases, ref("PersistentVolume", other.Metadata))
-			}
-		}
-		if len(r.Aliases) > 0 {
-			slices.SortFunc(r.Aliases, func(a, b Identity) int { return strings.Compare(a.Name, b.Name) })
-			r.block("multiple PVs reference the same CSI volume handle")
-		}
 	}
+	i.auditAliases(pv, p.Spec.NodeName, r)
 	for _, d := range i.drivers {
 		if d.Metadata.Name != r.Driver || d.Metadata.UID == "" || d.Metadata.DeletionTimestamp != "" {
 			continue

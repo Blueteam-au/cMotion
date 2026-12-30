@@ -87,6 +87,8 @@ type terms struct {
 	NodeSelectorTerms []struct{ MatchExpressions, MatchFields []requirement }
 }
 type volume struct {
+	HostPath  *hostSource
+	NFS       *nfsSource
 	Name      string
 	ConfigMap *struct {
 		Optional bool

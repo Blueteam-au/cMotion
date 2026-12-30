@@ -161,8 +161,8 @@ func (e evacuation) validate(l *ledger, r plan.Report) error {
 		if !o.matchesInputs(p) {
 			return errors.New("mounted configuration changed")
 		}
-		if !o.matchesExport(p, e.To) {
-			return errors.New("export binding, consumer or driver changed")
+		if !o.matchesStorage(p, e.To) {
+			return errors.New("volume binding, storage path, consumer or driver changed")
 		}
 		if !o.controls(p) {
 			return errors.New("controller, budget, revision or ordinal changed")

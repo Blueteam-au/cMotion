@@ -6,7 +6,6 @@ import (
 	"reflect"
 
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/csifence"
-	"github.com/Blueteam-au/cMotion/kubernetes/internal/plan"
 )
 
 func (s state) startShare() error {
@@ -66,19 +65,4 @@ func distinctStorage(a, b *csifence.Share) bool {
 	x, y := a.Binding, b.Binding
 	return a.Backend != b.Backend && x.FilesystemID != y.FilesystemID && x.ClaimUID != y.ClaimUID && x.VolumeUID != y.VolumeUID &&
 		(x.Driver != y.Driver || x.VolumeKey != y.VolumeKey)
-}
-
-func (o owner) matchesExport(p plan.PodPlan, to string) bool {
-	if o.Storage != "nfs" {
-		return o.Share == nil
-	}
-	if o.Share == nil || len(p.Volumes) != 1 {
-		return false
-	}
-	b := o.Share.Binding
-	v := p.Volumes[0]
-	return o.Share.Published(b, p.From, to, p.UID) == nil && v.Claim.UID == b.ClaimUID && v.Volume.UID == b.VolumeUID &&
-		v.Driver == b.Driver && v.DriverIdentity != nil && v.DriverIdentity.UID == b.DriverUID && len(v.AccessModes) == 1 &&
-		v.AccessModes[0] == b.AccessMode && v.AttachRequired != nil && !*v.AttachRequired &&
-		len(v.Attachments) == 0 && v.AliasesAudited && len(v.Aliases) == 0 && len(v.OtherConsumers) == 0
 }

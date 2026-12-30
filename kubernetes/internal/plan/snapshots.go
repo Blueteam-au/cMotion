@@ -314,11 +314,13 @@ func (i inventory) copyBinding(original claim, source persistentVolume, c claim,
 		len(c.Spec.AccessModes) != 1 || !slices.Contains(pv.Spec.AccessModes, c.Spec.AccessModes[0]) {
 		problem("copy driver or filesystem is unverified")
 	} else {
-		for _, other := range i.volumes {
-			if other.Metadata.Name != pv.Metadata.Name && sameDisk(other, driver.Driver, driver.VolumeHandle) {
-				problem("copy aliases another PV")
-				break
-			}
+		var alias VolumePlan
+		i.auditAliases(pv, "", &alias)
+		if len(alias.Aliases) != 0 {
+			problem("copy aliases another PV")
+		}
+		if alias.PathAudit != nil && (alias.PathAudit.Unresolved > 0 || len(alias.PathAudit.InlinePods) > 0) {
+			problem("copy backing path is ambiguous or overlaps an inline volume")
 		}
 	}
 	requested := storageBytes(c.Spec.Resources.Requests["storage"])

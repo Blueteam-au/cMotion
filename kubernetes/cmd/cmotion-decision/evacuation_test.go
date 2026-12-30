@@ -63,7 +63,7 @@ func pair() (ledger, observation) {
 	other := task{UID: "managed", Name: "db-0", Node: "a", QoS: "Guaranteed"}
 	l := ledger{Namespace: s.Namespace, Owners: map[string]owner{
 		"redis": {Task: src, Kind: "Pod", Service: s.Service, Storage: s.Storage},
-		"store": {Task: other, Kind: "StatefulSet", SubjectUID: "set", Service: service{"store", "10.1.1.2"},
+		"store": {Task: other, Storage: "none", Kind: "StatefulSet", SubjectUID: "set", Service: service{"store", "10.1.1.2"},
 			Control: &control{UID: "set", Name: "db", Revision: "revision", BudgetUID: "budget", Slot: "0"}},
 	}, Current: raw, Seen: map[string]bool{s.Tx: true}}
 	r := plan.Report{Scope: "all namespaces",

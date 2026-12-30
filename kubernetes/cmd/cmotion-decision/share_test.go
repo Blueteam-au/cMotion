@@ -87,13 +87,20 @@ func TestExportInventoryAndAlias(t *testing.T) {
 	b := s.Binding
 	p := plan.PodPlan{From: "a", Identity: plan.Identity{UID: src.UID}, Volumes: []plan.VolumePlan{{
 		Claim: plan.Identity{UID: b.ClaimUID}, Volume: plan.Identity{UID: b.VolumeUID}, Driver: b.Driver,
+		Strategy: "shared-reuse", Blockers: []string{plan.SharedFence}, PathAudit: &plan.PathAudit{Family: "nfs"},
+		Registrations:  []plan.Identity{{Name: "a", UID: "reg-a"}, {Name: "b", UID: "reg-b"}},
 		DriverIdentity: &plan.Identity{UID: b.DriverUID}, AccessModes: []string{b.AccessMode}, AliasesAudited: true, AttachRequired: new(bool),
 	}}}
-	if !o.matchesExport(p, "b") {
+	if !o.matchesStorage(p, "b") {
 		t.Fatal("legitimate publication rejected")
 	}
+	p.Volumes[0].PathAudit.Unresolved++
+	if o.matchesStorage(p, "b") {
+		t.Fatal("unresolved NFS path")
+	}
+	p.Volumes[0].PathAudit.Unresolved = 0
 	p.Volumes[0].Aliases = []plan.Identity{{UID: "alias"}}
-	if o.matchesExport(p, "b") {
+	if o.matchesStorage(p, "b") {
 		t.Fatal("shared PV alias")
 	}
 	x := exportObservation("other", "a", "a", "1")

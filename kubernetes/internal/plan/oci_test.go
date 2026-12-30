@@ -135,7 +135,7 @@ func TestLayoutBindings(t *testing.T) {
 	pv.Metadata = meta{Name: "disk", UID: "pv"}
 	pv.Status.Phase = "Bound"
 	pv.Spec.ClaimRef.Name, pv.Spec.ClaimRef.Namespace, pv.Spec.ClaimRef.UID = "store", "app", "claim"
-	pv.Spec.Local = &struct{}{}
+	pv.Spec.Local = &hostSource{}
 	i := inventory{storage: storage{claims: []claim{c}, volumes: map[string]persistentVolume{"disk": pv}}}
 	spec := p.Spec.Containers[0]
 	expected := []ocistatus.VolumeMount{{Kind: "local-volume", Name: "disk", Destination: "/data"}, {Kind: "configmap", Name: "settings", Destination: "/input", ReadOnly: true}}
