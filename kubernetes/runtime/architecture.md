@@ -47,6 +47,8 @@ The [standalone admission check](admission.md) reconstructs a candidate using th
 
 The optional [execution check](execution.md) compares a process layout across fresh Linux observations, freeze, restore while stopped and the new running task. The handler must refuse to send `CONT` when a required observation differs. Application witnesses remain mandatory.
 
+An [external HTTP test](execution.md#http-service-with-no-in-container-tools) preserved a single executable's random memory, write sequence, open descriptor and file position without an in-container command. The source observer checks for an existing `/tmp` directory because the qualified CRIU build requires it on an immutable root.
+
 ### Memory pre-copy
 
 The default path takes two separate leave-running checkpoints while the test relay queues a write. Each capture pauses the client briefly. This path also works on the tested LinuxKit ARM64 kernel without dirty tracking.

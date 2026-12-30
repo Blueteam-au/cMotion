@@ -69,3 +69,28 @@ On 30 December 2026 UTC, three runs on [two workers sharing one LinuxKit kernel]
 The first standalone run preceded the independent command. It used the original, frozen, stopped and running task observations. Together the four standalone moves had a 7,418.9 ms median hold. The independent command rejected a freshly started copy of the same standalone image and configuration. A correct layout by itself never passed the application checks.
 
 Across the full runs, clients verified 89,727 writes. We killed the coordinator 25 times and interrupted three receivers. Five connection attempts retried before sending bytes. No integrity failure was detected. The longest client gap was 10,742.961 ms and maximum request latency was 10,721.385 ms. No hold or client gap met the one-second goal. These results cover imported Redis processes in the isolated trial only. Use the `2026-12-30-local-native-layout` CSV pair in cMotion-testing to reproduce the totals.
+
+## HTTP service with no in-container tools
+
+On the same two local workers an independently started Go service ran as non-root PID 1 before creation of the RuntimeClass. The read-only image contained only a static executable and an empty directory. No shell, kubelet exec, sidecar, checkpoint callback or import API was involved in checking this application. The source already used ordinary runc and the workers already had the inactive restore handler installed.
+
+The service is a test application. It implements an order counter with no way to set its state. At startup it generates a random 160-bit run ID and 1 MiB of random memory and opens its executable read-only. For every accepted order it reads one byte and advances a checksum chain. Every reply includes a freshly computed digest of the resident bytes, the same open descriptor number and its current offset. An external client supplies the expected identity and next sequence, checks every response, and never repeats a potentially accepted write. A new process from the same image cannot continue that stream. The [decision journal](../cmd/cmotion-decision/origin.go) requires the initial image, run ID, memory digest, descriptor and position, the [reservation](admission.md), layout match and unchanged before-and-after witness. The final process must also handle a CRI stop, report its exact sequence through kubelet logs and leave the expected container ID with exit code zero.
+
+Two complete runs on 30 December 2026 UTC covered three round trips, 15,053 verified HTTP writes and six replacements of the HTTP Pod. The client connection to the test relay stays open. HTTP uses a new Service connection per order. This exercise does not cover existing keep-alive connections or arbitrary application protocols.
+
+| HTTP moves only | Minimum | Median | Maximum |
+| --- | ---: | ---: | ---: |
+| Total duration, ms | 11,646.5 | 12,183.7 | 12,743.7 |
+| Final application hold, ms | 3,529.4 | 3,993.1 | 4,314.7 |
+| Maximum client gap per move, ms | 3,539.613 | 3,992.027 | 4,321.595 |
+| Maximum request latency per move, ms | 3,518.460 | 3,970.892 | 4,299.606 |
+| Recovery after controller loss at Commit, ms, two samples | 1,552.6 | 1,565.85 | 1,579.1 |
+| Combined worker CPU, cores | 0.4369 | 0.51075 | 0.5949 |
+| Combined change in worker memory, bytes | 54,611,968 | 89,280,512 | 104,300,544 |
+| Final / initial checkpoint transfer bytes, before framing | 0.3429 | 0.3951 | 0.4814 |
+
+Whole-worker CPU baselines were 0.3606 and 0.2665 cores. The samples include the applications, test clients on the workers and Kubernetes. Memory measures the change between samples and can include filesystem cache. The initial, second and final frames totalled 12,035,703, 2,233,359 and 2,741,082 bytes respectively. These runs used checksummed block reuse across full checkpoints. No persistent disk was transferred.
+
+Across all four workloads the runs completed 24 moves, six deliberate rollbacks and 57,559 verified writes. Four dials retried before transmitting bytes. The runs included 14 controller deaths and two interrupted receivers. No integrity failure was detected. No hold or client gap met the one-second objective. See the `2026-12-30-local-native-http` pair in cMotion-testing. The second run added the preflight refusal of a separate image without `/tmp`.
+
+Three prior attempts are excluded. CRI could not resolve a digest after import, the fixture driver still expected Redis, then the bare image failed at CRIU pivot. The last case reached a frozen source and an unready destination. The test cluster was destroyed with traffic held. It did not roll back, publish the destination or count as a successful migration.
