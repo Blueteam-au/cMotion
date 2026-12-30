@@ -26,6 +26,7 @@ type evacuation struct {
 	Completed                    int
 	Next                         string
 	Clear                        bool
+	CheckWorkers                 bool `json:",omitempty"`
 }
 
 func (l *ledger) active() *evacuation {
@@ -56,6 +57,12 @@ func (l *ledger) observe(req observation) (evacuation, error) {
 		return empty, errors.New("need a cordoned, complete two-worker inventory")
 	}
 	active := l.active()
+	check := r.WorkerChecks
+	if check != nil || active != nil && active.CheckWorkers {
+		if len(check) != 1 || check[0].Source != r.Subject || !check[0].Matches() {
+			return empty, errors.New("require a matching Linux observation for both workers")
+		}
+	}
 	var e evacuation
 	if active == nil {
 		if len(req.Order) == 0 || len(req.Order) != len(l.Owners) {
@@ -77,6 +84,7 @@ func (l *ledger) observe(req observation) (evacuation, error) {
 			return empty, errors.New("evacuation or worker identity changed")
 		}
 	}
+	e.CheckWorkers = check != nil
 	if err := e.validate(l, r); err != nil {
 		return empty, err
 	}

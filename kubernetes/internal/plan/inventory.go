@@ -12,6 +12,7 @@ import (
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/cristatus"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/csistatus"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/mountstate"
+	"github.com/Blueteam-au/cMotion/kubernetes/internal/workerstatus"
 )
 
 type reader interface {
@@ -21,6 +22,7 @@ type reader interface {
 // Options has no journal, approval or force switch. A namespace-scoped
 // inventory must never be confused with a whole-node evacuation.
 type Options struct {
+	Workers                                                                             []workerstatus.Receipt
 	CSI                                                                                 []csistatus.Receipt
 	AuditOCI                                                                            bool
 	Mounts                                                                              []mountstate.Receipt
@@ -370,7 +372,14 @@ func Inspect(ctx context.Context, k reader, o Options) (Report, error) {
 	if err := i.prepareMounts(names); err != nil {
 		return Report{}, err
 	}
-	return i.report(selected, kind, name)
+	r, err := i.report(selected, kind, name)
+	if err != nil {
+		return Report{}, err
+	}
+	if err = i.compareWorkers(names, &r); err != nil {
+		return Report{}, err
+	}
+	return r, nil
 }
 
 func (i inventory) inScope(p pod) bool {

@@ -3,7 +3,6 @@
 package csistatus
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -11,8 +10,9 @@ import (
 	"io"
 	"regexp"
 	"slices"
-	"strings"
 	"time"
+
+	"github.com/Blueteam-au/cMotion/kubernetes/internal/observation"
 )
 
 const (
@@ -22,21 +22,10 @@ const (
 
 var (
 	ErrReceipt = errors.New("invalid, incomplete or duplicate CSI observations")
-	label      = regexp.MustCompile("^[a-z0-9]([-a-z0-9]*[a-z0-9])?$")
 	key        = regexp.MustCompile("^[0-9a-f]{64}$")
 )
 
-func Name(name string) bool {
-	if len(name) > 253 {
-		return false
-	}
-	for _, part := range strings.Split(name, ".") {
-		if len(part) > 63 || !label.MatchString(part) {
-			return false
-		}
-	}
-	return true
-}
+func Name(name string) bool { return observation.Name(name) }
 
 func digest(domain, data string) string {
 	sum := sha256.Sum256([]byte(domain + "\x00" + data))
@@ -146,30 +135,11 @@ func (r Receipt) Fresh(now time.Time) bool {
 // Read accepts only concatenated canonical observer output. A checksum
 // detects editing and truncation, never origin. Trust the collector separately.
 func Read(src io.Reader) ([]Receipt, error) {
-	limited := &io.LimitedReader{R: src, N: (4 << 20) + 1}
-	d := json.NewDecoder(limited)
-	var rows []Receipt
-	seen := map[[2]string]bool{}
-	for {
-		var raw json.RawMessage
-		err := d.Decode(&raw)
-		if err == io.EOF && len(rows) > 0 && limited.N > 0 {
-			return rows, nil
-		}
-		var r Receipt
-		if err != nil || len(rows) >= 256 || json.Unmarshal(raw, &r) != nil || !r.valid() {
-			return nil, ErrReceipt
-		}
-		canonical, _ := json.Marshal(r)
-		var node string
+	return observation.Read(src, 4<<20, ErrReceipt, func(r Receipt) ([2]string, bool) {
+		var name string
 		if r.Node != nil {
-			node = r.Node.Name
+			name = r.Node.Name
 		}
-		k := [2]string{r.Driver, node}
-		if !bytes.Equal(canonical, raw) || seen[k] {
-			return nil, ErrReceipt
-		}
-		seen[k] = true
-		rows = append(rows, r)
-	}
+		return [2]string{r.Driver, name}, r.valid()
+	})
 }

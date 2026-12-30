@@ -25,6 +25,7 @@ func ref(kind string, m meta) Identity {
 }
 
 type Report struct {
+	WorkerChecks     []WorkerCheck     `json:"workerChecks,omitempty"`
 	CSIAudited       bool              `json:"csiAudited,omitempty"`
 	OCIAudited       bool              `json:"ociAudited,omitempty"`
 	SnapshotsAudited bool              `json:"snapshotsAudited,omitempty"`

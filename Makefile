@@ -42,6 +42,7 @@ native-runtime:
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(NATIVE_ARCH) go build -trimpath -buildvcs=false -o bin/native-runtime/linux-$(NATIVE_ARCH)/cmotion-gate ./kubernetes/cmd/cmotion-gate
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(NATIVE_ARCH) go build -trimpath -buildvcs=false -o bin/native-runtime/linux-$(NATIVE_ARCH)/cmotion-replica ./kubernetes/cmd/cmotion-replica
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(NATIVE_ARCH) go build -trimpath -buildvcs=false -o bin/native-runtime/linux-$(NATIVE_ARCH)/cmotion-mounts ./kubernetes/cmd/cmotion-mounts
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(NATIVE_ARCH) go build -trimpath -buildvcs=false -o bin/native-runtime/linux-$(NATIVE_ARCH)/cmotion-worker ./kubernetes/cmd/cmotion-worker
 	cp LICENSE NOTICE bin/native-runtime/
 
 # The read-only CRI client has its own dependency graph and release path.

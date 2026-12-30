@@ -20,9 +20,11 @@ import (
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/mountstate"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/native"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/plan"
+	"github.com/Blueteam-au/cMotion/kubernetes/internal/workerstatus"
 )
 
 type options struct {
+	workerEvidence    string
 	csiEvidence       string
 	mountEvidence     string
 	ebsEvidence       string
@@ -58,6 +60,7 @@ Use kubectl get motionworkloads,migrations -n cmotion-system for status.`)
 		f.PrintDefaults()
 	}
 	f.StringVar(&o.journal, "journal", "", "private controller directory for native Pod experiments")
+	f.StringVar(&o.workerEvidence, "worker-evidence", "", "compare trusted Linux CPU, kernel and runtime binary observations from a regular file or - for stdin")
 	f.StringVar(&o.csiEvidence, "csi-evidence", "", "compare trusted CSI plugin observations on both workers from a regular file or - for stdin")
 	f.StringVar(&o.mountEvidence, "mount-evidence", "", "compare fresh cmotion-mounts output for all selected workers from a regular file or - and audit volume aliases")
 	f.StringVar(&o.ebsEvidence, "ebs-evidence", "", "compare EC2 DescribeVolumes JSON from a regular file or - and audit volume aliases")
@@ -107,7 +110,7 @@ Use kubectl get motionworkloads,migrations -n cmotion-system for status.`)
 		return o, fmt.Errorf("invalid value for --%s", invalid)
 	}
 	stdin := 0
-	for _, source := range []string{o.evidence, o.ebsEvidence, o.csiEvidence, o.mountEvidence} {
+	for _, source := range []string{o.evidence, o.ebsEvidence, o.csiEvidence, o.mountEvidence, o.workerEvidence} {
 		if source == "-" {
 			stdin++
 		}
@@ -149,7 +152,7 @@ Use kubectl get motionworkloads,migrations -n cmotion-system for status.`)
 		}
 		return o, o.inspect.Validate()
 	}
-	if all || snapshots || auditSnapshots || audit || routes || placement || o.evidence != "" || o.ebsEvidence != "" || o.csiEvidence != "" || o.mountEvidence != "" {
+	if all || snapshots || auditSnapshots || audit || routes || placement || o.workerEvidence != "" || o.evidence != "" || o.ebsEvidence != "" || o.csiEvidence != "" || o.mountEvidence != "" {
 		return o, errors.New("use inventory options with a native plan, check or dry run")
 	}
 	pod := strings.HasPrefix(o.cmd.Name, "pod/")
@@ -219,6 +222,13 @@ func readEvidence[T any](path string, read func(io.Reader) (T, error)) (T, error
 
 func (o options) inspectWorkload(ctx context.Context, out io.Writer) error {
 	opts := *o.inspect
+	if o.workerEvidence != "" {
+		rows, err := readEvidence(o.workerEvidence, workerstatus.Read)
+		if err != nil {
+			return err
+		}
+		opts.Workers = rows
+	}
 	if o.csiEvidence != "" {
 		rows, err := readEvidence(o.csiEvidence, csistatus.Read)
 		if err != nil {

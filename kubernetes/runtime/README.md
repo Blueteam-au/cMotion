@@ -67,6 +67,8 @@ Use [the Service route audit](routes.md) with `--audit-routes` for Pod, controll
 
 With `--audit-volumes` the plugin checks all PVs for matching handles and [overlapping local or NFS paths](mounts.md#declarations-that-share-a-directory). It compares inline hostPath and NFS mounts from Pods in the requested scope. This comparison cannot rule out other network names, bind mounts, external clients or unobserved namespaces.
 
+Compare [Linux workers](workers.md) with `--worker-evidence FILE` for CPU, kernel, page size, security modules, cgroup controllers and the actual runc and CRIU binaries. Missing evidence leaves this optional check unperformed.
+
 Compare [live CSI driver identities, topology and capabilities](csi.md) with `--csi-evidence FILE`. Optional controller observations cover snapshots, cloning and reported node publications. No driver operation changes storage.
 
 Compare [kubelet publications and CSI staging mounts](mounts.md) using `--mount-evidence FILE` or `--mount-evidence -`. This enables the PV alias audit. Each selected worker, including the destination, must supply one fresh observation. In a whole-node plan, even a residual stage after the last Pod disappears prevents clearance.

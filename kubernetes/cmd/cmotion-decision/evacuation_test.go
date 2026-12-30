@@ -91,6 +91,34 @@ func pair() (ledger, observation) {
 	return l, observation{ID: strings.Repeat("d", 64), Namespace: s.Namespace, Order: []string{"redis", "store"}, Inventory: r}
 }
 
+func TestWorkerCheckMustRemainCompleteDuringEvacuation(t *testing.T) {
+	l, obs := pair()
+	ok := plan.WorkerCheck{Source: obs.Inventory.Subject, DistinctBoot: true, Kernel: true, CPU: true, Count: true,
+		PageSize: true, Cgroup: true, SecurityModules: "same-names", CRIU: true, Runc: true}
+	bad, wrong := ok, ok
+	bad.CPU = false
+	wrong.Source.UID = "stale"
+	for _, checks := range [][]plan.WorkerCheck{{}, {bad}, {wrong}, {ok, ok}} {
+		obs.Inventory.WorkerChecks = checks
+		if _, err := l.observe(obs); err == nil || l.active() != nil {
+			t.Fatal("queued with invalid worker comparison")
+		}
+	}
+	obs.Inventory.WorkerChecks = []plan.WorkerCheck{ok}
+	if e, err := l.observe(obs); err != nil || !e.CheckWorkers {
+		t.Fatal(e, err)
+	}
+	obs.Order = nil
+	obs.Inventory.WorkerChecks = nil
+	if _, err := l.observe(obs); err == nil || !l.active().CheckWorkers {
+		t.Fatal("lost required worker comparison after starting")
+	}
+	obs.Inventory.WorkerChecks = []plan.WorkerCheck{ok}
+	if _, err := l.observe(obs); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRejectUnsafeEvacuation(t *testing.T) {
 	for _, change := range []func(*observation){
 		func(q *observation) { q.Inventory.Evacuation.WholeNode = false },

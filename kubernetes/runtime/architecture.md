@@ -283,6 +283,7 @@ The planner recognizes the [standard EBS and EKS Auto Mode provisioners](https:/
 | Traffic | Persistent loopback client with a short-lived Service connection per write. The [guest and dedicated pair socket tests](#preserving-one-redis-connection) also preserve one prearranged Redis connection. No general Pod IP, existing Service session, UDP, mesh or external traffic guarantee |
 | Scheduling | Default scheduler, hostname pin, pool selector, required node affinity, a NoSchedule toleration and TCP readiness in the policy fixture. Capacity is a lower bound in cores, bytes and Pod slots. The [topology trial](placement.md) also covers selected hard Pod affinity, anti-affinity and spread conflicts. Admission remains subject to the real scheduler and current reservations |
 | Recovery | One test coordinator at a time. Crash tests use fsynced private journals and checkpoint frames, an independently held client and surviving workers. No HA, worker loss, provider partition, general webhook outage or API partition guarantee |
+| Worker inspection | [Optional Linux collector](workers.md) checks execution prerequisites on each source and destination. Distinct boots and matching observed fields still require a workload-specific restore test. |
 | Runtime | K3s in two containers, two ARM64 guests on one machine, and [two separate x86-64 Debian EC2 workers](ec2.md) with matched kernels. No heterogeneous CPU, mixed kernel, mixed driver, rootless, SELinux or alternate runtime qualification |
 
 ## Rollout plan
