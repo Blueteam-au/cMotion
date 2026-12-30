@@ -18,7 +18,18 @@ type firstWrite struct {
 
 func (s state) validFirstWrite() bool {
 	ack := s.FirstWrite
-	if !s.SupervisedRelay || s.Storage != "nfs" || s.Phase != "Activated" && s.Phase != "Committed" {
+	if !s.SupervisedRelay || s.Phase != "Activated" && s.Phase != "Committed" {
+		return ack == nil
+	}
+	if s.switchRelay() {
+		if ack == nil || s.Storage != "none" || !s.releasedOnce() || !s.residentMatches(s.After) || s.Before != s.After {
+			return false
+		}
+		w := s.After
+		w.Count, w.Chain, w.Offset = s.Resumed.Count, s.Resumed.Chain, w.Offset+1
+		return *ack == (firstWrite{Witness: w}) && s.residentMatches(w)
+	}
+	if s.Storage != "nfs" {
 		return ack == nil
 	}
 	old := s.Before
@@ -40,6 +51,10 @@ func (s state) validFirstWrite() bool {
 }
 
 func (s state) publicationOwner() bool {
+	if s.switchRelay() {
+		return !s.StorageFenced && !s.SourceRetired && s.StartedPod != nil &&
+			s.StartedPod.Endpoint != s.LiveService.Active.Endpoint && s.SiblingGated == nil && s.SiblingAfter == nil
+	}
 	if s.Sibling != nil {
 		return !s.StorageFenced && s.SiblingGated != nil &&
 			s.SiblingGated.Identity == s.Sibling.Identity && s.SiblingGated.Count > s.Sibling.Count &&

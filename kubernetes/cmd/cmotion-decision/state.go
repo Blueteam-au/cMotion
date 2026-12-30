@@ -85,6 +85,7 @@ type layer struct {
 	PageBytes                                int64
 }
 type state struct {
+	HTTPStream    *progress        `json:"httpStream,omitempty"`
 	NativeRequest *nativejob.Scope `json:"nativeRequest,omitempty"`
 	HoldMs        float64          `json:"holdMs,omitempty"`
 	LiveTemplate  *templateReceipt `json:",omitempty"`
@@ -230,10 +231,17 @@ func (s state) next() []string {
 	case "Commit":
 		return []string{"Publishing"}
 	case "Publishing":
+		if s.switchRelay() {
+			return []string{"Switching"}
+		}
 		if s.SupervisedRelay {
 			return []string{"Resuming"}
 		}
 		return []string{"Activated"}
+	case "Switching":
+		if s.switchRelay() {
+			return []string{"Resuming"}
+		}
 	case "Resuming":
 		if s.SupervisedRelay {
 			return []string{"Activated"}
@@ -292,7 +300,7 @@ func (s state) recovery() (string, error) {
 		}
 	case "Commit":
 		return "publish", nil
-	case "Publishing", "Resuming", "Activated":
+	case "Publishing", "Switching", "Resuming", "Activated":
 		if s.inspectPublication() {
 			return "inspect-publication", nil
 		}

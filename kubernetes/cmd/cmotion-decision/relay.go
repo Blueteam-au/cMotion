@@ -6,19 +6,27 @@ import (
 	"reflect"
 )
 
-// This handshake requires the independent writer, dedicated Services
-// and a retired source. For a mounted StatefulSet the first release
-// additionally needs an observed on-disk transaction before streaming.
+// The guarded HTTP Pod keeps its source frozen, with an exclusive
+// worker grant. Controllers must already have retired their source.
+func (s state) switchRelay() bool {
+	return s.SupervisedRelay && s.Kind == "Pod" && s.GuardedRestore && s.LiveService != nil
+}
+
 func (s state) relayProfile() bool {
-	return s.SupervisedRelay && txID.MatchString(s.Tx) && s.Origin != (origin{}) &&
-		(s.Kind == "Deployment" || s.Kind == "StatefulSet") &&
-		s.OriginalPolicy == nil && s.validOrigin() && s.Source.Container == "redis" &&
-		(s.Storage == "none" || s.Storage == "nfs" && s.Origin.Single != (importedController{})) && !s.DirectTCP && s.Group == nil && !s.ServiceIsolation &&
-		s.DirectCRI && s.SourceRoutes != nil
+	if !s.SupervisedRelay || !txID.MatchString(s.Tx) || s.Origin == (origin{}) || !s.validOrigin() ||
+		s.OriginalPolicy != nil || s.DirectTCP || s.Group != nil || s.ServiceIsolation || !s.DirectCRI || s.SourceRoutes == nil {
+		return false
+	}
+	if s.switchRelay() {
+		return s.Storage == "none" && s.Sibling == nil && s.Origin.HTTP != (httpWitness{}) &&
+			s.Origin.Template != (templateBinding{}) && s.validGuard()
+	}
+	return (s.Kind == "Deployment" || s.Kind == "StatefulSet") && s.Source.Container == "redis" &&
+		(s.Storage == "none" || s.Storage == "nfs" && s.Origin.Single != (importedController{}))
 }
 
 func (s state) noRelayEvidence() bool {
-	return s.FirstWrite == nil && s.ResumeRoutes == nil && s.Held.ReleaseTx == "" && s.Held.ReleaseHoldUS == 0 &&
+	return s.HTTPStream == nil && s.FirstWrite == nil && s.ResumeRoutes == nil && s.Held.ReleaseTx == "" && s.Held.ReleaseHoldUS == 0 &&
 		s.Resumed.ReleaseTx == "" && s.Resumed.ReleaseHoldUS == 0
 }
 
@@ -39,14 +47,26 @@ func (s state) releasedOnce() bool {
 func (s state) resumeMembership() bool {
 	start, before := s.binding(s.SourceRoutes, s.Source.UID)
 	end, after := s.binding(s.ResumeRoutes, s.Destination.UID)
-	return before && after && start != nil && reflect.DeepEqual(start, end)
+	if !before || !after || start == nil || end == nil {
+		return false
+	}
+	if s.switchRelay() {
+		// The selector is still narrowed to the exact destination. Its
+		// original configuration can return only after source retirement.
+		p := s.LiveService.Serving
+		if p == nil || len(s.ResumeRoutes.Services) != 1 || s.ResumeRoutes.Services[0].Service != p.Service {
+			return false
+		}
+		start.Dedicated.Configuration = p.Configuration
+	}
+	return *start == *end
 }
 
 // Recovery can authorize inspection only. A missing writer or an
 // ambiguous response must never produce a second release command.
 func (s state) inspectPublication() bool {
 	c, d := s.Candidate, s.Destination
-	if !s.relayProfile() || !s.VerificationGated || !s.SourceRetired ||
+	if !s.relayProfile() || s.HTTPStream != nil || !s.VerificationGated || s.SourceRetired == s.switchRelay() ||
 		!s.publicationOwner() || !s.validFirstWrite() || !s.sealedConfig() ||
 		!reflect.DeepEqual(s.PublishingConfig, s.OriginalConfig) || !reflect.DeepEqual(s.VerifiedConfig, s.OriginalConfig) ||
 		!s.taskCRI(d, s.DestinationRuntime, true) || c.UID != d.UID || c.ID != d.ID || c.Name != d.Name ||
@@ -63,7 +83,7 @@ func (s state) inspectPublication() bool {
 	if s.RouteVerified || s.SiblingAfter != nil || s.Resumed != (progress{}) {
 		return false
 	}
-	return s.Phase == "Publishing" && s.ResumeRoutes == nil ||
+	return (s.Phase == "Publishing" || s.Phase == "Switching" && s.switchRelay()) && s.ResumeRoutes == nil ||
 		s.Phase == "Resuming" && s.resumeMembership()
 }
 
@@ -74,7 +94,7 @@ func (s state) checkRelay(n state) bool {
 	if !s.SupervisedRelay {
 		return n.noRelayEvidence()
 	}
-	if !n.relayProfile() || !n.validFirstWrite() ||
+	if !n.relayProfile() || !n.validFirstWrite() || !n.confirmStream() ||
 		n.Phase != "Activated" && !reflect.DeepEqual(s.FirstWrite, n.FirstWrite) {
 		return false
 	}
@@ -92,7 +112,7 @@ func (s state) checkRelay(n state) bool {
 		return false
 	}
 	switch n.Phase {
-	case "Publishing", "Resuming", "Activated":
+	case "Publishing", "Switching", "Resuming", "Activated":
 		return n.inspectPublication()
 	case "RolledBack":
 		return n.releasedOnce() && n.ResumeRoutes == nil
@@ -100,4 +120,22 @@ func (s state) checkRelay(n state) bool {
 		return s.inspectPublication() && n.Destination == s.Destination && s.Before == n.Before && s.After == n.After
 	}
 	return true
+}
+
+// After the first response the relay deliberately waits for independent
+// verification. Also prove a later write through the reopened stream.
+func (s state) confirmStream() bool {
+	if !s.switchRelay() || s.Phase != "Committed" {
+		return s.HTTPStream == nil
+	}
+	r, next := s.Resumed, s.HTTPStream
+	if next == nil || !s.releasedOnce() || next.ReleaseTx != "" || next.ReleaseHoldUS != 0 ||
+		r.Count < 1 || next.Count <= r.Count || next.Count-r.Count > 65536 || !token.MatchString(next.Chain) {
+		return false
+	}
+	chain := r.Chain
+	for count := r.Count; count < next.Count; count++ {
+		chain = fmt.Sprintf("%x", sha1.Sum([]byte(fmt.Sprintf("%s:%d", chain, count+1))))
+	}
+	return chain == next.Chain
 }

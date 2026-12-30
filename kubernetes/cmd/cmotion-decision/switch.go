@@ -38,30 +38,48 @@ func (s state) validServiceHandoff() bool {
 	if _, ok := s.binding(s.SourceRoutes, s.Source.UID); !ok {
 		return false
 	}
-	published := s.Phase == "Activated" || s.Phase == "Committed"
-	if !published {
+	// With a supervised writer the original selector is journaled before
+	// the API patch and the held route before the readiness gate opens.
+	active := s.Phase == "Activated" || s.Phase == "Committed"
+	resuming := s.switchRelay() && s.Phase == "Resuming"
+	narrowed := s.switchRelay() && s.Phase == "Switching"
+	planned := s.switchRelay() && s.Phase == "Publishing"
+	if !active && !resuming && !narrowed && !planned {
 		return v.Selected == nil && v.Held == nil && v.Serving == nil && v.Retired == nil && v.Stopped == nil
 	}
-	if !s.RouteVerified || s.LiveTemplate == nil || v.Selected == nil || v.Held == nil || v.Serving == nil {
+	if s.RouteVerified != active || s.LiveTemplate == nil || v.Selected == nil ||
+		s.Phase != "Committed" && (v.Retired != nil || v.Stopped != nil || s.SourceRetired) {
 		return false
 	}
 	h := s.handoff()
 	original := plan.RouteObservation{Stage: plan.Select, Service: h.Primary.Service, Configuration: h.Primary.Configuration,
 		ReadyUID: s.Source.UID, DestinationUID: s.Destination.UID, SelectorTerms: h.SelectorTerms}
-	if *v.Selected != original || !txID.MatchString(v.Held.Configuration) || v.Held.Configuration == original.Configuration ||
+	if *v.Selected != original {
+		return false
+	}
+	if planned {
+		return v.Held == nil && v.Serving == nil
+	}
+	if v.Held == nil || !txID.MatchString(v.Held.Configuration) || v.Held.Configuration == original.Configuration ||
 		v.Held.Service.Version == "" || v.Held.Service.Version == original.Service.Version {
 		return false
 	}
 	held := original
 	held.ReadyUID, held.Stage = "", plan.Held
 	held.Service.Version, held.Configuration = v.Held.Service.Version, v.Held.Configuration
+	if *v.Held != held {
+		return false
+	}
+	if narrowed {
+		return v.Serving == nil
+	}
 	serving := held
 	serving.ReadyUID, serving.Stage = s.Destination.UID, plan.Serving
-	if *v.Held != held || *v.Serving != serving {
+	if v.Serving == nil || *v.Serving != serving {
 		return false
 	}
 	if s.Phase != "Committed" {
-		return v.Retired == nil && v.Stopped == nil && !s.SourceRetired
+		return true
 	}
 	serving.Stage = plan.Retired
 	return s.SourceRetired && v.Retired != nil && *v.Retired == serving && v.Stopped != nil &&
@@ -76,7 +94,16 @@ func (s state) keepsServiceHandoff(n state) bool {
 		return true
 	}
 	before, after := *s.LiveService, *n.LiveService
-	if n.Phase == "Activated" {
+	if n.switchRelay() {
+		switch n.Phase {
+		case "Publishing":
+			after.Selected = nil
+		case "Switching":
+			after.Held = nil
+		case "Resuming":
+			after.Serving = nil
+		}
+	} else if n.Phase == "Activated" {
 		after.Selected, after.Held, after.Serving = nil, nil, nil
 	}
 	if n.Phase == "Committed" {
@@ -112,12 +139,30 @@ func (l *ledger) auditService(tx string, in io.Reader, out io.Writer) error {
 		if s.Phase != "Activated" || input.Stopped == nil || !input.Stopped.RetiredFrom(s.LiveService.Active, s.SourceRuntime.CRI.Identity) {
 			return errServiceAudit
 		}
-	} else if s.Phase != "Publishing" || input.Stopped != nil {
+	} else if input.Stopped != nil || !s.mayInspectRoute(input.Stage) {
 		return errServiceAudit
 	}
 	observed, err := s.handoff().Inspect(input.Stage, input.View)
 	if err != nil {
 		return err
+	}
+	if s.switchRelay() {
+		v := s.LiveService
+		switch input.Stage {
+		case plan.Select:
+			if v.Selected != nil && observed != *v.Selected {
+				return errServiceAudit
+			}
+		case plan.Held:
+			if v.Held != nil && observed != *v.Held {
+				return errServiceAudit
+			}
+		case plan.Serving:
+			if v.Held == nil || v.Held.Service != observed.Service || v.Held.Configuration != observed.Configuration ||
+				v.Serving != nil && observed != *v.Serving {
+				return errServiceAudit
+			}
+		}
 	}
 	if input.Stage == plan.Retired {
 		want := *s.LiveService.Serving
@@ -127,4 +172,21 @@ func (l *ledger) auditService(tx string, in io.Reader, out io.Writer) error {
 		}
 	}
 	return json.NewEncoder(out).Encode(observed)
+}
+
+func (s state) mayInspectRoute(stage string) bool {
+	if !s.switchRelay() {
+		return s.Phase == "Publishing"
+	}
+	switch s.Phase {
+	case "Commit":
+		return stage == plan.Select
+	case "Publishing":
+		return stage == plan.Select || stage == plan.Held
+	case "Switching":
+		return stage == plan.Held || stage == plan.Serving
+	case "Resuming", "Activated":
+		return stage == plan.Serving
+	}
+	return false
 }

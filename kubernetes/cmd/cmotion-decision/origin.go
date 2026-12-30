@@ -89,7 +89,7 @@ func (s state) validOrigin() bool {
 	case "Committed":
 		final = o.SpecSHA256
 		fallthrough
-	case "Commit", "Publishing", "Resuming", "Activated":
+	case "Commit", "Publishing", "Switching", "Resuming", "Activated":
 		destination = o.SpecSHA256
 	}
 	if s.SourceSpec != o.SpecSHA256 || s.DestinationSpec != destination || s.FinalSpec != final {

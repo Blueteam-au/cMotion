@@ -37,7 +37,7 @@ func (s state) validLayout() bool {
 			return false
 		}
 	case "Paused", "Frozen", "Evicting", "Evicted", "EvictionDenied", "RollingBack", "RolledBack", "Restoring":
-	case "Commit", "Publishing", "Resuming", "Activated", "Committed":
+	case "Commit", "Publishing", "Switching", "Resuming", "Activated", "Committed":
 		restored = true
 	default:
 		return false

@@ -23,12 +23,12 @@ func (s state) validGuard() bool {
 	}
 	if !s.validServiceHandoff() || s.Kind != "Pod" || s.restartPolicy() != "Never" || !s.validReservation() || !s.validOrigin() ||
 		!s.DirectCRI || !s.LayoutAudited || s.Origin.Layout == "" || s.RuntimeFirst || s.DirectTCP || s.DirtyPages ||
-		s.Group != nil || s.Storage != "none" || s.ServiceIsolation || s.SupervisedRelay || s.OriginalPolicy != nil ||
+		s.Group != nil || s.Storage != "none" || s.ServiceIsolation || s.SupervisedRelay && s.LiveService == nil || s.OriginalPolicy != nil ||
 		s.OriginalConfig != nil || s.SourceRuntime.Tree.Count != 0 || !s.SourceRuntime.CRI.Identity.Valid() {
 		return false
 	}
 
-	running := s.Phase == "Commit" || s.Phase == "Publishing" || s.Phase == "Activated" || s.Phase == "Committed"
+	running := s.Phase == "Commit" || s.Phase == "Publishing" || s.Phase == "Switching" || s.Phase == "Resuming" || s.Phase == "Activated" || s.Phase == "Committed"
 	if running != (s.StartedPod != nil) {
 		return false
 	}
@@ -53,7 +53,7 @@ func (s state) validGuard() bool {
 		if s.RestoreDecision == nil {
 			return s.WithdrawnPod == nil
 		}
-	case "Commit", "Publishing", "Activated", "Committed":
+	case "Commit", "Publishing", "Switching", "Resuming", "Activated", "Committed":
 	default:
 		return false
 	}

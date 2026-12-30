@@ -10,6 +10,11 @@ import (
 
 func waitingRestore(t *testing.T) state {
 	t.Helper()
+	return waitingFor(t, false)
+}
+
+func waitingFor(t *testing.T, http bool) state {
+	t.Helper()
 	s := importedPod()
 	s.Origin.Layout, s.SourceRuntime.Layout, s.LayoutAudited = tx, tx, true
 	s.GuardedRestore = true
@@ -18,6 +23,12 @@ func waitingRestore(t *testing.T) state {
 	s.PodPreview.RestartPolicy = "Never"
 	live.PodReservation.RestartPolicy = "Never"
 	live.PodReservation.Reservation.UID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+	if http {
+		s, _ = templateFixture(t)
+		s.Phase, s.Rounds, s.SupervisedRelay = "Preparing", nil, true
+		i := s.SourceRuntime.CRI.Identity
+		s.LiveService = &serviceHandoff{Active: cristatus.PodScope{UID: i.UID, ID: i.ID, Sandbox: i.Sandbox, Endpoint: tx, RuntimeVersion: i.RuntimeVersion, State: "active"}}
+	}
 	if err := s.start(); err != nil {
 		t.Fatal(err)
 	}
@@ -26,6 +37,9 @@ func waitingRestore(t *testing.T) state {
 	}
 	transition(t, &s, "Reserved", func(n *state) {
 		n.PodReservation = live.PodReservation
+		if http {
+			n.LiveTemplate = &templateReceipt{Name: live.Candidate.Name, SelectorTerms: 2, SourceVersion: n.PodPreview.Source.Version}
+		}
 		n.Candidate.Name, n.Candidate.UID = live.Candidate.Name, n.PodReservation.Reservation.UID
 	})
 	transition(t, &s, "SandboxReady", func(n *state) {
@@ -34,10 +48,18 @@ func waitingRestore(t *testing.T) state {
 			Endpoint: strings.Repeat("8", 64), Sandbox: strings.Repeat("f", 64), RuntimeVersion: n.SourceRuntime.CRI.RuntimeVersion}
 	})
 	transition(t, &s, "Prepared", nil)
-	transition(t, &s, "Holding", func(n *state) { n.Held = progress{Count: 12, Chain: strings.Repeat("f", 40)} })
+	transition(t, &s, "Holding", func(n *state) {
+		n.Held = progress{Count: 12, Chain: strings.Repeat("f", 40)}
+		if http {
+			n.Held.ReleaseTx = n.Tx
+		}
+	})
 	transition(t, &s, "Freezing", func(n *state) {
 		n.Before = witness{Count: n.Held.Count, Chain: n.Held.Chain, Hostname: n.Origin.Hostname,
 			RunID: n.Origin.RunID, ResidentSHA256: n.Origin.ResidentSHA256}
+		if http {
+			n.Before.FD, n.Before.Offset = n.Origin.HTTP.FD, n.Held.Count
+		}
 	})
 	transition(t, &s, "Paused", func(n *state) { n.FrozenLayout = tx })
 	transition(t, &s, "Frozen", func(n *state) {
