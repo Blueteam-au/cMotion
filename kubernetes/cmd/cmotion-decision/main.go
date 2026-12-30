@@ -11,8 +11,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 
 	"github.com/Blueteam-au/cMotion/internal/migration"
+	"github.com/Blueteam-au/cMotion/kubernetes/internal/csifence"
 )
 
 type owner struct {
@@ -20,6 +22,7 @@ type owner struct {
 	Service                          service
 	Kind, SubjectUID, Storage, RunID string
 	Writes                           int64
+	Publication                      *csifence.Observation `json:",omitempty"`
 }
 type ledger struct {
 	Namespace   string
@@ -82,7 +85,8 @@ func (l *ledger) record(next json.RawMessage) error {
 			return errors.New("reused transaction")
 		}
 		if exists && (previous.Task != n.Source || previous.Service != n.Service || previous.Kind != n.Kind ||
-			previous.Storage != n.Storage || n.Kind != "Pod" && previous.SubjectUID != n.SubjectUID) {
+			previous.Storage != n.Storage || n.Kind != "Pod" && previous.SubjectUID != n.SubjectUID ||
+			!reflect.DeepEqual(n.CSISource, previous.Publication)) {
 			return errors.New("recorded owner, workload or Service changed")
 		}
 		if l.Current == nil {
@@ -108,11 +112,12 @@ func (l *ledger) record(next json.RawMessage) error {
 		}
 	}
 	if n.Phase == "Committed" || n.Phase == "RolledBack" {
-		current := n.Source
+		current, publication := n.Source, n.CSISource
 		if n.Phase == "Committed" {
-			current = n.Destination
+			current, publication = n.Destination, n.CSITarget
 		}
-		l.Owners[n.App] = owner{current, n.Service, n.Kind, n.SubjectUID, n.Storage, n.Before.RunID, n.Resumed.Count}
+		l.Owners[n.App] = owner{Task: current, Service: n.Service, Kind: n.Kind, SubjectUID: n.SubjectUID,
+			Storage: n.Storage, RunID: n.Before.RunID, Writes: n.Resumed.Count, Publication: publication}
 	}
 	l.Current = next
 	return nil

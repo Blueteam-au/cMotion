@@ -57,6 +57,29 @@ Across VM commits, the checkpoints sent 125,630,466 initial, 24,185,543 second a
 
 The two [paired trials](architecture.md#selecting-one-of-two-replicas) moved one replica per controller with independently routed writes to a live sibling. The Docker siblings verified 13,367 writes, with a maximum gap of 226.005 ms and a maximum latency of 102.868 ms. The VM siblings verified 9,874 writes, with a maximum gap of 59.438 ms and a maximum latency of 29.449 ms. Neither pair required a dial retry. The sibling measurements describe only their own traffic. They cannot substitute for measured interruptions to the migrating processes.
 
+## Follow-up CSI trials
+
+Three fresh clusters added **24 commits, nine intentional rollbacks and 69,411 verified writes**. This includes 18 memory-only moves, two NFS StatefulSet moves and four StatefulSet moves that detached and reattached a virtual disk. The three evacuations completed. Each cluster refused one unreserved start and one preflight with an exhausted budget. Across the three runs there were 15 controller and three receiver interruptions, zero dial retries and zero detected integrity failures. The per-move and trial files are `docs/results/2026-12-30-runtime-csi-{moves,trials}.csv` in the testing checkout.
+
+| Trial | Writes | Median total | Median hold | Max client gap | Max latency | Evacuation | Between-move recovery |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Docker dynamic NFS RWO | 24,724 | 12,534.7 | 7,379.55 | 16,265.695 | 16,244.282 | 62,760.6 | 1,371.8 |
+| VM attached RWO | 22,123 | 8,519.45 | 4,778.5 | 24,778.069 | 24,757.91 | 58,449.2 | 1,112.4 |
+| VM attached RWOP | 22,564 | 8,942.65 | 5,135 | 26,366.446 | 26,346.3 | 68,594.9 | 1,076.6 |
+
+The [attached disk](architecture.md#attachment-and-release) was a 128 MiB ext4 filesystem on one exclusive virtual SCSI device. The source of each outward move started as an ordinary Redis process with an open append-only file on a prebound PVC. The replica retained its ordinal, Service, PVC, PV, filesystem, run ID, file descriptor and offset while changing Pod UID, worker and attachment UID. A controller was killed at the detached boundary on both outward moves. Before granting ownership, recovery had to see no device on either worker, no mount, no Kubernetes attachment, an unchanged binding and a single unscheduled claimant.
+
+| Disk move | Total | Hold | Release | Grant to verified mount | Forward recovery |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| RWO A to B | 23,052.9 | 20,522 | 3,916 | 11,592.6 | 15,522 |
+| RWO B to A | 27,464.5 | 24,767.1 | 11,509.2 | 8,621.7 | — |
+| RWOP A to B | 28,351.5 | 25,563.3 | 9,532.3 | 10,802.1 | 14,889.8 |
+| RWOP B to A | 32,289.7 | 26,366.7 | 13,176.2 | 8,203.3 | — |
+
+Release starts on accepted eviction. Grant to verified mount includes Kubernetes scheduling, CSI publication and sandbox creation. Forward recovery overlaps these intervals. The RWO outward move preserved descriptor 9 at byte 246,148. A separate provider check refused simultaneous attachment, release of a mounted device and stale permission reuse. No disk image was copied as part of attachment. The NFS run also replayed 5,194 writes from each of the three closed trees in an offline snapshot and clone exercise lasting 14,017.7 ms.
+
+Across these 24 commits, the three passes sent 103,309,711, 26,688,819 and 45,547,377 logical checkpoint bytes, or 24,229,198 encoded bytes. Median final-to-initial ratio was 29.35%. Median worker load was 0.53175 cores and median RAM change was +38,529,024 bytes. The maximum pre-copy latency was 421.61 ms. Median forward recovery within a move was 4,944 ms and median rollback took 783.3 ms. None of the 24 holds met the one-second objective.
+
 ## What counted as a commit
 
 - Kubernetes and containerd identified a new Pod UID, sandbox, container ID, cgroup and shim on the requested worker. The image digest stayed constant. The shim owned the restored process. Its security settings, sandbox namespaces, hostname and stats were checked. A final controlled shutdown had to produce a clean kubelet exit event and logs for Redis.
@@ -85,6 +108,7 @@ The following earlier trials are excluded from the measured series. Corrections 
 - An activated move was left unconfirmed while the source Pod was still terminating. A later local-PV evacuation stopped after six commits when a terminal Pod with a deletion timestamp remained in the API. Retirement now checks the exact UID even when the Pod is terminal or has lost its labels. The inventory keeps unresolved finalizers and terminating UIDs in the remaining set.
 - Docker dropped the export container's live address while stopped, blocking a recovery. Recovery now pins the original container and worker identities and rechecks the active network addresses. A separate run completed its checks but exited with a shell error after the running script was edited. That run was discarded.
 - The first backup checker attempted to open a read-only AOF for writing. The second failed a digest comparison. An isolated Redis shutdown reproduced the manifest's added end offset with unchanged data segments. The checker now validates that precise edit, compares the complete closed trees and replays a verified tmpfs copy. Neither earlier backup trial is counted.
+- The first full attached-disk trial timed out during initial scheduling with zero moves. The scheduler last reported an unbound immediate claim, even though the claim later read Bound. The runner now creates the exact ordinal PVC and checks the binding before submitting the StatefulSet. Both attached-disk trials used that ordering.
 - Three guest cluster bring-up attempts failed before migrating an application. Kube-proxy initially lacked the K3s iptables directory in its PATH. runc could not pivot from the initial RAM filesystem. Finally, containerd inherited a restrictive key-generation umask and created private image roots. The guest now supplies the K3s runtime paths, switches to a new ext4 root and starts the service with the normal 0022 umask.
 
 The [compatibility matrix](architecture.md) lists the supported runtime profile and explicit exclusions. Follow the [run instructions](README.md#run-the-experiment) and use the matching companion checkout. Keep the raw reports and transaction journals private.

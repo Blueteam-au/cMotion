@@ -66,9 +66,13 @@ On an ARM64 host with QEMU, hardware virtualization, OpenSSH and cpio, the compa
 CMOTION_SRC="$PWD" ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-memory
 CMOTION_SRC="$PWD" LOCAL_PVC=1 ROUNDS=2 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-local
 CMOTION_SRC="$PWD" PEERS=1 LOCAL_PVC=1 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-paired
+CMOTION_SRC="$PWD" ATTACH=1 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-disk
+CMOTION_SRC="$PWD" ATTACH=1 ACCESS_MODE=ReadWriteOncePod ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-disk-rwop
 ```
 
-Only the private guest boot path may initialize a guest disk. Never invoke `vm-init` directly. The wrapper launches both machines, checks their distinct boot IDs and tears them down on exit. The two VMs share host hardware. Testing different CPUs, independent physical networks and storage-provider partitions remains necessary.
+With `ATTACH=1`, the runner builds a separate test-only Go module and loads two digest-pinned upstream CSI sidecars. It creates a 128 MiB data disk with one ext4 filesystem. The [provider and journal checks](architecture.md#attachment-and-release) require verified release before the second guest gets access. This option is incompatible with peer, local PV and NFS tests.
+
+Only the private VM runner may initialize its new guest disks. Never invoke `vm-init` directly. The wrapper launches both machines, checks their distinct boot IDs and tears them down on exit. The two VMs share host hardware. Testing different CPUs, independent physical networks and storage-provider partitions remains necessary.
 
 The application build creates `bin/native-runtime/kubectl-cmotion`, `cmotion-decision` and Linux binaries for the runtime, admission and replication experiments. The runner builds its own matching copies. It installs only the additional runtime handler and leaves the normal runc handler available. No manual changes to Docker Desktop, a workstation kubeconfig or an existing K3s server are required.
 
@@ -83,6 +87,7 @@ Read the [design and compatibility matrix](architecture.md) and [validation repo
 | CRIU reports a tar option error | Verify that the worker uses GNU tar with support for CRIU tmpfs images |
 | A worker rejects tracking dirty pages | The test sends verified blocks from complete dumps. Do not claim kernel pre-dump support from a successful full checkpoint |
 | The CSI Pod cannot propagate mounts | Verify the disposable worker's private kubelet mount is shared. Do not change the workstation mount table |
+| The virtual disk remains detached or a CSI RPC stalls | Inspect the exact attachment UID, worker registration, permitted owner, driver logs, guest mount tables and hypervisor state. Never replay an unknown hot-unplug or force attachment |
 | Restore cannot reopen a file | Compare the mount, client ACL, export identity mapping, file owner, write access, checksum and offset. Never open both workers for concurrent writes |
 | A budget denies eviction | Keep the original writer fenced until the source UID, absence of a serving candidate and unchanged data are verified. Never use force deletion |
 | The controller lost a response | Treat the result as unknown. A repeat of the last API call may create a second owner. Use the recorded decision and the proven recovery boundaries only |

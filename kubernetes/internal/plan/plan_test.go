@@ -138,6 +138,26 @@ func TestCSI(t *testing.T) {
 	}
 }
 
+func TestTerminalClaimantWithPendingCleanup(t *testing.T) {
+	for _, tc := range []struct {
+		meta string
+		want int
+	}{
+		{`"uid":"finished"`, 0},
+		{`"uid":"terminating","deletionTimestamp":"now"`, 1},
+		{`"uid":"pending","finalizers":["example.org/release"]`, 1},
+		{`"uid":""`, 1},
+	} {
+		c := withCSI()
+		c["pods"] = strings.TrimSuffix(c["pods"], "]}") + `,{"metadata":{"namespace":"app","name":"other",` + tc.meta +
+			`},"status":{"phase":"Failed"},"spec":{"volumes":[{"persistentVolumeClaim":{"claimName":"data"}}]}}]}`
+		v := inspect(t, c, "pod/db-0").Pods[0].Volumes[0]
+		if len(v.OtherConsumers) != tc.want {
+			t.Fatalf("%s: %+v", tc.meta, v)
+		}
+	}
+}
+
 func TestPlacementAndSelectors(t *testing.T) {
 	c := base()
 	c["nodes b"] = strings.Replace(c["nodes b"], `"status":{`, `"spec":{"taints":[{"key":"maintenance","effect":"NoSchedule"}]},"status":{`, 1)

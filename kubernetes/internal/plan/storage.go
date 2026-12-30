@@ -164,7 +164,12 @@ func (i inventory) volume(p pod, v volume) VolumePlan {
 		}
 	}
 	for _, other := range i.pods {
-		if ns != other.Metadata.Namespace || other.Metadata.UID == p.Metadata.UID || other.Status.Phase == "Succeeded" || other.Status.Phase == "Failed" {
+		if ns != other.Metadata.Namespace || other.Metadata.UID != "" && other.Metadata.UID == p.Metadata.UID {
+			continue
+		}
+		// A final phase may precede unpublish and finalizer cleanup.
+		terminal := other.Status.Phase == "Succeeded" || other.Status.Phase == "Failed"
+		if terminal && other.Metadata.UID != "" && other.Metadata.DeletionTimestamp == "" && len(other.Metadata.Finalizers) == 0 {
 			continue
 		}
 		for _, m := range other.Spec.Volumes {
