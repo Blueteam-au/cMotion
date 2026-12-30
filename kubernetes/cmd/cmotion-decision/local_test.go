@@ -162,3 +162,55 @@ func TestLocalReservationAndRootJoin(t *testing.T) {
 		t.Fatal("storage-free workflow changed")
 	}
 }
+
+func TestLocalAOFBoundaries(t *testing.T) {
+	s := localStart()
+	s.DirtyPages = true
+	s.SourceRuntime.SystemdCgroup = true
+	s.DirectCRI = true
+	s.MountScope = &mountScope{}
+	s.Profile.LocalPV = "cmotion-" + s.Source.Node
+	if !s.validTracking() {
+		t.Fatal("rejected local tracked mode")
+	}
+	mark := func(n int64) progress { return progress{Count: n, Chain: strings.Repeat("f", 40)} }
+	for i, label := range []string{"initial", "delta", "final"} {
+		n := int64(10 + i*5)
+		s.Rounds = append(s.Rounds, layer{Layer: label, TrafficBefore: mark(n), TrafficDisk: mark(n + 2), TrafficAfter: mark(n + 4)})
+		var d diskCopy
+		end := localproof.AOFEnd{Count: n, Chain: mark(n).Chain}
+		d.Receipt.Tx, d.Receipt.Round, d.Receipt.End = s.Tx, label, end
+		d.Receipt.Tree.Files[1].Size = end.Size()
+		d.Receipt.Tree.Files[2].Size = 102
+		d.Receipt.Bytes = 625
+		if i == 0 {
+			d.Receipt.Bytes = end.Size() + 102
+		}
+		if i == 2 {
+			s.Held = mark(n)
+			s.Before.Offset = int64(end.Size())
+		}
+		s.DiskCopies = append(s.DiskCopies, d)
+		if !s.localReceipt(i) {
+			t.Fatal("rejected matching prefix", i)
+		}
+		s.DiskCopies[i].Receipt.End.Count++
+		if s.localReceipt(i) {
+			t.Fatal("accepted unacknowledged data")
+		}
+		s.DiskCopies[i] = d
+		s.DiskCopies[i].Receipt.Bytes++
+		if s.localReceipt(i) {
+			t.Fatal("unaccounted bytes")
+		}
+		s.DiskCopies[i] = d
+	}
+	s.Before.Offset--
+	if s.localReceipt(2) {
+		t.Fatal("final FD offset mismatch")
+	}
+	s.Rounds[1].TrafficDisk = s.Rounds[1].TrafficBefore
+	if s.localReceipt(1) {
+		t.Fatal("no writes during live copy")
+	}
+}

@@ -21,7 +21,7 @@ type pairPermit struct {
 	Deadline                       int64
 }
 
-const sessionImage = "docker.io/library/redis@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2"
+const sessionImage = redisImage
 
 func (p pairPermit) valid(t ticket, boot string, now int64) bool {
 	x := t.Target

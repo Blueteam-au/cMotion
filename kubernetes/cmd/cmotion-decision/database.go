@@ -30,6 +30,8 @@ type diskCopy struct {
 	Receipt struct {
 		Tx, Round, Root, Base string
 		Entries, Size, Bytes  int
+		End                   localproof.AOFEnd
+		Tree                  struct{ Files [3]struct{ Size int } }
 	}
 }
 
@@ -47,6 +49,32 @@ func (d *diskCopy) UnmarshalJSON(raw []byte) error {
 func (s state) localReceipt(index int) bool {
 	d := s.DiskCopies[index].Receipt
 	if d.Tx != s.Tx || d.Round != s.Rounds[index].Layer {
+		return false
+	}
+	if s.DirtyPages {
+		layer := s.Rounds[index]
+		point := layer.TrafficBefore
+		if index == 2 {
+			point = s.Held
+			if int64(d.End.Size()) != s.Before.Offset {
+				return false
+			}
+		} else if layer.TrafficDisk.Count <= point.Count+1 || layer.TrafficAfter.Count <= layer.TrafficDisk.Count ||
+			!token.MatchString(layer.TrafficDisk.Chain) || !token.MatchString(layer.TrafficAfter.Chain) {
+			return false
+		}
+		if d.Root != "" || d.Base != "" || d.End.Count != point.Count || d.End.Chain != point.Chain ||
+			!token.MatchString(point.Chain) || d.End.Size() == 0 || d.Tree.Files[1].Size != d.End.Size() ||
+			d.Tree.Files[0].Size != 0 || d.Tree.Files[2].Size <= 0 || d.Tree.Files[2].Size > 24<<20 || d.Bytes <= 0 {
+			return false
+		}
+		if index == 0 {
+			return d.Bytes == d.End.Size()+d.Tree.Files[2].Size
+		}
+		prior := s.DiskCopies[index-1].Receipt
+		return point.Count >= s.Rounds[index-1].TrafficAfter.Count && d.Bytes == d.End.Size()-prior.End.Size()
+	}
+	if d.End != (localproof.AOFEnd{}) {
 		return false
 	}
 	if s.Source.Container != "postgres" {

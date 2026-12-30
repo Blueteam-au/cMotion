@@ -117,11 +117,11 @@ func (v volume) finalCheck(path, tx string, tree bool, raw json.RawMessage) erro
 		r.Bytes < 0 || r.Bytes > r.Tree.Files[1].Size {
 		return errors.New("missing final append-only receipt")
 	}
-	got, _, err := v.read(path)
+	got, data, err := v.read(path)
 	if err != nil {
 		return err
 	}
-	if got != r.Tree {
+	if got != r.Tree || r.End != (localproof.AOFEnd{}) && (len(data[0]) != 0 || !r.End.Verify(data[1])) {
 		return errors.New("retained local data differs from receipt")
 	}
 	return nil

@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Blueteam-au/cMotion/kubernetes/internal/localproof"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/native"
 )
 
@@ -41,6 +42,7 @@ type manifest struct {
 }
 
 type receipt struct {
+	End       localproof.AOFEnd `json:",omitzero"`
 	Tx, Round string
 	Tree      manifest
 	Bytes     int
@@ -105,9 +107,13 @@ func only(dir string, want []string) error {
 	return nil
 }
 
-// The coordinator drains writes during capture. Every pass rechecks the
-// directory layout, file identity, size, mode, timestamp and complete hashes.
-func (v volume) read(root string) (tree manifest, data [3][]byte, err error) {
+func (v volume) read(root string) (manifest, [3][]byte, error) {
+	return v.readExtent(root, 0)
+}
+
+// Only live, unpublished copies can stop at an acknowledged byte offset.
+// The final pass and all readbacks still require a stable complete tree.
+func (v volume) readExtent(root string, end int) (tree manifest, data [3][]byte, err error) {
 	fi, err := v.check(root, true)
 	if err != nil {
 		return
@@ -138,11 +144,17 @@ func (v volume) read(root string) (tree manifest, data [3][]byte, err error) {
 		if f, err = os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0); err != nil {
 			return
 		}
-		data[i], err = io.ReadAll(io.LimitReader(f, fi.Size()+1))
+		prefix := i == 1 && end > 0
+		size, limit := fi.Size(), fi.Size()+1
+		if prefix {
+			size, limit = int64(end), int64(end)
+		}
+		data[i], err = io.ReadAll(io.LimitReader(f, limit))
 		observed, statErr := f.Stat()
 		closeErr := f.Close()
-		if err != nil || statErr != nil || closeErr != nil || !os.SameFile(fi, observed) || fi.Size() != int64(len(data[i])) ||
-			fi.Size() != observed.Size() || fi.Mode() != observed.Mode() || !fi.ModTime().Equal(observed.ModTime()) {
+		if err != nil || statErr != nil || closeErr != nil || !os.SameFile(fi, observed) || size != int64(len(data[i])) ||
+			fi.Mode() != observed.Mode() || fi.Size() < size || observed.Size() < fi.Size() || observed.Size() > left ||
+			!prefix && (fi.Size() != observed.Size() || !fi.ModTime().Equal(observed.ModTime())) {
 			err = errors.New("local volume changed while reading")
 			return
 		}
@@ -300,19 +312,39 @@ func (v volume) run(op, tx, round string, in io.Reader, out io.Writer) error {
 	layer := func(label string) string { return filepath.Join(v.dir, tx+"-"+label) }
 	var m frame
 	switch op {
-	case "send":
-		tree, data, err := v.read(active)
+	case "send", "send-live":
+		var end localproof.AOFEnd
+		extent := 0
+		if op == "send-live" {
+			var request struct {
+				End      localproof.AOFEnd
+				Previous *receipt
+			}
+			if decode(in, &request) != nil || request.End.Size() == 0 || (request.Previous == nil) != (prev == "") {
+				return errors.New("missing acknowledged AOF prefix")
+			}
+			end, m.Previous = request.End, request.Previous
+			if round != "final" {
+				extent = end.Size()
+			}
+		}
+		tree, data, err := v.readExtent(active, extent)
 		if err != nil {
 			return err
 		}
-		m.Current = receipt{Tx: tx, Round: round, Tree: tree}
+		m.Current = receipt{End: end, Tx: tx, Round: round, Tree: tree}
 		if prev != "" {
-			if err = decode(in, &m.Previous); err != nil {
-				return err
+			if op == "send" {
+				if err = decode(in, &m.Previous); err != nil {
+					return err
+				}
 			}
 			if m.Previous == nil || m.Previous.Tx != tx || m.Previous.Round != prev {
 				return errors.New("missing prior receipt")
 			}
+		}
+		if !m.validLog(data) {
+			return errors.New("AOF does not match acknowledged writes")
 		}
 		for i, b := range data {
 			if prev != "" {
@@ -357,7 +389,7 @@ func (v volume) run(op, tx, round string, in io.Reader, out io.Writer) error {
 			}
 			data[i] = append(data[i], b...)
 		}
-		if sent != m.Current.Bytes {
+		if sent != m.Current.Bytes || !m.validLog(data) {
 			return errors.New("invalid transfer length")
 		}
 		if err := v.install(layer(round), m.Current.Tree, data); err != nil {
@@ -366,4 +398,26 @@ func (v volume) run(op, tx, round string, in io.Reader, out io.Writer) error {
 		return json.NewEncoder(out).Encode(m.Current)
 	}
 	return errors.New("invalid operation")
+}
+
+// A live sequence cannot switch to an ordinary frame, or vice versa.
+// Re-verify both the old boundary and the new one at each endpoint.
+func (m frame) validLog(data [3][]byte) bool {
+	empty := localproof.AOFEnd{}
+	previous := empty
+	if m.Previous != nil {
+		previous = m.Previous.End
+	}
+	end := m.Current.End
+	if end == empty {
+		return previous == empty
+	}
+	if len(data[0]) != 0 || !end.Verify(data[1]) {
+		return false
+	}
+	if m.Previous == nil {
+		return true
+	}
+	n := previous.Size()
+	return n > 0 && n < len(data[1]) && n == m.Previous.Tree.Files[1].Size && previous.Verify(data[1][:n])
 }

@@ -74,10 +74,11 @@ func (p progress) socketDigest(endpoint string, fd int64) string {
 }
 
 type layer struct {
-	Layer, Digest        string
-	Bytes                int64
-	Method, ParentDigest string
-	PageBytes            int64
+	TrafficBefore, TrafficDisk, TrafficAfter progress
+	Layer, Digest                            string
+	Bytes                                    int64
+	Method, ParentDigest                     string
+	PageBytes                                int64
 }
 type state struct {
 	SourceSpec, DestinationSpec, FinalSpec string `json:",omitempty"`
@@ -98,8 +99,8 @@ type state struct {
 	OriginalConfig, FreezingConfig, ReservedConfig, RestoreConfig *configuration
 	VerifiedConfig, PublishingConfig, RollbackConfig              *configuration
 	Profile                                                       struct {
-		ConfigDigest  string
-		SystemdCgroup bool `json:",omitempty"`
+		ConfigDigest, LocalPV string
+		SystemdCgroup         bool `json:",omitempty"`
 	}
 	ShareSource, ShareStopped, ShareGranted, ShareTarget           *csifence.Share `json:",omitempty"`
 	Control                                                        *control        `json:",omitempty"`
@@ -272,7 +273,9 @@ func (s state) inspectable() bool {
 // Bind each incremental round to the preceding verified image. Keep the
 // full-image protocol separate, including when inspecting a lost response.
 func (s state) validTracking() bool {
-	if s.DirtyPages && (s.Storage != "none" || s.DirectTCP || s.Group != nil || s.Profile.ConfigDigest != "" ||
+	local := s.Storage == "local" && s.App == "solo" && s.Kind == "Pod" && s.Source.Container == "redis" &&
+		s.Profile.LocalPV == "cmotion-"+s.Source.Node && s.DirectCRI && s.MountScope != nil && s.SourceRuntime.SystemdCgroup
+	if s.DirtyPages && (s.Storage != "none" && !local || s.DirectTCP || s.Group != nil || s.Profile.ConfigDigest != "" ||
 		s.SourceRuntime.Tree != (tasktree.Receipt{}) || s.Source.Container != "redis" && s.Source.Container != "memcached") {
 		return false
 	}
@@ -480,7 +483,7 @@ func (s state) advance(n state) error {
 	if !s.checkRoutes(n) {
 		return errors.New("changed Service configuration or missing membership proof")
 	}
-	if s.Profile.SystemdCgroup != n.Profile.SystemdCgroup || s.SourceRuntime.SystemdCgroup != n.SourceRuntime.SystemdCgroup ||
+	if s.Profile.LocalPV != n.Profile.LocalPV || s.Profile.SystemdCgroup != n.Profile.SystemdCgroup || s.SourceRuntime.SystemdCgroup != n.SourceRuntime.SystemdCgroup ||
 		n.Phase == "Commit" && n.DestinationRuntime.SystemdCgroup != s.SourceRuntime.SystemdCgroup ||
 		n.Phase != "Commit" && s.DestinationRuntime.SystemdCgroup != n.DestinationRuntime.SystemdCgroup {
 		return errors.New("changed or mismatched cgroup driver")

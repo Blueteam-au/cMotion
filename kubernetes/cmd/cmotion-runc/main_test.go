@@ -367,3 +367,23 @@ func TestRunningDigestForTaggedSource(t *testing.T) {
 		}
 	}
 }
+
+func TestLocalPreDumpRequiresQualifiedAOF(t *testing.T) {
+	tk := ticket{DirtyPages: true, SourceUID: srcUID, Target: profile{UID: dstUID, SystemdCgroup: true, LocalPV: "cmotion-worker-b", Container: "redis", Image: redisImage}}
+	if err := tk.validate(tk.Target); err != nil {
+		t.Fatal(err)
+	}
+	for _, change := range []func(*profile){
+		func(p *profile) { p.Container = "memcached" },
+		func(p *profile) { p.Image = "different" },
+		func(p *profile) { p.LocalPV = "foreign-volume" },
+		func(p *profile) { p.SystemdCgroup = false },
+		func(p *profile) { p.CSI = true },
+	} {
+		bad := tk
+		change(&bad.Target)
+		if bad.validate(bad.Target) == nil {
+			t.Fatal("unsafe live disk ticket")
+		}
+	}
+}

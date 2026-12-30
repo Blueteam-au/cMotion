@@ -20,6 +20,8 @@ import (
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/tasktree"
 )
 
+const redisImage = "docker.io/library/redis@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2"
+
 type ticket struct {
 	DirtyPages bool             `json:"dirtyPages,omitempty"`
 	DirectCRI  bool             `json:"directCRI,omitempty"`
@@ -34,8 +36,11 @@ func (t ticket) validate(actual profile) error {
 	if !uidPattern.MatchString(t.SourceUID) || t.SourceUID == actual.UID || t.Target != actual {
 		return errors.New("missing or mismatched source identity or destination OCI contract")
 	}
-	if t.DirtyPages && (t.Tree != (tasktree.Receipt{}) || t.SessionIP != "" || actual.CSI || actual.LocalPV != "" || actual.ConfigDigest != "" || actual.Container != "redis" && actual.Container != "memcached") {
-		return errors.New("pre-dumps require a qualified memory-only process")
+	trackedPV := actual.Container == "redis" && actual.SystemdCgroup && actual.Image == redisImage &&
+		(actual.LocalPV == "cmotion-worker-a" || actual.LocalPV == "cmotion-worker-b")
+	if t.DirtyPages && (t.Tree != (tasktree.Receipt{}) || t.SessionIP != "" || actual.CSI ||
+		actual.LocalPV != "" && !trackedPV || actual.ConfigDigest != "" || actual.Container != "redis" && actual.Container != "memcached") {
+		return errors.New("pre-dumps require a qualified standalone process or a verified local Redis volume")
 	}
 	if t.DirectCRI && t.Transfer == "" {
 		return errors.New("direct observation requires a transfer ticket")
