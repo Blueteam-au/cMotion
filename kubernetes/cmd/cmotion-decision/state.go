@@ -75,6 +75,8 @@ type layer struct {
 	Bytes         int64
 }
 type state struct {
+	Control                                                        *control    `json:",omitempty"`
+	Sibling, SiblingGated, SiblingAfter                            *peerSample `json:",omitempty"`
 	TreeProbeBefore, TreeProbeAfter                                progress
 	FrozenDatabase, AttachedDatabase                               string
 	OriginalPolicy, ReservedPolicy, ReadyPolicy, PublishedPolicy   *workloadPolicy
@@ -250,6 +252,9 @@ func (s state) start() error {
 		((s.Storage == "nfs" || s.Storage == "csi") && s.Kind != "StatefulSet") || s.Storage != "none" && (len(s.Binding) == 0 || s.Binding[0] != '{') {
 		return errors.New("invalid transaction identity, storage or source")
 	}
+	if !s.validControl() {
+		return errors.New("unverified controller identity, slot or peer")
+	}
 	if s.Kind == "Pod" && s.Source.UID != s.SubjectUID {
 		return errors.New("wrong standalone subject")
 	}
@@ -349,6 +354,9 @@ func (s state) checkCSI(n state) error {
 }
 
 func (s state) advance(n state) error {
+	if !s.checkSibling(n) {
+		return errors.New("controller, replica or peer progress changed")
+	}
 	if !s.checkDatabase(n) {
 		return errors.New("unverified database session, writes or on-disk image")
 	}

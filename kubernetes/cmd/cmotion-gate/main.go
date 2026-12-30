@@ -32,15 +32,16 @@ type owner struct{ Kind, Name, UID string }
 type reservation struct {
 	App, Node, Hostname string
 	Owner               owner
-	ReplicaSlot         bool
+	Revision, Slot      string
 	NodeSelector        map[string]string
 }
 type request struct {
 	UID, Namespace, Operation, SubResource string
+	DryRun                                 bool
 	Resource                               struct{ Group, Version, Resource string }
 	Object                                 struct {
 		Metadata struct {
-			Namespace       string
+			Namespace, Name string
 			Labels          map[string]string
 			OwnerReferences []struct {
 				owner
@@ -93,11 +94,30 @@ func (r reservation) patch(q request) ([]byte, error) {
 		{"op": "add", "path": "/spec/readinessGates", "value": []map[string]string{{"conditionType": "cmotion.blueteam.au/Verified"}}},
 		{"op": "add", "path": "/spec/hostname", "value": r.Hostname},
 	}
-	if r.ReplicaSlot {
-		if _, exists := m.Labels["slot"]; exists || r.Owner.Kind != "ReplicaSet" {
-			return nil, errors.New("ambiguous lab replica selection")
+	if r.Revision == "" || r.Slot != "" && r.Slot != "0" && r.Slot != "1" {
+		return nil, errors.New("missing revision or unsupported replica")
+	}
+	if _, exists := m.Labels["slot"]; exists {
+		return nil, errors.New("ambiguous lab replica selection")
+	}
+	if r.Owner.Kind == "ReplicaSet" {
+		if m.Labels["pod-template-hash"] != r.Revision {
+			return nil, errors.New("unreserved ReplicaSet revision")
 		}
-		operations = append(operations, map[string]any{"op": "add", "path": "/metadata/labels/slot", "value": "0"})
+		if r.Slot != "" {
+			operations = append(operations, map[string]any{"op": "add", "path": "/metadata/labels/slot", "value": r.Slot})
+		}
+	} else {
+		// A server-side preview cannot reuse the name of the running Pod.
+		// Only a dry run may use the preview name. The controller must
+		// supply the exact original ordinal, labels and template revision.
+		name := r.Owner.Name + "-" + r.Slot
+		if r.Slot == "" || r.Owner.Name != r.App || r.Hostname != name ||
+			m.Name != name && !(q.DryRun && m.Name == r.App+"-probe") ||
+			m.Labels["controller-revision-hash"] != r.Revision ||
+			m.Labels["statefulset.kubernetes.io/pod-name"] != name || m.Labels["apps.kubernetes.io/pod-index"] != r.Slot {
+			return nil, errors.New("unreserved StatefulSet revision or ordinal")
+		}
 	}
 	return json.Marshal(operations)
 }

@@ -183,6 +183,19 @@ The second build also synced reconstructed files in bounded parallel batches. Li
 
 Including the three other workloads, these two trials completed 24 commits and six deliberate rollbacks, with 58,873 verified writes including the 9,005 inserts. There were no dial retries or detected integrity failures. A separate staged trial stopped after five commits during inspection of an already committed owner. An external SQL write created a transient backend while the runtime checked cgroup membership. The controller now drains the client during this inspection, checks the exact runtime and database session, and verifies the next acknowledgement. That partial trial is excluded from all totals.
 
+## Both members of each controller
+
+The two six-Pod trials used a separate traffic stream for each standalone workload, both Deployment members and both StatefulSet ordinals. Each controller also had a pooled Service. It had to retain the other member as its sole ready endpoint while its selected replacement was gated. The journal and verifier checked independent per-replica identities, write progress, revision and budget. Neither controller used a volume in these two trials.
+
+| Workers | Commits | Verified writes | Median hold | Longest request | Return evacuation |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Docker, memory only | 12 | 48,446 | 7,455.95 ms | 12,121.125 ms | 89,991.7 ms |
+| Independent kernels, placement rules, local standalone PV | 12 | 44,727 | 8,074 ms | 15,591.414 ms | 85,225 ms |
+
+The first trial had two dial retries before any write bytes were sent. The second had none. Each first refused an evacuation with an exhausted disruption budget. A remaining VolumeAttachment after all six Pods moved also prevented clearance. Two further attempts in the guest run stopped on a hard affinity mismatch and an untolerated taint. The guest run also killed the coordinator five times after container start and before commit. From recovery entry to the next acknowledgement took 2,379.9–4,273.9 ms.
+
+The two runs completed six deliberate rollbacks with 13 controller kills and two interrupted receivers. There were no detected integrity failures. See `docs/results/2026-12-30-runtime-replicas-{trials,moves}.csv` in the companion checkout. The Deployment routes required labels assigned before test writes began. No application session was redistributed across replicas.
+
 ## What counted as a commit
 
 - Kubernetes and containerd identified a new Pod UID, sandbox, container ID, cgroup and shim on the requested worker. The image digest stayed constant. The shim owned the restored process. Its security settings, sandbox namespaces, hostname and stats were checked. A final controlled shutdown had to produce a clean kubelet exit event and logs for Redis.
@@ -195,7 +208,7 @@ Including the three other workloads, these two trials completed 24 commits and s
 
 Times are milliseconds. Total runs from the start of the per-move preflight through verified retirement, including phase persistence and worker observations. Hold starts before asking the client to queue a request for the final checkpoint and ends after the first validated response. It includes any injected interruption at that boundary. Gap is the longest interval between successful client acknowledgements. The clients also sleep about 20 ms between writes. Latency is measured from the queued send to its acknowledgement. The two pre-copy captures can also pause the application. Those interruptions are measured separately and included in the client maxima.
 
-Recovery time starts on entry to recovery or rollback and ends at the first resumed acknowledgement. An interruption before that call, including a deliberately killed receiver, contributes to hold and total. Evacuation runs from the successful attempt to cordon the worker through the final all-namespace inventory. It includes checks of all four workloads. The deliberately refused attempt and uncordon are outside that interval.
+Recovery time starts on entry to recovery or rollback and ends at the first resumed acknowledgement. An interruption before that call, including a deliberately killed receiver, contributes to hold and total. Evacuation runs from the successful attempt to cordon the worker through the final all-namespace inventory. It includes checks of all four or six workloads in that run. The deliberately refused attempt and uncordon are outside that interval.
 
 The two live passes and the frozen final pass take complete CRIU dumps. The transport reuses matching 16 KiB blocks from the preceding image. Checkpoint bytes count new logical blocks plus standard-stream descriptors. Disk bytes count new file data. Frame bytes count serialized payloads, including metadata and any protocol compression. They describe one logical transfer per accepted layer. They exclude transport headers, a second hop through the coordinator, recovery retransmissions, rejected partial data, and provider-internal I/O. The final-to-initial ratio compares logical checkpoint payloads. It is not a kernel dirty-page rate.
 

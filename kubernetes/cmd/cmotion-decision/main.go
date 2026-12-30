@@ -19,6 +19,8 @@ import (
 )
 
 type owner struct {
+	Control                          *control         `json:",omitempty"`
+	Pool                             service          `json:",omitzero"`
 	Tree                             tasktree.Receipt `json:",omitzero"`
 	Policy                           *workloadPolicy  `json:",omitempty"`
 	Group                            *groupOwner      `json:",omitempty"`
@@ -92,10 +94,14 @@ func (l *ledger) record(next json.RawMessage) error {
 		if err := n.start(); err != nil {
 			return err
 		}
+		if !l.distinctMember(n) {
+			return errors.New("conflicting replica, route or prior owner")
+		}
 		if l.Seen[n.Tx] {
 			return errors.New("reused transaction")
 		}
 		if exists && (previous.Task != n.Source || previous.Service != n.Service || previous.Kind != n.Kind ||
+			!reflect.DeepEqual(previous.Control, n.Control) || previous.Pool != n.pool() ||
 			!reflect.DeepEqual(previous.Policy, n.OriginalPolicy) || previous.Tree != n.SourceRuntime.Tree ||
 			previous.Storage != n.Storage || n.Kind != "Pod" && previous.SubjectUID != n.SubjectUID ||
 			!reflect.DeepEqual(n.CSISource, previous.Publication) || n.DirectTCP != (previous.Session != "") ||
@@ -130,7 +136,7 @@ func (l *ledger) record(next json.RawMessage) error {
 		if n.Phase == "Committed" {
 			current, publication = n.Destination, n.CSITarget
 		}
-		l.Owners[n.App] = owner{Task: current, Service: n.Service, Kind: n.Kind, SubjectUID: n.SubjectUID,
+		l.Owners[n.App] = owner{Task: current, Service: n.Service, Control: n.Control, Pool: n.pool(), Kind: n.Kind, SubjectUID: n.SubjectUID,
 			Storage: n.Storage, RunID: n.Before.RunID, Writes: n.Resumed.Count, Publication: publication,
 			Session: n.Before.Session, SessionService: n.SessionService, Group: n.groupOwner(), Policy: n.OriginalPolicy,
 			Tree: n.SourceRuntime.Tree}

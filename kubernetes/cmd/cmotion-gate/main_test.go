@@ -9,10 +9,10 @@ import (
 )
 
 func TestAdmission(t *testing.T) {
-	r := reservation{App: "sample", Node: "worker-b", Hostname: "sample-original", Owner: owner{"ReplicaSet", "r", "owner"}}
+	r := reservation{App: "sample", Revision: "rev", Node: "worker-b", Hostname: "sample-original", Owner: owner{"ReplicaSet", "r", "owner"}}
 	raw := `{"uid":"review","namespace":"motion-runtime","operation":"CREATE",
 		"resource":{"version":"v1","resource":"pods"},
-		"object":{"metadata":{"namespace":"motion-runtime","labels":{"app":"sample"},
+		"object":{"metadata":{"namespace":"motion-runtime","labels":{"app":"sample","pod-template-hash":"rev"},
 		"ownerReferences":[{"apiVersion":"apps/v1","kind":"ReplicaSet","name":"r","uid":"owner","controller":true}]},
 		"spec":{"containers":[{}],"automountServiceAccountToken":false,"schedulerName":"default-scheduler","restartPolicy":"Always"}}}`
 	var q request
@@ -68,7 +68,7 @@ func TestAdmission(t *testing.T) {
 		t.Fatal("accepted an original hostname constraint")
 	}
 	r.NodeSelector, q.Object.Spec.NodeSelector = nil, nil
-	r.ReplicaSlot = true
+	r.Slot = "0"
 	if data, err = r.patch(q); err != nil || json.Unmarshal(data, &ops) != nil || len(ops) != 6 ||
 		ops[5].Path != "/metadata/labels/slot" || ops[5].Value != "0" {
 		t.Fatal("missing dedicated replica route", err)
@@ -83,9 +83,61 @@ func TestAdmission(t *testing.T) {
 	if _, err = r.patch(q); err == nil {
 		t.Fatal("overrode native StatefulSet ordinal routing")
 	}
-	r.ReplicaSlot = false
-	if _, err = r.patch(q); err != nil {
+	r.Owner.Kind = "ReplicaSet"
+	q.Object.Metadata.OwnerReferences[0].Kind = "ReplicaSet"
+	r.Slot = "1"
+	if data, err = r.patch(q); err != nil || json.Unmarshal(data, &ops) != nil || len(ops) != 6 || ops[5].Value != "1" {
+		t.Fatal("wrong second replica", err)
+	}
+	for _, slot := range []string{"-1", "2", "01", "other"} {
+		r.Slot = slot
+		if _, err = r.patch(q); err == nil {
+			t.Fatal("accepted invalid slot", slot)
+		}
+	}
+	r.Slot, r.Revision = "1", "changed"
+	if _, err = r.patch(q); err == nil {
+		t.Fatal("accepted changed rollout")
+	}
+}
+
+func TestReserveStatefulOrdinal(t *testing.T) {
+	r := reservation{App: "store", Node: "worker-b", Hostname: "store-1", Slot: "1", Revision: "store-rev",
+		Owner: owner{"StatefulSet", "store", "owner"}}
+	raw := `{"uid":"review","namespace":"motion-runtime","operation":"CREATE",
+		"resource":{"version":"v1","resource":"pods"},
+		"object":{"metadata":{"namespace":"motion-runtime","name":"store-1",
+		"labels":{"app":"store","apps.kubernetes.io/pod-index":"1","statefulset.kubernetes.io/pod-name":"store-1","controller-revision-hash":"store-rev"},
+		"ownerReferences":[{"apiVersion":"apps/v1","kind":"StatefulSet","name":"store","uid":"owner","controller":true}]},
+		"spec":{"containers":[{}],"automountServiceAccountToken":false,"schedulerName":"default-scheduler","restartPolicy":"Always"}}}`
+	var q request
+	if err := json.Unmarshal([]byte(raw), &q); err != nil {
 		t.Fatal(err)
+	}
+	if data, err := r.patch(q); err != nil || strings.Contains(string(data), "/metadata/labels") {
+		t.Fatal("invalid StatefulSet route", err)
+	}
+	for _, pair := range [][2]string{
+		{`"name":"store-1"`, `"name":"store-0"`}, {`"name":"store-1"`, `"name":"store-probe"`},
+		{`"store-rev"`, `"different"`}, {`"1"`, `"0"`},
+		{`pod-name":"store-1"`, `pod-name":"store-0"`},
+	} {
+		var bad request
+		if err := json.Unmarshal([]byte(strings.Replace(raw, pair[0], pair[1], 1)), &bad); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.patch(bad); err == nil {
+			t.Error("admitted wrong ordinal", pair)
+		}
+	}
+	q.DryRun = true
+	q.Object.Metadata.Name = "store-probe"
+	if _, err := r.patch(q); err != nil {
+		t.Fatal("preview refused", err)
+	}
+	q.Object.Metadata.Labels["apps.kubernetes.io/pod-index"] = "0"
+	if _, err := r.patch(q); err == nil {
+		t.Fatal("dry run skipped ordinal validation")
 	}
 }
 

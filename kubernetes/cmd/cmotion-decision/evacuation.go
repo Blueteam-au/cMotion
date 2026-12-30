@@ -146,6 +146,9 @@ func (e evacuation) validate(l *ledger, r plan.Report) error {
 		if p.NodeFit != plan.SourceHostname {
 			return errors.New("destination constraints or recorded placement pin changed")
 		}
+		if !o.controls(p) {
+			return errors.New("controller, budget, revision or ordinal changed")
+		}
 		if o.Kind == "Pod" {
 			if len(p.Budgets) != 0 {
 				return errors.New("standalone retirement is budget protected")

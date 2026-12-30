@@ -26,6 +26,9 @@ func diskObservation(node, pod, uid string, generation uint64) *csifence.Observa
 func TestAttachSequence(t *testing.T) {
 	s := fresh()
 	s.Kind, s.Storage = "StatefulSet", "csi"
+	s.Source.Name = "db-0"
+	s.SubjectUID = "set"
+	s.Control = &control{UID: "set", Name: "db", Revision: "revision", BudgetUID: "budget", Slot: "0"}
 	s.CSISource = diskObservation("a", src.UID, "first", 1)
 	s.Binding, _ = json.Marshal(s.CSISource.Binding)
 	if err := s.start(); err != nil {
@@ -64,9 +67,9 @@ func TestAttachSequence(t *testing.T) {
 	transition(t, &s, "ReleasedStorage", func(n *state) { n.StorageFenced = true })
 	bad = s
 	bad.Phase = "Reserved"
-	bad.Candidate.UID, bad.Candidate.Name = "other", src.Name
+	bad.Candidate.UID, bad.Candidate.Name = "other", s.Source.Name
 	deny(bad)
-	transition(t, &s, "Reserved", func(n *state) { n.Candidate.UID, n.Candidate.Name = dst.UID, src.Name })
+	transition(t, &s, "Reserved", func(n *state) { n.Candidate.UID, n.Candidate.Name = dst.UID, s.Source.Name })
 	transition(t, &s, "SandboxReady", func(n *state) { n.Candidate.ID = dst.ID })
 	bad = s
 	bad.Phase = "Restoring"
