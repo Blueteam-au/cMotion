@@ -47,6 +47,14 @@ A nonzero exit indicates missing, incompatible, expired or conflicting observati
 
 A changed task, disabled randomization, a concurrent child, host PID namespace, missing kernel field, worker restart or a changed image can invalidate the observation. An unavailable comparison after irreversible eviction leaves the destination fenced for investigation. Keep the checkpoint private and preserve the original authority. Never retry by starting the workload from its image.
 
+## Read-only root filesystem
+
+An empty directory called `/tmp` must already exist in the image for this path. A minimal HTTP image with only an executable reached the frozen source and failed in restore with `Can't create a temporary directory: Read-only file system`. The [CRIU pivot function](https://github.com/checkpoint-restore/criu/blob/v4.3.1/criu/mount.c#L2676-L2713) uses `tmp` as the old root. In its absence it tries to create a directory directly under the new root, which cannot succeed on a read-only mount.
+
+Both the [runtime observer](../cmd/cmotion-runc/observe.go) and the optional direct CRI execution audit now [check the directory entry](../internal/restorefs/pivot.go) for the independently identified task. The check requires a real directory. It refuses links, regular files, inaccessible paths and a changed task or cgroup. This stricter rule avoids following workload-controlled links. It never lists the directory, writes into the image or relaxes the read-only setting. The ordinary CRI status and OCI-only checks do not establish this prerequisite.
+
+The disposable test uses a `0555` directory, with no writable temporary volume. With the directory present the same binary moved in both directions. In a subsequent control the identical binary ran again without the directory, passed OCI inspection and was refused by both checks before any checkpoint. A refusal leaves the original running. Do not remount a running Pod to work around it.
+
 ## Measured on the local K3s pair
 
 On 30 December 2026 UTC, three runs on [two workers sharing one LinuxKit kernel](local-native.md) completed 28 moves and nine deliberate rollbacks. Twelve of those moves began with a workload running before RuntimeClass installation, including the return trips of the same processes.

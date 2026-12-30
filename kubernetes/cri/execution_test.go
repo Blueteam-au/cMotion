@@ -11,6 +11,7 @@ import (
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/cristatus"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/ocistatus"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/ocistatus/testfixture"
+	"github.com/Blueteam-au/cMotion/kubernetes/internal/restorefs"
 )
 
 func TestExecutionScope(t *testing.T) {
@@ -71,7 +72,7 @@ func TestExecutionSampling(t *testing.T) {
 		t.Fatal(err)
 	}
 	key := strings.Repeat("d", 64)
-	for _, last := range []string{key, "", strings.Repeat("f", 64), "failure"} {
+	for _, last := range []string{key, "", strings.Repeat("f", 64), "failure", "pivot"} {
 		f := sample()
 		f.task.Info["info"] = strings.Replace(testInfo, `{"process":{"env":["hidden=secret"]}}`, testfixture.Spec(id.Target()), 1)
 		reads := 0
@@ -83,6 +84,9 @@ func TestExecutionSampling(t *testing.T) {
 			if reads == 1 {
 				return key, nil
 			}
+			if last == "pivot" {
+				return "", errors.Join(restorefs.ErrPivot, errors.New("private details"))
+			}
 			if last == "failure" {
 				return "", errors.New("private details")
 			}
@@ -92,7 +96,11 @@ func TestExecutionSampling(t *testing.T) {
 			t.Fatal("expected two reads", reads, err)
 		}
 		if last != key {
-			if err != errExecution || got != (cristatus.Receipt{}) {
+			expected := errExecution
+			if last == "pivot" {
+				expected = restorefs.ErrPivot
+			}
+			if err != expected || got != (cristatus.Receipt{}) {
 				t.Fatal("unconfirmed execution", err)
 			}
 			continue

@@ -15,6 +15,7 @@ import (
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/cristatus"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/execlayout"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/ocistatus"
+	"github.com/Blueteam-au/cMotion/kubernetes/internal/restorefs"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/tasktree"
 )
 
@@ -157,6 +158,9 @@ func observeContainer(uid, id, mode string, starting bool) (observation, error) 
 	parent, err := os.ReadFile("/proc/" + strconv.Itoa(out.Shim) + "/comm")
 	if err != nil || !strings.HasPrefix(string(parent), "containerd-shim") {
 		return out, errors.New("unexpected init parent")
+	}
+	if err := restorefs.CheckPivot(out.PID, group); err != nil {
+		return observation{}, err
 	}
 	if layout {
 		out.Layout, err = execlayout.Read(out.PID, group)

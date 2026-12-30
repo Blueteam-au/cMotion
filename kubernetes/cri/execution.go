@@ -10,6 +10,7 @@ import (
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/cristatus"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/execlayout"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/ocistatus"
+	"github.com/Blueteam-au/cMotion/kubernetes/internal/restorefs"
 )
 
 var errExecution = errors.New("cannot confirm a stable layout for the selected container init process")
@@ -17,6 +18,9 @@ var errExecution = errors.New("cannot confirm a stable layout for the selected c
 func liveExecution(id cristatus.Identity, facts ocistatus.Facts) (string, error) {
 	path, err := executionScope(os.DirFS("/"), id, facts)
 	if err != nil {
+		return "", err
+	}
+	if err := restorefs.CheckPivot(id.PID, path); err != nil {
 		return "", err
 	}
 	return execlayout.Read(id.PID, path)

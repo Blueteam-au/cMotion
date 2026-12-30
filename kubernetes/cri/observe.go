@@ -13,6 +13,7 @@ import (
 
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/cristatus"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/ocistatus"
+	"github.com/Blueteam-au/cMotion/kubernetes/internal/restorefs"
 )
 
 // Keep the allowed calls explicit. In particular there is no exec,
@@ -132,6 +133,9 @@ func (r request) inspectWith(ctx context.Context, c observer, sampleExecution fu
 			return empty, errExecution
 		}
 		layout, err = sampleExecution(result.Identity, result.OCI.Facts)
+		if errors.Is(err, restorefs.ErrPivot) {
+			return empty, restorefs.ErrPivot
+		}
 		if err != nil || layout == "" {
 			return empty, errExecution
 		}
@@ -155,6 +159,9 @@ func (r request) inspectWith(ctx context.Context, c observer, sampleExecution fu
 	}
 	if r.auditExecution {
 		last, err := sampleExecution(result.Identity, result.OCI.Facts)
+		if errors.Is(err, restorefs.ErrPivot) {
+			return empty, restorefs.ErrPivot
+		}
 		if err != nil || last != layout || ctx.Err() != nil {
 			return empty, errExecution
 		}
