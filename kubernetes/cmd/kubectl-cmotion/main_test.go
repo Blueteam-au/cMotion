@@ -61,3 +61,36 @@ func TestInspectionIsSeparateFromExecution(t *testing.T) {
 		}
 	}
 }
+
+func TestNativeWorkloadPreview(t *testing.T) {
+	for _, target := range []string{"pod/db-0", "statefulset/db", "deployment/web"} {
+		for _, op := range []string{"check " + target, "move " + target + " --dry-run"} {
+			o, err := parse(strings.Fields(op + " --to worker-02 --include-volumes --snapshot-classes"))
+			if err != nil || o.inspect == nil || !o.selectedNamespace || !o.inspect.AuditVolumes || !o.inspect.Snapshots ||
+				o.inspect.Namespace != "" || o.inspect.Resource != target || o.inspect.To != "worker-02" {
+				t.Fatal(o, err)
+			}
+			o, err = parse(strings.Fields(op + " --to worker-02 -n ns --context work"))
+			if err != nil || o.inspect == nil || o.selectedNamespace || o.inspect.Namespace != "ns" || o.client.Context != "work" || o.inspect.AuditVolumes {
+				t.Fatal(o, err)
+			}
+		}
+	}
+	for _, bad := range []string{
+		"move pod/db -n sales --to b", "move statefulset/db --to b --include-volumes",
+		"move pod/db --to b --dry-run --all-namespaces", "check statefulset/db --to b --profile balanced",
+		"check deployment/db --to b --max-pause-ms 900", "move pod/db --dry-run --wait=false --to worker",
+		"check pod/db --all-namespaces --to b", "check pod/db -n --to b", "check deployment/invalid/../x --to b",
+	} {
+		if _, err := parse(strings.Fields(bad)); err == nil {
+			t.Fatalf("accepted %q", bad)
+		}
+	}
+	for _, legacy := range []string{"check db --to b", "check pod/ledger -n cmotion-lab --journal /tmp/ex --to b",
+		"move pod/ledger -n cmotion-lab --journal /tmp/ex --to b --dry-run", "move db --to b --dry-run"} {
+		o, err := parse(strings.Fields(legacy))
+		if err != nil || o.inspect != nil || o.selectedNamespace {
+			t.Fatal(legacy, err)
+		}
+	}
+}

@@ -10,6 +10,9 @@ Build the plugin with Go 1.25 or later. Use a trusted kubectl and kubeconfig. Re
 make kubernetes
 export PATH="$PWD/bin:$PATH"
 kubectl config current-context
+kubectl cmotion check pod/postgres-0 --to worker-02
+kubectl cmotion check deployment/api -n sales --to worker-02
+kubectl cmotion move statefulset/postgres -n sales --to worker-02 --dry-run --include-volumes
 kubectl cmotion plan pod/postgres-0 -n sales --to worker-02
 kubectl cmotion plan deployment/api -n sales --to worker-02
 kubectl cmotion plan statefulset/postgres -n sales --to worker-02 --snapshot-classes --audit-volumes
@@ -17,9 +20,13 @@ kubectl cmotion plan node/worker-01 -n sales --to worker-02
 kubectl cmotion evacuate node/worker-01 --to worker-02 --all-namespaces --dry-run --audit-volumes
 ```
 
-A namespace flag gives a subset of the node. Use `--all-namespaces` for a whole-node inventory. The bare `evacuate worker-01` syntax still targets registered Docker workloads. A native `node/` request without `--dry-run` fails before any operation. Existing `move pod/` commands still require the supervised lab's journal and namespace.
+For `pod/`, `deployment/` and `statefulset/`, `check` and `move --dry-run` without a journal perform a read-only inspection. If you omit `-n`, the plugin uses [kubectl config view --minify](https://kubernetes.io/docs/reference/kubectl/generated/kubectl_config/kubectl_config_view/) to read only the context name and namespace. It pins that context for the inventory and defaults an unset namespace to `default`. Explicit `--context` and `--kubeconfig` are honored. A plan still requires an explicit scope.
 
-The JSON fixes the observed subject, workers, controllers, Pod UIDs, matching Services and budgets, replica revisions, claim bindings and attachment state. It omits Pod manifests, environment values, credentials and CSI handles. A zero exit means the inventory was read. **Every report has `executable: false`.** Inspect `requirements`, `blockers`, and the per-Pod and per-volume results. A successful list cannot reserve scheduler capacity, an eviction slot, a provider lease or an uninterrupted client path. Independent API reads can race a rollout. A missing object or denied API request can fail the entire inventory.
+All three commands inspect referenced claims. In a native check or preview, `--include-volumes` also requests the cluster-wide PV alias audit, just like `--audit-volumes`. Neither flag grants a restore permit. `check` exits nonzero for reported blockers after writing the JSON. An API or argument error can also fail the command without a report. Use `plan` or `move --dry-run` to collect a report regardless of blockers.
+
+A namespace flag gives a subset of the node. Use `--all-namespaces` for a whole-node inventory. The bare `evacuate worker-01` syntax still targets registered Docker workloads. A native `node/` request without `--dry-run` fails before any operation. Live `move pod/` commands still require the supervised lab's journal and namespace.
+
+The JSON fixes the observed subject, workers, controllers, Pod UIDs, matching Services and budgets, replica revisions, claim bindings and attachment state. It omits Pod manifests, environment values, credentials and CSI handles. A zero exit from a plan or preview means the inventory was read. A zero exit from a check also means the planner found no blockers in the visible data. **Every report has `executable: false`.** Inspect `requirements`, `blockers`, and the per-Pod and per-volume results. A successful list cannot reserve scheduler capacity, an eviction slot, a provider lease or an uninterrupted client path. Independent API reads can race a rollout. A missing object or denied API request can fail the entire inventory.
 
 For a node plan, `evacuation.remaining` lists each unresolved Pod UID. The report separates verified DaemonSet members and finished Pods with intact identities and no pending cleanup. `inventoryClear` requires a cordoned, Ready, non-deleting worker, all namespaces and an empty remaining list.
 

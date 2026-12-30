@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"strings"
@@ -19,12 +20,13 @@ import (
 )
 
 type options struct {
-	client  kube.Kubectl
-	cmd     kube.Command
-	timeout time.Duration
-	journal string
-	volumes bool
-	inspect *plan.Options
+	client            kube.Kubectl
+	cmd               kube.Command
+	timeout           time.Duration
+	journal           string
+	volumes           bool
+	inspect           *plan.Options
+	selectedNamespace bool
 }
 
 func parse(args []string) (options, error) {
@@ -35,11 +37,15 @@ func parse(args []string) (options, error) {
 		fmt.Fprintln(f.Output(), `kubectl cmotion check WORKLOAD [--to NODE] [options]
 kubectl cmotion move WORKLOAD [--to NODE] [options]
 kubectl cmotion evacuate SOURCE [--to NODE] [options]
+kubectl cmotion check pod/NAME|deployment/NAME|statefulset/NAME [-n NS] --to NODE [--include-volumes]
+kubectl cmotion move pod/NAME|deployment/NAME|statefulset/NAME [-n NS] --to NODE --dry-run
 kubectl cmotion plan pod/NAME|deployment/NAME|statefulset/NAME -n NS --to NODE
 kubectl cmotion plan node/NAME (-n NS | --all-namespaces) --to NODE
 kubectl cmotion evacuate node/NAME --dry-run --all-namespaces --to NODE [--audit-volumes]
 
-Plans inspect live Kubernetes resources and cannot authorize a move.
+Native checks, plans and dry runs are read-only. A check with blockers exits nonzero.
+A successful check cannot authorize a move. Checks and move previews use the selected
+kubectl namespace when -n is omitted. Use plan for a report even when blocked.
 Experimental seed/check/move/recover pod/NAME -n cmotion-lab --journal DIR [--to NODE]. Evacuation runs all checks first.
 Use kubectl get motionworkloads,migrations -n cmotion-system for status.`)
 		f.PrintDefaults()
@@ -48,7 +54,7 @@ Use kubectl get motionworkloads,migrations -n cmotion-system for status.`)
 	f.BoolVar(&all, "all-namespaces", false, "include all namespaces in a node plan")
 	f.BoolVar(&snapshots, "snapshot-classes", false, "also list matching CSI snapshot classes in a plan")
 	f.BoolVar(&audit, "audit-volumes", false, "look for duplicate CSI handles and audit source attachments on whole-node plans")
-	f.BoolVar(&o.volumes, "include-volumes", false, "include the two dedicated local lab PVCs")
+	f.BoolVar(&o.volumes, "include-volumes", false, "audit CSI volume aliases in a native check or preview, or include the supervised lab PVCs")
 	f.StringVar(&o.client.Kubeconfig, "kubeconfig", "", "kubeconfig path (defaults to kubectl configuration)")
 	f.StringVar(&o.client.Context, "context", "", "kubeconfig context")
 	f.StringVar(&o.client.Namespace, "namespace", "cmotion-system", "operator namespace or explicit scope of a plan")
@@ -85,21 +91,34 @@ Use kubectl get motionworkloads,migrations -n cmotion-system for status.`)
 	if invalid != "" {
 		return o, fmt.Errorf("invalid value for --%s", invalid)
 	}
-	if o.cmd.Action == "plan" || o.cmd.Action == "evacuate" && strings.HasPrefix(o.cmd.Name, "node/") {
+	kind, _, resource := strings.Cut(o.cmd.Name, "/")
+	workload := resource && (kind == "pod" || kind == "deployment" || kind == "statefulset")
+	preview := o.journal == "" && workload && (o.cmd.Action == "check" || o.cmd.Action == "move" && o.cmd.DryRun)
+	if workload && o.journal == "" && o.cmd.Action == "move" && !o.cmd.DryRun {
+		return o, errors.New("existing Kubernetes workloads are inspection only, use check or move --dry-run. Supervised Pod moves require --journal")
+	}
+	if preview || o.cmd.Action == "plan" || o.cmd.Action == "evacuate" && strings.HasPrefix(o.cmd.Name, "node/") {
 		if o.cmd.Action == "evacuate" && !o.cmd.DryRun {
 			return o, errors.New("native node evacuation is inspection only, specify --dry-run")
 		}
-		if f.NArg() != 0 || o.timeout <= 0 || o.volumes || o.journal != "" || !o.cmd.Wait || o.cmd.Profile != "" || o.cmd.MaxPauseMS != 0 {
+		if f.NArg() != 0 || o.timeout <= 0 || (o.volumes && !preview) || o.journal != "" || !o.cmd.Wait || o.cmd.Profile != "" || o.cmd.MaxPauseMS != 0 {
 			return o, errors.New("unexpected plan argument or execution option")
 		}
-		o.inspect = &plan.Options{Resource: o.cmd.Name, To: o.cmd.To, AllNamespaces: all, Snapshots: snapshots, AuditVolumes: audit}
+		o.inspect = &plan.Options{Resource: o.cmd.Name, To: o.cmd.To, AllNamespaces: all, Snapshots: snapshots, AuditVolumes: audit || o.volumes}
 		if explicitNS {
 			o.inspect.Namespace = o.client.Namespace
+		} else if preview {
+			// Validate the resource, target and options before opening the
+			// kubeconfig. Resolve and pin the actual namespace only at run time.
+			o.selectedNamespace = true
+			check := *o.inspect
+			check.Namespace = "default"
+			return o, check.Validate()
 		}
 		return o, o.inspect.Validate()
 	}
 	if all || snapshots || audit {
-		return o, errors.New("use inventory options only with plan or a native evacuation dry-run")
+		return o, errors.New("use inventory options with a native plan, check or dry run")
 	}
 	pod := strings.HasPrefix(o.cmd.Name, "pod/")
 	if o.volumes && !pod {
@@ -132,11 +151,7 @@ func main() {
 		ctx, cancel := context.WithTimeout(ctx, o.timeout)
 		defer cancel()
 		if o.inspect != nil {
-			var result plan.Report
-			result, err = plan.Inspect(ctx, o.client, *o.inspect)
-			if err == nil {
-				err = json.NewEncoder(os.Stdout).Encode(result)
-			}
+			err = o.inspectWorkload(ctx, os.Stdout)
 		} else if strings.HasPrefix(o.cmd.Name, "pod/") {
 			err = native.Run(ctx, o.client, o.cmd, o.journal, o.volumes, os.Stdout)
 		} else {
@@ -147,4 +162,27 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+}
+
+func (o options) inspectWorkload(ctx context.Context, out io.Writer) error {
+	opts := *o.inspect
+	if o.selectedNamespace {
+		client, err := o.client.SelectedNamespace(ctx)
+		if err != nil {
+			return err
+		}
+		o.client = client
+		opts.Namespace = client.Namespace
+	}
+	result, err := plan.Inspect(ctx, o.client, opts)
+	if err != nil {
+		return err
+	}
+	if err = json.NewEncoder(out).Encode(result); err != nil {
+		return err
+	}
+	if o.cmd.Action == "check" && len(result.Blockers) > 0 {
+		return errors.New("native preflight found blockers, see the JSON report")
+	}
+	return nil
 }
