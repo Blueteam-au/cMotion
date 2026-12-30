@@ -212,6 +212,21 @@ The completed runs totaled 32 commits, nine intentional rollbacks, 22 controller
 
 An earlier attempt stopped after four memory moves and before the first ordinal move. The Docker worker's kubelet parent and nested Pod bind shared a propagation group and exposed two mount records per ordinal. The worker setup now creates a separate group and checks the exact initial inventory before the first migration. The verifier still refuses duplicates. The failed attempt is excluded from the totals.
 
+## Where the application waits
+
+With `LOCAL_API=1 ROUNDS=2` and default PLEG polling, a fresh guest pair completed 16 memory moves, three intentional rollbacks and two return evacuations with 24,376 verified writes, no dial retries and no detected integrity failures. Median duration was 7,087.05 ms. Median application hold was 4,841.7 ms, compared with 5,071.5 ms in the [earlier polling run](#kubelet-event-stream-comparison). The shortest hold was 2,020.6 ms. The longest request took 7,180.884 ms. These independent trials had different host loads. The experiment combines transport reuse, fewer exec calls and shorter polling, so it cannot attribute a difference to any one change.
+
+The driver appended monotonic offsets to the journal at each boundary. The table gives independent interval medians in milliseconds. The medians need not add up to the median total. The first and last columns of measurements include the actual traffic hold and resumed acknowledgement.
+
+| Eight moves each | Hold to freeze request | Pause and check | Final capture and transfer | Frozen to restore permit | Permit to readiness observation | Verify to commit | Commit to publishing | Publish and wait for Ready | Remaining checks and acknowledgement | Entire hold |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Standalone | 124.7 | 49.8 | 234.6 | 33.55 | 505.95 | 257.65 | 20.3 | 730.05 | 457.1 | 2,358.85 |
+| Controller-managed | 122.9 | 53.25 | 264 | 2,713.05 | 906.4 | 299.25 | 21.75 | 695.55 | 84.9 | 5,208.2 |
+
+Standalone candidates already had a sandbox before the hold. Controller moves had to evict the source, observe retirement, admit the replacement and wait for its sandbox. Publication includes a selector change on standalone moves, a status patch and a wait for kubelet's Ready condition. The last interval includes EndpointSlice convergence and a route probe. See `docs/results/2026-12-30-runtime-api-{trials,moves}.csv`.
+
+An earlier trial stopped after 11 commits on an empty [placeholder EndpointSlice](https://github.com/kubernetes/endpointslice/blob/v0.34.1/reconciler.go). A null endpoint list represents no entries. In contrast, a [null ready condition](https://github.com/kubernetes/kubernetes/blob/v1.34.1/staging/src/k8s.io/api/discovery/v1/types.go) on an existing endpoint counts as ready. The verifier now handles both, checks the UID and IP for premature publication, and still requires a unique matching destination. Only the complete rerun contributed results.
+
 ## What counted as a commit
 
 - Kubernetes and containerd identified a new Pod UID, sandbox, container ID, cgroup and shim on the requested worker. The image digest stayed constant. The shim owned the restored process. Its security settings, sandbox namespaces, hostname and stats were checked. A final controlled shutdown had to produce a clean kubelet exit event and logs for Redis.
