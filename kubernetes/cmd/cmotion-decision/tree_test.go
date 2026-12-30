@@ -9,7 +9,7 @@ import (
 
 func TestChildContinuation(t *testing.T) {
 	s := fresh()
-	s.SourceRuntime = process{Sandbox: strings.Repeat("a", 64), PID: 11, Tree: tasktree.Receipt{Count: 2, Digest: strings.Repeat("d", 64)}}
+	s.SourceRuntime = process{QoS: "Burstable", Sandbox: strings.Repeat("a", 64), PID: 11, Tree: tasktree.Receipt{Count: 2, Digest: strings.Repeat("d", 64)}}
 	if err := s.start(); err != nil {
 		t.Fatal(err)
 	}
@@ -25,7 +25,7 @@ func TestChildContinuation(t *testing.T) {
 	commit := first
 	commit.Phase = "Commit"
 	commit.After = first.Before
-	commit.DestinationRuntime = process{Sandbox: strings.Repeat("b", 64), PID: 14, Tree: first.SourceRuntime.Tree}
+	commit.DestinationRuntime = process{QoS: "Burstable", Sandbox: strings.Repeat("b", 64), PID: 14, Tree: first.SourceRuntime.Tree}
 	if !first.checkTree(commit) {
 		t.Fatal("valid tree blocked")
 	}

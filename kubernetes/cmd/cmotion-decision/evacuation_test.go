@@ -60,7 +60,7 @@ func pair() (ledger, observation) {
 	s := fresh()
 	s.Phase = "Committed"
 	raw, _ := json.Marshal(s)
-	other := task{UID: "managed", Name: "db-0", Node: "a"}
+	other := task{UID: "managed", Name: "db-0", Node: "a", QoS: "Guaranteed"}
 	l := ledger{Namespace: s.Namespace, Owners: map[string]owner{
 		"redis": {Task: src, Kind: "Pod", Service: s.Service, Storage: s.Storage},
 		"store": {Task: other, Kind: "StatefulSet"},
@@ -77,6 +77,7 @@ func pair() (ledger, observation) {
 			Storage: &plan.NodeStorage{Attachments: []plan.NodeAttachment{}, NoReportedVolumes: true}}}
 	for _, actor := range []task{src, other} {
 		p := plan.PodPlan{Identity: plan.Identity{Kind: "Pod", Namespace: "motion-runtime", Name: actor.Name, UID: actor.UID}, From: "a", FromUID: "first", NodeFit: plan.SourceHostname}
+		p.QoSClass = actor.QoS
 		if actor == other {
 			p.Budgets = []plan.Budget{{Identity: plan.Identity{UID: "budget"}, Current: true, DisruptionsAllowed: 1}}
 		}
@@ -89,6 +90,7 @@ func pair() (ledger, observation) {
 func TestRejectUnsafeEvacuation(t *testing.T) {
 	for _, change := range []func(*observation){
 		func(q *observation) { q.Inventory.Evacuation.WholeNode = false },
+		func(q *observation) { q.Inventory.Pods[1].QoSClass = "BestEffort" },
 		func(q *observation) { q.Inventory.Evacuation.Cordoned = false },
 		func(q *observation) { q.Inventory.Subject.UID = q.Inventory.Destination.UID },
 		func(q *observation) { q.Order[1] = q.Order[0] },

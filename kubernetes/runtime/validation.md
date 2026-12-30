@@ -148,6 +148,28 @@ In a separate RWO trial the controller was killed after kubelet reported Contain
 
 The trial completed eight commits and three deliberate rollbacks with 18,903 verified writes, including 2,923 SQL inserts. Eight controller kills and one receiver kill produced no detected integrity failures. See `docs/results/2026-12-30-runtime-restored-{trials,moves}.csv`. To repeat, add `RESTORE_CRASH=1` to the guest PostgreSQL command. Only single-container trials with no `DIRECT` connection support this recovery test.
 
+## Kubelet event stream comparison
+
+Two fresh VM pairs ran two memory-only round trips each. The optional [EventedPLEG](https://kubernetes.io/docs/tasks/administer-cluster/switch-to-evented-pleg/) fixture enabled the feature only on the disposable guests. This feature was [alpha and disabled by default on the tested version](https://github.com/kubernetes/kubernetes/blob/v1.34.1/pkg/features/kube_features.go). The [kubelet relist interval](https://github.com/kubernetes/kubernetes/blob/v1.34.1/pkg/kubelet/kubelet.go) also changes when events are enabled.
+
+| Guest configuration | Commits | Writes | Median duration | Median hold | Median restore to gated ContainersReady |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Default polling | 16 | 27,319 | 8,630.4 ms | 5,071.5 ms | 687.35 ms |
+| EventedPLEG enabled | 16 | 44,131 | 14,932.5 ms | 10,570.75 ms | 3,662.2 ms |
+
+Both event-enabled workers had exactly one successful stream, zero connection errors, zero discarded events and an unchanged kubelet process start time. The [event counters](https://github.com/kubernetes/kubernetes/blob/v1.34.1/pkg/kubelet/pleg/evented.go) increased by 147 across both workers, including background activity. Neither trial found an integrity error. The different run lengths account for some of the difference in write totals. These were separate development builds with variable host load. No performance guarantee or general causal inference follows from the comparison. The default remains unchanged. See `docs/results/2026-12-30-runtime-pleg-{trials,moves}.csv`.
+
+## Mixed resource classes
+
+Both trials ran Guaranteed standalone Redis and StatefulSet Pods alongside BestEffort Memcached and Deployment Pods. The verifier compared the API class, OCI cgroup and live process cgroup on each worker. Other trials use Burstable Pods.
+
+| Workers and storage | Commits | Verified writes | Median hold | Longest request | Return evacuation |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Docker, local PV, three recoveries after container start | 8 | 23,183 | 7,156.55 ms | 14,877.065 ms | 68,830.4 ms |
+| Independent kernels, parent and child processes, RWO attachment | 8 | 26,156 | 6,331.9 ms | 29,464.128 ms | 89,486.2 ms |
+
+Each run first refused an evacuation with an exhausted disruption budget, completed three deliberate rollbacks and refused one unreserved container start. Twelve controller kills and two receiver kills across both trials produced no detected integrity failures or dial retries. The different workloads and storage configurations preclude isolating the cost of each resource class. See `docs/results/2026-12-30-runtime-qos-{trials,moves}.csv` in the companion checkout.
+
 ## What counted as a commit
 
 - Kubernetes and containerd identified a new Pod UID, sandbox, container ID, cgroup and shim on the requested worker. The image digest stayed constant. The shim owned the restored process. Its security settings, sandbox namespaces, hostname and stats were checked. A final controlled shutdown had to produce a clean kubelet exit event and logs for Redis.

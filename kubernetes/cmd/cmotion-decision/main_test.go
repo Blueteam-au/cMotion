@@ -13,12 +13,12 @@ import (
 )
 
 var tx = strings.Repeat("a", 64)
-var src = task{"source", strings.Repeat("b", 64), "a", "original", "digest", "10.0.0.1", "redis"}
-var dst = task{"replacement", strings.Repeat("c", 64), "b", "candidate", "digest", "10.0.0.2", "redis"}
+var src = task{"source", strings.Repeat("b", 64), "a", "original", "digest", "10.0.0.1", "redis", "Burstable"}
+var dst = task{"replacement", strings.Repeat("c", 64), "b", "candidate", "digest", "10.0.0.2", "redis", "Burstable"}
 
 func fresh() state {
 	return state{App: "redis", Kind: "Pod", Namespace: "namespace-uid", SubjectUID: src.UID, Tx: tx, Phase: "Preparing",
-		Target: "b", Storage: "none", Source: src, Service: service{"service", "10.1.1.1"}}
+		Target: "b", Storage: "none", Source: src, SourceRuntime: process{QoS: src.QoS}, Service: service{"service", "10.1.1.1"}}
 }
 
 func transition(t *testing.T, s *state, phase string, edit func(*state)) {
@@ -72,10 +72,12 @@ func TestCommitEvidence(t *testing.T) {
 	valid := s
 	valid.Phase = "Commit"
 	valid.Destination = dst
+	valid.DestinationRuntime.QoS = dst.QoS
 	valid.VerificationGated = true
 	valid.After = valid.Before
 	for _, change := range []func(*state){
 		func(n *state) { n.Destination.UID = "other" }, func(n *state) { n.After.RunID = tx },
+		func(n *state) { n.Destination.QoS = "Guaranteed" }, func(n *state) { n.DestinationRuntime.QoS = "" },
 		func(n *state) { n.VerificationGated = false }, func(n *state) { n.After.Chain = tx },
 		func(n *state) { n.Source.ID = tx }, func(n *state) { n.Phase = "RollingBack" },
 		func(n *state) { n.Target = "other" }, func(n *state) { n.After.Count++ },

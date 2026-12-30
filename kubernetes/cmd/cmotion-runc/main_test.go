@@ -39,6 +39,33 @@ func contract(raw string) (profile, error) {
 	}
 	return s.fingerprint(cid)
 }
+
+func TestCgroupClassPinnedToRuntimeTicket(t *testing.T) {
+	profiles := map[string]bool{}
+	for prefix, class := range map[string]string{
+		"/kubepods/": "Guaranteed", "/kubepods/burstable/": "Burstable", "/kubepods/besteffort/": "BestEffort",
+	} {
+		rewrite := func(uid string) string {
+			return strings.Replace(bundle(uid), "/kubepods/burstable/", prefix, 1)
+		}
+		got, err := contract(rewrite(srcUID))
+		if err != nil || got.QoS != class || profiles[got.Digest] {
+			t.Fatal("ambiguous cgroup class", got, err)
+		}
+		profiles[got.Digest] = true
+		got.UID = dstUID
+		task, err := contract(rewrite(dstUID))
+		if err != nil || (ticket{Target: got, SourceUID: srcUID}).validate(task) != nil {
+			t.Fatal("compatible class rejected", class, err)
+		}
+	}
+	for _, prefix := range []string{"/kubepods/guaranteed/", "/kubepods/../kubepods/", "/bad/", "/kubepods//"} {
+		if _, err := contract(strings.Replace(bundle(srcUID), "/kubepods/burstable/", prefix, 1)); err == nil {
+			t.Fatal("unexpected cgroup parent", prefix)
+		}
+	}
+}
+
 func TestTicket(t *testing.T) {
 	source, err := contract(bundle(srcUID))
 	if err != nil {

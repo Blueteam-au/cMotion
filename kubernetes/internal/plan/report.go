@@ -88,6 +88,7 @@ type ContainerPlan struct {
 }
 
 type PodPlan struct {
+	QoSClass   string          `json:"qosClass,omitempty"`
 	NodeFit    NodeFit         `json:"nodeFit,omitempty"`
 	Containers []ContainerPlan `json:"containers,omitempty"`
 	FromUID    string          `json:"fromUID,omitempty"`
@@ -293,6 +294,13 @@ func (r *PodPlan) containers(p pod) {
 func (i inventory) assess(p pod) PodPlan {
 	m, s := p.Metadata, p.Spec
 	r := PodPlan{Identity: ref("Pod", m), From: s.NodeName, FromUID: i.nodes[s.NodeName].Metadata.UID, Strategy: "replace-standalone"}
+	switch p.Status.QoSClass {
+	case "BestEffort", "Burstable", "Guaranteed":
+		r.QoSClass = p.Status.QoSClass
+	case "":
+	default:
+		r.block("unknown Pod QoS class")
+	}
 	if m.UID == "" || m.ResourceVersion == "" || m.DeletionTimestamp != "" || len(m.Finalizers) > 0 {
 		r.block("missing identity, deletion in progress or finalizers")
 	}

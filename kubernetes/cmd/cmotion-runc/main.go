@@ -251,7 +251,10 @@ func (s spec) checkStopped(id string, pid int, count int) error {
 	if err := s.checkStatus(string(status), os.Getppid()); err != nil {
 		return err
 	}
-	path := "/kubepods/burstable/pod" + s.uid + "/" + id
+	path, _, err := s.leaf(id)
+	if err != nil {
+		return err
+	}
 	cg, err := os.ReadFile(dir + "/cgroup")
 	if err != nil || strings.TrimSpace(string(cg)) != "0::"+path {
 		return errors.New("wrong restored cgroup")

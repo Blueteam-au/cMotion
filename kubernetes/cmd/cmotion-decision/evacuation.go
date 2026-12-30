@@ -136,6 +136,7 @@ func (e evacuation) validate(l *ledger, r plan.Report) error {
 		}
 		p, ok := rows[m.SourceUID]
 		if !ok || p.Identity != remaining[m.SourceUID] || p.From != e.From || p.FromUID != e.FromUID ||
+			p.QoSClass == "" || p.QoSClass != o.Task.QoS ||
 			p.UID != o.Task.UID || p.Name != o.Task.Name || o.Task.Node != e.From || m.Tx != "" || m.DestinationUID != "" {
 			return errors.New("queued source identity changed")
 		}

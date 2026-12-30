@@ -18,6 +18,7 @@ import (
 // Collect the runtime and kernel observations in one worker invocation.
 // Never return the raw OCI or CRI response, which can include the environment.
 type observation struct {
+	QoS         string           `json:"qos,omitempty"`
 	Tree        tasktree.Receipt `json:"tree,omitzero"`
 	Sandbox     string           `json:"sandbox,omitempty"`
 	Gone        bool             `json:"gone,omitempty"`
@@ -47,8 +48,6 @@ func observe(uid, id, mode string) (observation, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
-	group := "/kubepods/burstable/pod" + uid + "/" + id
-	cg := "/sys/fs/cgroup" + group
 	if mode == "retired" {
 		var tasks []struct{ ID string }
 		if err := query(ctx, &tasks, runc, "--root", root, "list", "--format", "json"); err != nil {
@@ -59,12 +58,14 @@ func observe(uid, id, mode string) (observation, error) {
 				return out, nil
 			}
 		}
-		_, err := os.Stat(cg)
-		if err == nil {
-			return out, nil
-		}
-		if !os.IsNotExist(err) {
-			return out, err
+		for _, parent := range qosParents {
+			_, err := os.Stat("/sys/fs/cgroup" + parent.prefix + uid + "/" + id)
+			if err == nil {
+				return out, nil
+			}
+			if !os.IsNotExist(err) {
+				return out, err
+			}
 		}
 		out.Gone = true
 		return out, nil
@@ -76,6 +77,12 @@ func observe(uid, id, mode string) (observation, error) {
 	if s.uid != uid || s.kind != "container" {
 		return out, errors.New("runtime Pod identity changed")
 	}
+	group, qos, err := s.leaf(id)
+	if err != nil {
+		return out, err
+	}
+	out.QoS = qos
+	cg := "/sys/fs/cgroup" + group
 	var state struct {
 		ID, Status  string
 		Pid         int

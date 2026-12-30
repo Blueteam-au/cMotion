@@ -7,6 +7,27 @@ import (
 	"testing"
 )
 
+func TestPodQoSStatus(t *testing.T) {
+	c := base()
+	var list struct{ Items []pod }
+	if err := json.Unmarshal([]byte(c["pods"]), &list); err != nil {
+		t.Fatal(err)
+	}
+	for _, class := range []string{"BestEffort", "Burstable", "Guaranteed", "other"} {
+		list.Items[0].Status.QoSClass = class
+		raw, _ := json.Marshal(list)
+		c["pods"] = string(raw)
+		p := inspect(t, c, "pod/db-0").Pods[0]
+		if class == "other" {
+			if p.QoSClass != "" || !slices.Contains(p.Blockers, "unknown Pod QoS class") {
+				t.Fatal("unrecognized status")
+			}
+		} else if p.QoSClass != class {
+			t.Fatal(class, p.QoSClass)
+		}
+	}
+}
+
 func TestConcurrentResources(t *testing.T) {
 	c := func(cpu, policy string) container {
 		out := container{RestartPolicy: policy}

@@ -21,7 +21,7 @@ var (
 	sessionName = regexp.MustCompile("^cmotion-[0-9a-f]{32}$")
 )
 
-type task struct{ UID, ID, Node, Name, Image, IP, Container string }
+type task struct{ UID, ID, Node, Name, Image, IP, Container, QoS string }
 type service struct{ UID, IP string }
 type sessionService struct{ UID, IP, SliceUID, ClientUID, ClientIP, ClientID string }
 
@@ -221,6 +221,9 @@ func (s state) inspectable() bool {
 }
 
 func (s state) start() error {
+	if !slices.Contains([]string{"Guaranteed", "Burstable", "BestEffort"}, s.Source.QoS) || s.Source.QoS != s.SourceRuntime.QoS {
+		return errors.New("missing QoS class or unexpected cgroup")
+	}
 	if !s.initialDatabase() {
 		return errors.New("unverified database identity or storage")
 	}
@@ -423,7 +426,8 @@ func (s state) advance(n state) error {
 		}
 	case "Commit":
 		d := n.Destination
-		if !n.VerificationGated || d.UID != n.Candidate.UID || d.ID != n.Candidate.ID || d.Name != n.Candidate.Name ||
+		if !n.VerificationGated || d.QoS != n.Source.QoS || d.QoS != n.DestinationRuntime.QoS ||
+			d.UID != n.Candidate.UID || d.ID != n.Candidate.ID || d.Name != n.Candidate.Name ||
 			d.Node != n.Target || d.Image != n.Source.Image || d.Container != n.Source.Container || d.IP == "" || n.Before != n.After {
 			return errors.New("execution continuity or destination identity unproven")
 		}

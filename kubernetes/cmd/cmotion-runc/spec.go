@@ -40,6 +40,7 @@ type spec struct {
 	group                    *reservation
 }
 type profile struct {
+	QoS       string `json:"qos"`
 	LocalPV   string `json:"localPV,omitempty"`
 	CSI       bool   `json:"csi,omitempty"`
 	UID       string `json:"uid"`
@@ -47,6 +48,28 @@ type profile struct {
 	Container string `json:"container"`
 	Image     string `json:"image"`
 	Digest    string `json:"digest"`
+}
+
+// Kubelet's cgroupfs driver uses the root as the Guaranteed parent.
+// Demand the exact leaf. The adapter never trusts an arbitrary OCI path
+// as a filename for cgroup control or as evidence of retirement.
+var qosParents = [...]struct{ class, prefix string }{
+	{"Burstable", "/kubepods/burstable/pod"},
+	{"BestEffort", "/kubepods/besteffort/pod"},
+	{"Guaranteed", "/kubepods/pod"},
+}
+
+func (s spec) leaf(id string) (path, class string, err error) {
+	linux, _ := s.raw["linux"].(object)
+	if idPattern.MatchString(id) && uidPattern.MatchString(s.uid) {
+		for _, parent := range qosParents {
+			want := parent.prefix + s.uid + "/" + id
+			if linux["cgroupsPath"] == want {
+				return want, parent.class, nil
+			}
+		}
+	}
+	return "", "", errors.New("unexpected cgroup path")
 }
 
 func (s spec) dir() string {
@@ -168,10 +191,11 @@ func (s spec) fingerprint(id string) (profile, error) {
 	slices.Sort(values)
 	proc["env"] = values
 	linux, _ := c.raw["linux"].(object)
-	if linux["cgroupsPath"] != "/kubepods/burstable/pod"+s.uid+"/"+id {
-		return profile{}, errors.New("unexpected cgroup path")
+	_, qos, err := c.leaf(id)
+	if err != nil {
+		return profile{}, err
 	}
-	delete(linux, "cgroupsPath")
+	linux["cgroupsPath"] = qos
 	spaces, _ := linux["namespaces"].([]any)
 	want := map[string]string{"mount": "", "pid": "", "cgroup": "", "ipc": "ipc", "uts": "uts", "network": "net"}
 	var pid string
@@ -265,5 +289,5 @@ func (s spec) fingerprint(id string) (profile, error) {
 	if err != nil {
 		return profile{}, err
 	}
-	return profile{LocalPV: localPV, CSI: csi, UID: s.uid, Pod: s.name, Container: container, Image: image, Digest: fmt.Sprintf("%x", sha256.Sum256(b))}, nil
+	return profile{QoS: qos, LocalPV: localPV, CSI: csi, UID: s.uid, Pod: s.name, Container: container, Image: image, Digest: fmt.Sprintf("%x", sha256.Sum256(b))}, nil
 }

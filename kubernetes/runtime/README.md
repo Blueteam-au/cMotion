@@ -41,6 +41,8 @@ CPU and memory figures are in cores and bytes. Read `capacity` as lower bounds f
 
 Each Pod's `containers` array reports ordinary containers, restartable sidecars and other init containers in spec order within each list. Status lookup uses container names. CPU and memory estimates include concurrent native sidecars, the peak during sequential init, Pod-level requests where supplied, and overhead. This follows the [Kubernetes v1.34 resource calculation](https://github.com/kubernetes/kubernetes/blob/v1.34.1/staging/src/k8s.io/component-helpers/resource/helpers.go) for these fields. In-place resizing and scheduler-specific reservations can change actual requirements.
 
+The Pod's `qosClass` is the status reported by Kubernetes, when available. The lab cross-checks the actual cgroup hierarchy and preserves the class in the runtime ticket and ownership ledger.
+
 The planner reports each readiness probe's action type without commands, URLs or headers. `nodeFit` is a check of the selected workers, node selector, required node affinity and hard taints. `match` means these checks passed. `source-hostname` means a Pod on the experimental runtime still selects its current hostname and all other checks passed. The selector remains a blocker in the public plan. Only the lab journal can associate this pin with an earlier move. `blocked` includes unsupported Pod affinity and topology rules. Retained and terminal Pods have no fit result.
 
 Kubernetes list permissions expose entire resources to the identity even when the output omits fields. Keep reports private. No Secret reads, Pod exec, status edits, scheduling, eviction, cordon or storage mutations are used by the planner.
@@ -56,6 +58,7 @@ CMOTION_SRC="$PWD" CSI=0 PEERS=1 ../cMotion-testing/tests/runtime/local.sh /tmp/
 CMOTION_SRC="$PWD" CSI=0 POLICY=1 ../cMotion-testing/tests/runtime/local.sh /tmp/cmotion-policy
 CMOTION_SRC="$PWD" CSI=0 TREE=1 ../cMotion-testing/tests/runtime/local.sh /tmp/cmotion-tree
 CMOTION_SRC="$PWD" CSI=0 LOCAL_PVC=1 ../cMotion-testing/tests/runtime/local.sh /tmp/cmotion-local
+CMOTION_SRC="$PWD" CSI=0 MIXED_QOS=1 LOCAL_PVC=1 RESTORE_CRASH=1 ../cMotion-testing/tests/runtime/local.sh /tmp/cmotion-qos
 CMOTION_SRC="$PWD" CSI=1 ACCESS_MODE=ReadWriteOncePod ../cMotion-testing/tests/runtime/local.sh /tmp/cmotion-csi
 CMOTION_SRC="$PWD" CSI=1 DYNAMIC=1 ../cMotion-testing/tests/runtime/local.sh /tmp/cmotion-snapshot
 ```
@@ -72,6 +75,8 @@ On an ARM64 host with QEMU, hardware virtualization, OpenSSH and cpio, the compa
 
 ```sh
 CMOTION_SRC="$PWD" ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-memory
+CMOTION_SRC="$PWD" EVENTED=1 ROUNDS=2 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-events
+CMOTION_SRC="$PWD" MIXED_QOS=1 TREE=1 ATTACH=1 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-qos
 CMOTION_SRC="$PWD" LOCAL_PVC=1 ROUNDS=2 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-local
 CMOTION_SRC="$PWD" PEERS=1 LOCAL_PVC=1 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-paired
 CMOTION_SRC="$PWD" PEERS=1 LOCAL_PVC=1 POLICY=1 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-policy
@@ -93,6 +98,8 @@ Use the [socket tests](architecture.md#preserving-one-redis-connection) on their
 Use `GROUP=regular` or `GROUP=sidecar` by itself to exercise [two processes in one Pod](architecture.md#two-running-containers-in-one-pod). Both modes add a second independent write stream to the Memcached Pod and exercise controller failures at the frozen and commit boundaries.
 
 Use `POLICY=1` to exercise [TCP readiness and scheduling rules](architecture.md#preserving-readiness-and-placement). It is incompatible with the direct connection and multiple-container exercises. The runner changes only its disposable cluster. It needs permission to reject new SYN packets in the private Pod network namespace during capture.
+
+Use `MIXED_QOS=1` to test Guaranteed and BestEffort Pods in the same evacuation, without `DIRECT`, `GROUP` or `POLICY`. The default is Burstable. The optional `EVENTED=1` comparison enables the alpha EventedPLEG feature on both new guests. It checks event stream health. The [measurements](validation.md#kubelet-event-stream-comparison) favor normal polling on this setup.
 
 Use Go 1.26 or later for the optional [process tree](architecture.md#multiple-processes-in-one-container) trial. `TREE=1` keeps a shell as PID 1 and runs the unmodified Redis server as a child. The adapter refuses tree observation on an older toolchain or a non-Linux runtime. Check pidfd support, process states, cgroup v2 membership and executable digests if this trial is refused.
 

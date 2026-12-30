@@ -134,7 +134,7 @@ type pod struct {
 		}
 	}
 	Status struct {
-		Phase, PodIP                             string
+		Phase, PodIP, QoSClass                   string
 		Conditions                               []condition
 		ContainerStatuses, InitContainerStatuses []containerStatus
 	}
