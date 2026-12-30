@@ -94,16 +94,17 @@ type PodPlan struct {
 	FromUID    string          `json:"fromUID,omitempty"`
 	Revision   string          `json:"revision,omitempty"`
 	Identity
-	From     string            `json:"from"`
-	Strategy string            `json:"strategy"`
-	Owners   []Identity        `json:"owners,omitempty"`
-	Ordinal  *int              `json:"ordinal,omitempty"`
-	Services []Identity        `json:"services,omitempty"`
-	Budgets  []Budget          `json:"budgets,omitempty"`
-	Volumes  []VolumePlan      `json:"volumes,omitempty"`
-	Requests map[string]string `json:"requests,omitempty"`
-	Limits   map[string]string `json:"limits,omitempty"`
-	Blockers []string          `json:"blockers,omitempty"`
+	From       string            `json:"from"`
+	Strategy   string            `json:"strategy"`
+	Owners     []Identity        `json:"owners,omitempty"`
+	Ordinal    *int              `json:"ordinal,omitempty"`
+	Services   []Identity        `json:"services,omitempty"`
+	Budgets    []Budget          `json:"budgets,omitempty"`
+	Volumes    []VolumePlan      `json:"volumes,omitempty"`
+	FileInputs []FileInput       `json:"fileInputs,omitempty"`
+	Requests   map[string]string `json:"requests,omitempty"`
+	Limits     map[string]string `json:"limits,omitempty"`
+	Blockers   []string          `json:"blockers,omitempty"`
 }
 
 func (r *PodPlan) block(s string) {
@@ -364,6 +365,11 @@ func (i inventory) assess(p pod) PodPlan {
 	}
 	for _, v := range s.Volumes {
 		if v.PersistentVolumeClaim == nil {
+			if input, reason := describeInput(v, p); reason != "" {
+				r.FileInputs = append(r.FileInputs, input)
+				r.block(reason + ": " + v.Name)
+				continue
+			}
 			r.block("non-PVC volume needs a separate restore contract: " + v.Name)
 			continue
 		}

@@ -54,6 +54,8 @@ The planner reports each readiness probe's action type without commands, URLs or
 
 Kubernetes list permissions expose entire resources to the identity even when the output omits fields. Keep reports private. No Secret reads, Pod exec, status edits, scheduling, eviction, cordon or storage mutations are used by the planner.
 
+`fileInputs` describes mounted ConfigMaps, Secrets, projected volumes and downward API files from Pod references alone. It identifies a projected service account token and counts mounts explicitly declared read-only. It omits referenced object names, key names, mount paths and contents. No ConfigMap reads are required by the plugin. Even a simple ConfigMap remains a blocker until a separate verifier checks the immutable object and actual mounted files.
+
 ## Run the experiment
 
 Use a trusted Docker engine on a dedicated disposable machine, Go 1.25+, kubectl, Python 3.11+, Bash, curl, shasum and outbound registry access. The companion checkout must include `tests/runtime` from the matching feature branch. Use a new absolute output path for each run.
@@ -66,6 +68,7 @@ CMOTION_SRC="$PWD" CSI=0 PEERS=all ../cMotion-testing/tests/runtime/local.sh /tm
 CMOTION_SRC="$PWD" CSI=0 POLICY=1 ../cMotion-testing/tests/runtime/local.sh /tmp/cmotion-policy
 CMOTION_SRC="$PWD" CSI=0 TREE=1 ../cMotion-testing/tests/runtime/local.sh /tmp/cmotion-tree
 CMOTION_SRC="$PWD" CSI=0 LOCAL_PVC=1 ../cMotion-testing/tests/runtime/local.sh /tmp/cmotion-local
+CMOTION_SRC="$PWD" CSI=0 LOCAL_API=1 MOUNT_CONFIG=1 LOCAL_PVC=1 RESTORE_CRASH=1 ../cMotion-testing/tests/runtime/local.sh /tmp/cmotion-config
 CMOTION_SRC="$PWD" CSI=0 MIXED_QOS=1 LOCAL_PVC=1 RESTORE_CRASH=1 ../cMotion-testing/tests/runtime/local.sh /tmp/cmotion-qos
 CMOTION_SRC="$PWD" CSI=1 ACCESS_MODE=ReadWriteOncePod ../cMotion-testing/tests/runtime/local.sh /tmp/cmotion-csi
 CMOTION_SRC="$PWD" CSI=1 PEERS=all ACCESS_MODE=ReadWriteOncePod ../cMotion-testing/tests/runtime/local.sh /tmp/cmotion-ordinal
@@ -95,6 +98,7 @@ CMOTION_SRC="$PWD" PEERS=1 LOCAL_PVC=1 ../cMotion-testing/tests/runtime/vm.sh /t
 CMOTION_SRC="$PWD" PEERS=1 LOCAL_PVC=1 POLICY=1 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-policy
 CMOTION_SRC="$PWD" PEERS=all RESTORE_CRASH=1 LOCAL_PVC=1 POLICY=1 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-all
 CMOTION_SRC="$PWD" ATTACH=1 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-disk
+CMOTION_SRC="$PWD" LOCAL_API=1 MOUNT_CONFIG=1 ATTACH=1 ACCESS_MODE=ReadWriteOncePod RESTORE_CRASH=1 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-config
 CMOTION_SRC="$PWD" TREE=1 ATTACH=1 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-tree
 CMOTION_SRC="$PWD" POSTGRES=1 ATTACH=1 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-sql
 CMOTION_SRC="$PWD" POSTGRES=1 LOCAL_PVC=1 ROUNDS=2 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-sql-local
@@ -109,6 +113,8 @@ CMOTION_SRC="$PWD" GROUP=sidecar ../cMotion-testing/tests/runtime/vm.sh /tmp/cmo
 Use `LOCAL_API=1` in either runner for [phase measurements](validation.md#where-the-application-waits). The test opens a temporary [kubectl proxy](https://kubernetes.io/docs/reference/kubectl/generated/kubectl_proxy/) Unix socket in its private workspace. Only the fixture's Pod, Service and EndpointSlice paths are accepted. This reuses kubectl's authenticated transport and combines several checks in one exec. The driver still requires the original UID, resource and selector preconditions. An uncertain response stops the transaction.
 
 With `ATTACH=1`, the runner builds a separate test-only Go module and loads two digest-pinned upstream CSI sidecars. It creates a 128 MiB data disk with one ext4 filesystem. The [provider and journal checks](architecture.md#attachment-and-release) require verified release before the second guest gets access. This option is incompatible with peer, local PV and NFS tests.
+
+Use `MOUNT_CONFIG=1` to exercise [read-only ConfigMap directories](architecture.md#immutable-configuration-files) with Redis. This excludes group, tree, PostgreSQL and direct socket trials. The private controller reads only the specific synthetic configuration objects. A replaced object, altered link or digest mismatch stops the test even if the application reports the same setting.
 
 Use the [socket tests](architecture.md#preserving-one-redis-connection) on their own. Both use one additional Redis connection and a secondary guest-only address. The Service variant creates an in-cluster observer, a dedicated ClusterIP, an EndpointSlice and a temporary NAT exception for one connection. It also submits a real write while the old and new endpoints are fenced. Connections to arbitrary Pod IPs and ordinary selector-backed Services remain outside this experiment.
 

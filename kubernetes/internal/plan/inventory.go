@@ -80,7 +80,15 @@ type terms struct {
 	NodeSelectorTerms []struct{ MatchExpressions, MatchFields []requirement }
 }
 type volume struct {
-	Name                  string
+	Name      string
+	ConfigMap *struct {
+		Optional bool
+		Items    []struct{}
+	}
+	Secret, DownwardAPI *struct{}
+	Projected           *struct {
+		Sources []struct{ ServiceAccountToken *struct{} }
+	}
 	PersistentVolumeClaim *struct {
 		ClaimName string
 		ReadOnly  bool

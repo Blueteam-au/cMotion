@@ -225,7 +225,18 @@ The driver appended monotonic offsets to the journal at each boundary. The table
 
 Standalone candidates already had a sandbox before the hold. Controller moves had to evict the source, observe retirement, admit the replacement and wait for its sandbox. Publication includes a selector change on standalone moves, a status patch and a wait for kubelet's Ready condition. The last interval includes EndpointSlice convergence and a route probe. See `docs/results/2026-12-30-runtime-api-{trials,moves}.csv`.
 
-An earlier trial stopped after 11 commits on an empty [placeholder EndpointSlice](https://github.com/kubernetes/endpointslice/blob/v0.34.1/reconciler.go). A null endpoint list represents no entries. In contrast, a [null ready condition](https://github.com/kubernetes/kubernetes/blob/v1.34.1/staging/src/k8s.io/api/discovery/v1/types.go) on an existing endpoint counts as ready. The verifier now handles both, checks the UID and IP for premature publication, and still requires a unique matching destination. Only the complete rerun contributed results.
+An earlier trial stopped after 11 commits on an empty [placeholder EndpointSlice](https://github.com/kubernetes/endpointslice/blob/v0.34.1/reconciler.go). A null endpoint list represents no entries. A [null ready condition](https://github.com/kubernetes/kubernetes/blob/v1.34.1/staging/src/k8s.io/api/discovery/v1/types.go) on an existing endpoint counts as ready. The verifier now handles both, checks the UID and IP for premature publication, and still requires a unique matching destination. Only the complete rerun contributed results.
+
+## Immutable ConfigMap and PVC trials
+
+Two new clusters ran Redis with [configuration supplied as mounted files](architecture.md#immutable-configuration-files). Each cluster moved a standalone Redis, a Deployment member, a StatefulSet ordinal and an unmodified Memcached control to the second worker and back. Each Redis workload read a distinct keepalive value at startup. Twelve of the 16 moves checked the loaded setting, API identity and actual mounted contents before and after restore.
+
+| Workers and storage | Commits | Verified writes | Median duration | Median hold | Maximum hold | Longest request |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Docker, separate local claims for the standalone Pod | 8 | 19,515 | 11,677.25 ms | 8,456.35 ms | 10,295.4 ms | 10,288.745 ms |
+| Independent kernels, attached RWOP disk for the StatefulSet | 8 | 19,264 | 7,962.8 ms | 4,717.55 ms | 24,601.2 ms | 24,581.061 ms |
+
+The runs verified 38,779 writes, six rollbacks, 15 controller interruptions and two interrupted checkpoint receivers. Both used `LOCAL_API=1 RESTORE_CRASH=1`. Each return evacuation inspected three destinations that had already started when the controller was killed. Neither trial required a dial retry or detected an integrity failure. The local copy and disk handoff protocols remained separate from the configuration checks. See `docs/results/2026-12-30-runtime-config-{trials,moves}.csv`.
 
 ## What counted as a commit
 

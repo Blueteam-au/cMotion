@@ -40,14 +40,15 @@ type spec struct {
 	group                    *reservation
 }
 type profile struct {
-	QoS       string `json:"qos"`
-	LocalPV   string `json:"localPV,omitempty"`
-	CSI       bool   `json:"csi,omitempty"`
-	UID       string `json:"uid"`
-	Pod       string `json:"pod"`
-	Container string `json:"container"`
-	Image     string `json:"image"`
-	Digest    string `json:"digest"`
+	ConfigDigest string `json:"configDigest,omitempty"`
+	QoS          string `json:"qos"`
+	LocalPV      string `json:"localPV,omitempty"`
+	CSI          bool   `json:"csi,omitempty"`
+	UID          string `json:"uid"`
+	Pod          string `json:"pod"`
+	Container    string `json:"container"`
+	Image        string `json:"image"`
+	Digest       string `json:"digest"`
 }
 
 // Kubelet's cgroupfs driver uses the root as the Guaranteed parent.
@@ -225,7 +226,7 @@ func (s spec) fingerprint(id string) (profile, error) {
 		return profile{}, errors.New("missing OCI namespaces")
 	}
 	mounts, _ := c.raw["mounts"].([]any)
-	var localPV string
+	var localPV, config string
 	var csi bool
 	destinations := make(map[string]bool)
 	for _, entry := range mounts {
@@ -245,6 +246,16 @@ func (s spec) fingerprint(id string) (profile, error) {
 		}
 		podDir := "/var/lib/kubelet/pods/" + s.uid + "/"
 		switch dest {
+		case "/config":
+			if container != "redis" || s.group != nil || configMount(m, podDir) != nil {
+				return profile{}, errConfig
+			}
+			config, err = configAt(s.uid)
+			if err != nil {
+				return profile{}, err
+			}
+			m["source"] = configVolume
+			continue
 		case "/etc/hosts":
 			if src != podDir+"etc-hosts" {
 				return profile{}, errors.New("unexpected hosts mount")
@@ -289,5 +300,5 @@ func (s spec) fingerprint(id string) (profile, error) {
 	if err != nil {
 		return profile{}, err
 	}
-	return profile{QoS: qos, LocalPV: localPV, CSI: csi, UID: s.uid, Pod: s.name, Container: container, Image: image, Digest: fmt.Sprintf("%x", sha256.Sum256(b))}, nil
+	return profile{QoS: qos, ConfigDigest: config, LocalPV: localPV, CSI: csi, UID: s.uid, Pod: s.name, Container: container, Image: image, Digest: fmt.Sprintf("%x", sha256.Sum256(b))}, nil
 }

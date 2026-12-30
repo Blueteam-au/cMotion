@@ -19,6 +19,7 @@ import (
 )
 
 type owner struct {
+	Config                           *configuration   `json:",omitempty"`
 	Share                            *csifence.Share  `json:",omitempty"`
 	Control                          *control         `json:",omitempty"`
 	Pool                             service          `json:",omitzero"`
@@ -102,6 +103,7 @@ func (l *ledger) record(next json.RawMessage) error {
 			return errors.New("reused transaction")
 		}
 		if exists && (previous.Task != n.Source || previous.Service != n.Service || previous.Kind != n.Kind ||
+			!reflect.DeepEqual(previous.Config, n.OriginalConfig) ||
 			!reflect.DeepEqual(previous.Control, n.Control) || previous.Pool != n.pool() ||
 			!reflect.DeepEqual(previous.Policy, n.OriginalPolicy) || previous.Tree != n.SourceRuntime.Tree ||
 			previous.Storage != n.Storage || n.Kind != "Pod" && previous.SubjectUID != n.SubjectUID ||
@@ -140,7 +142,7 @@ func (l *ledger) record(next json.RawMessage) error {
 		l.Owners[n.App] = owner{Task: current, Service: n.Service, Control: n.Control, Pool: n.pool(), Kind: n.Kind, SubjectUID: n.SubjectUID,
 			Storage: n.Storage, RunID: n.Before.RunID, Writes: n.Resumed.Count, Publication: publication, Share: share,
 			Session: n.Before.Session, SessionService: n.SessionService, Group: n.groupOwner(), Policy: n.OriginalPolicy,
-			Tree: n.SourceRuntime.Tree}
+			Tree: n.SourceRuntime.Tree, Config: n.OriginalConfig}
 	}
 	l.Current = next
 	return nil

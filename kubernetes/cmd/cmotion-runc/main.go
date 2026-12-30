@@ -31,6 +31,10 @@ func (t ticket) validate(actual profile) error {
 	if !uidPattern.MatchString(t.SourceUID) || t.SourceUID == actual.UID || t.Target != actual {
 		return errors.New("missing or mismatched source identity or destination OCI contract")
 	}
+	if actual.ConfigDigest != "" && (!idPattern.MatchString(actual.ConfigDigest) || actual.Container != "redis" ||
+		t.SessionIP != "" || t.Tree != (tasktree.Receipt{})) {
+		return errConfig
+	}
 	if actual.Container == "postgres" && (actual.CSI == (actual.LocalPV != "") || t.Tree.Count != 7) {
 		return errors.New("database requires its complete process tree and exactly one verified filesystem")
 	}
@@ -151,7 +155,7 @@ func run(args []string) error {
 		}
 	}
 	if op == "create" {
-		return s.create(id, args, t.SessionIP != "")
+		return s.create(id, args, t.SessionIP != "", p.ConfigDigest)
 	}
 	return s.start(id, args, t.Tree)
 }
@@ -159,7 +163,7 @@ func run(args []string) error {
 // The staging directory is root-only tmpfs, provisioned by a trusted node
 // operator before releasing the Pod scheduling gate. A failed create consumes
 // the ticket too. The controller must prove cleanup before any new attempt.
-func (s spec) create(id string, args []string, established bool) error {
+func (s spec) create(id string, args []string, established bool, config string) error {
 	d := s.dir()
 	if err := os.Mkdir(filepath.Join(d, "claimed"), 0700); err != nil {
 		return err
@@ -183,6 +187,13 @@ func (s spec) create(id string, args []string, established bool) error {
 			return errors.New("no sealed checkpoint")
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+	// Kubelet may have published this directory before the checkpoint
+	// arrived. Recheck it after the wait and again at OCI start.
+	if config != "" {
+		if actual, err := configAt(s.uid); err != nil || actual != config {
+			return errConfig
+		}
 	}
 	if s.group != nil {
 		if err := s.group.ready(filepath.Dir(d), s.sandbox); err != nil {

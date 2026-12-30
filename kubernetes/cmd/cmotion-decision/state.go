@@ -75,6 +75,9 @@ type layer struct {
 	Bytes         int64
 }
 type state struct {
+	OriginalConfig, FreezingConfig, ReservedConfig, RestoreConfig  *configuration
+	VerifiedConfig, PublishingConfig, RollbackConfig               *configuration
+	Profile                                                        struct{ ConfigDigest string }
 	ShareSource, ShareStopped, ShareGranted, ShareTarget           *csifence.Share `json:",omitempty"`
 	Control                                                        *control        `json:",omitempty"`
 	Sibling, SiblingGated, SiblingAfter                            *peerSample     `json:",omitempty"`
@@ -207,7 +210,7 @@ func (s state) recovery() (string, error) {
 // endpoint on this decision. It still needs a normal gated Commit.
 func (s state) inspectable() bool {
 	c := s.Candidate
-	if s.Group != nil || s.DirectTCP || s.VerificationGated || s.RouteVerified ||
+	if !s.sealedConfig() || s.Group != nil || s.DirectTCP || s.VerificationGated || s.RouteVerified ||
 		s.SourceRetired != s.evictFirst() || s.StorageFenced != (s.Storage != "none") ||
 		c.UID == "" || c.Name == "" || c.UID == s.Source.UID || c.ID == s.Source.ID || !txID.MatchString(c.ID) ||
 		s.Target == "" || s.Target == s.Source.Node || s.Destination != (task{}) || s.After != (witness{}) ||
@@ -228,6 +231,10 @@ func (s state) inspectable() bool {
 }
 
 func (s state) start() error {
+	if !s.validConfig() || s.FreezingConfig != nil || s.ReservedConfig != nil || s.RestoreConfig != nil ||
+		s.VerifiedConfig != nil || s.PublishingConfig != nil || s.RollbackConfig != nil {
+		return errors.New("invalid initial configuration evidence")
+	}
 	if !slices.Contains([]string{"Guaranteed", "Burstable", "BestEffort"}, s.Source.QoS) || s.Source.QoS != s.SourceRuntime.QoS {
 		return errors.New("missing QoS class or unexpected cgroup")
 	}
@@ -370,6 +377,9 @@ func (s state) advance(n state) error {
 	}
 	if !s.checkTree(n) {
 		return errors.New("unverified process tree or child execution")
+	}
+	if !s.preservesConfig(n) {
+		return errors.New("changed or unverified configuration")
 	}
 	if !s.preservesPolicy(n) {
 		return errors.New("missing or changed placement and readiness evidence")
