@@ -160,3 +160,17 @@ func TestRouteAndPlacementAuditScope(t *testing.T) {
 		}
 	}
 }
+
+func TestMountEvidenceScope(t *testing.T) {
+	for _, line := range []string{"check pod/db", "move deployment/web --dry-run", "plan statefulset/db", "evacuate node/a --dry-run"} {
+		o, err := parse(strings.Fields(line + " -n ns --to b --mount-evidence - --ebs-evidence ebs.json --cri-evidence cri.json"))
+		if err != nil || o.inspect == nil || !o.inspect.AuditVolumes || o.mountEvidence != "-" || o.ebsEvidence != "ebs.json" || o.evidence != "cri.json" {
+			t.Fatal(line, err)
+		}
+	}
+	for _, line := range []string{"check db", "move pod/db", "move pod/ledger --journal ledger", "evacuate a", "recover pod/db --journal j", "check pod/db --cri-evidence -", "check pod/db --ebs-evidence -"} {
+		if _, err := parse(strings.Fields(line + " -n ns --to b --mount-evidence -")); err == nil {
+			t.Fatal("unexpected mount audit", line)
+		}
+	}
+}

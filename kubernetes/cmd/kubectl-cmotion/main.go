@@ -16,11 +16,13 @@ import (
 
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/cristatus"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/kube"
+	"github.com/Blueteam-au/cMotion/kubernetes/internal/mountstate"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/native"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/plan"
 )
 
 type options struct {
+	mountEvidence     string
 	ebsEvidence       string
 	evidence          string
 	client            kube.Kubectl
@@ -54,6 +56,7 @@ Use kubectl get motionworkloads,migrations -n cmotion-system for status.`)
 		f.PrintDefaults()
 	}
 	f.StringVar(&o.journal, "journal", "", "private controller directory for native Pod experiments")
+	f.StringVar(&o.mountEvidence, "mount-evidence", "", "compare fresh cmotion-mounts output for all selected workers from a regular file or - and audit volume aliases")
 	f.StringVar(&o.ebsEvidence, "ebs-evidence", "", "compare EC2 DescribeVolumes JSON from a regular file or - and audit volume aliases")
 	f.StringVar(&o.evidence, "cri-evidence", "", "compare trusted cmotion-cri JSON receipts from a regular file or - for stdin")
 	f.BoolVar(&all, "all-namespaces", false, "include all namespaces in a node plan")
@@ -98,7 +101,13 @@ Use kubectl get motionworkloads,migrations -n cmotion-system for status.`)
 	if invalid != "" {
 		return o, fmt.Errorf("invalid value for --%s", invalid)
 	}
-	if o.evidence == "-" && o.ebsEvidence == "-" {
+	stdin := 0
+	for _, source := range []string{o.evidence, o.ebsEvidence, o.mountEvidence} {
+		if source == "-" {
+			stdin++
+		}
+	}
+	if stdin > 1 {
 		return o, errors.New("only one evidence source may read stdin")
 	}
 	kind, _, resource := strings.Cut(o.cmd.Name, "/")
@@ -114,7 +123,7 @@ Use kubectl get motionworkloads,migrations -n cmotion-system for status.`)
 		if f.NArg() != 0 || o.timeout <= 0 || (o.volumes && !preview) || o.journal != "" || !o.cmd.Wait || o.cmd.Profile != "" || o.cmd.MaxPauseMS != 0 {
 			return o, errors.New("unexpected plan argument or execution option")
 		}
-		o.inspect = &plan.Options{Resource: o.cmd.Name, To: o.cmd.To, AllNamespaces: all, Snapshots: snapshots, AuditRoutes: routes, AuditPlacement: placement, AuditVolumes: audit || o.volumes || o.ebsEvidence != ""}
+		o.inspect = &plan.Options{Resource: o.cmd.Name, To: o.cmd.To, AllNamespaces: all, Snapshots: snapshots, AuditRoutes: routes, AuditPlacement: placement, AuditVolumes: audit || o.volumes || o.ebsEvidence != "" || o.mountEvidence != ""}
 		if explicitNS {
 			o.inspect.Namespace = o.client.Namespace
 		} else if preview {
@@ -127,7 +136,7 @@ Use kubectl get motionworkloads,migrations -n cmotion-system for status.`)
 		}
 		return o, o.inspect.Validate()
 	}
-	if all || snapshots || audit || routes || placement || o.evidence != "" || o.ebsEvidence != "" {
+	if all || snapshots || audit || routes || placement || o.evidence != "" || o.ebsEvidence != "" || o.mountEvidence != "" {
 		return o, errors.New("use inventory options with a native plan, check or dry run")
 	}
 	pod := strings.HasPrefix(o.cmd.Name, "pod/")
@@ -197,6 +206,13 @@ func readEvidence[T any](path string, read func(io.Reader) (T, error)) (T, error
 
 func (o options) inspectWorkload(ctx context.Context, out io.Writer) error {
 	opts := *o.inspect
+	if o.mountEvidence != "" {
+		rows, err := readEvidence(o.mountEvidence, mountstate.Read)
+		if err != nil {
+			return err
+		}
+		opts.Mounts = rows
+	}
 	if o.evidence != "" {
 		rows, err := readEvidence(o.evidence, cristatus.Read)
 		if err != nil {

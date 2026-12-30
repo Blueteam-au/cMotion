@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/csifence"
+	"github.com/Blueteam-au/cMotion/kubernetes/internal/mountstate"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/plan"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/tasktree"
 )
@@ -76,6 +77,8 @@ type layer struct {
 	Bytes         int64
 }
 type state struct {
+	MountScope                                                    *mountScope
+	MountChecks                                                   map[string][]mountstate.Receipt
 	AdmissionPreview                                              string
 	Admitted                                                      admittedPod
 	SourceRoutes, FinalRoutes                                     *plan.RoutePlan `json:",omitempty"`
@@ -248,6 +251,9 @@ func (s state) inspectable() bool {
 }
 
 func (s state) start() error {
+	if !s.beginMounts() {
+		return errors.New("unverified kubelet publication or mount audit scope")
+	}
 	if _, ok := s.binding(s.SourceRoutes, s.Source.UID); !ok || s.FinalRoutes != nil || s.SourceRoutes != nil && s.DirectTCP {
 		return errors.New("unexpected or inconsistent source route audit")
 	}
@@ -398,6 +404,9 @@ func (s state) checkCSI(n state) error {
 }
 
 func (s state) advance(n state) error {
+	if !s.checkMounts(n) {
+		return errors.New("missing, stale or conflicting worker mounts")
+	}
 	if !s.checkAdmission(n) {
 		return errors.New("replacement admission identity or preview changed")
 	}

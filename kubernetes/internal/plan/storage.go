@@ -78,22 +78,23 @@ type Attachment struct {
 	Healthy  bool   `json:"healthy"`
 }
 type VolumePlan struct {
-	EBS             *EBSComparison `json:"ebs,omitempty"`
-	DriverIdentity  *Identity      `json:"driverIdentity,omitempty"`
-	AliasesAudited  bool           `json:"aliasesAudited"`
-	Aliases         []Identity     `json:"aliases,omitempty"`
-	StorageClass    string         `json:"storageClass,omitempty"`
-	Registrations   []Identity     `json:"registrations,omitempty"`
-	Claim           Identity       `json:"claim"`
-	Volume          Identity       `json:"volume"`
-	Strategy        string         `json:"strategy"`
-	AccessModes     []string       `json:"accessModes"`
-	Driver          string         `json:"driver,omitempty"`
-	AttachRequired  *bool          `json:"attachRequired,omitempty"`
-	Attachments     []Attachment   `json:"attachments,omitempty"`
-	OtherConsumers  []Identity     `json:"otherConsumers,omitempty"`
-	SnapshotClasses []string       `json:"snapshotClasses,omitempty"`
-	Blockers        []string       `json:"blockers"`
+	Mounts          *PublicationAudit `json:"mounts,omitempty"`
+	EBS             *EBSComparison    `json:"ebs,omitempty"`
+	DriverIdentity  *Identity         `json:"driverIdentity,omitempty"`
+	AliasesAudited  bool              `json:"aliasesAudited"`
+	Aliases         []Identity        `json:"aliases,omitempty"`
+	StorageClass    string            `json:"storageClass,omitempty"`
+	Registrations   []Identity        `json:"registrations,omitempty"`
+	Claim           Identity          `json:"claim"`
+	Volume          Identity          `json:"volume"`
+	Strategy        string            `json:"strategy"`
+	AccessModes     []string          `json:"accessModes"`
+	Driver          string            `json:"driver,omitempty"`
+	AttachRequired  *bool             `json:"attachRequired,omitempty"`
+	Attachments     []Attachment      `json:"attachments,omitempty"`
+	OtherConsumers  []Identity        `json:"otherConsumers,omitempty"`
+	SnapshotClasses []string          `json:"snapshotClasses,omitempty"`
+	Blockers        []string          `json:"blockers"`
 }
 
 func (v *VolumePlan) block(s string) { v.Blockers = append(v.Blockers, s) }

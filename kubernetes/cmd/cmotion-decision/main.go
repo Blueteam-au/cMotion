@@ -20,6 +20,7 @@ import (
 )
 
 type owner struct {
+	MountScope                       *mountScope        `json:",omitempty"`
 	Routes                           *routing           `json:",omitempty"`
 	SystemdCgroup                    bool               `json:",omitempty"`
 	CRI                              cristatus.Identity `json:",omitzero"`
@@ -54,7 +55,7 @@ func pin(old, next json.RawMessage) error {
 	}
 	for k, v := range a {
 		switch k {
-		case "group":
+		case "group", "mountChecks":
 			if err := pin(v, b[k]); err != nil {
 				return err
 			}
@@ -109,7 +110,7 @@ func (l *ledger) record(next json.RawMessage) error {
 		}
 		if exists && (!reflect.DeepEqual(l.currentRoutes(n.App, previous), n.sourceBinding()) ||
 			previous.Task != n.Source || previous.SystemdCgroup != n.SourceRuntime.SystemdCgroup || previous.CRI != n.SourceRuntime.CRI.Identity || previous.Service != n.Service || previous.Kind != n.Kind ||
-			!reflect.DeepEqual(previous.Config, n.OriginalConfig) ||
+			!reflect.DeepEqual(previous.MountScope, n.MountScope) || !reflect.DeepEqual(previous.Config, n.OriginalConfig) ||
 			!reflect.DeepEqual(previous.Control, n.Control) || previous.Pool != n.pool() ||
 			!reflect.DeepEqual(previous.Placement, n.OriginalPlacement) || !reflect.DeepEqual(previous.Policy, n.OriginalPolicy) || previous.Tree != n.SourceRuntime.Tree ||
 			previous.Storage != n.Storage || n.Kind != "Pod" && previous.SubjectUID != n.SubjectUID ||
@@ -147,7 +148,7 @@ func (l *ledger) record(next json.RawMessage) error {
 			identity = n.DestinationRuntime.CRI.Identity
 			current, publication, share = n.Destination, n.CSITarget, n.ShareTarget
 		}
-		l.Owners[n.App] = owner{Routes: n.sourceBinding(), SystemdCgroup: n.SourceRuntime.SystemdCgroup, CRI: identity, Task: current, Service: n.Service, Control: n.Control, Pool: n.pool(), Kind: n.Kind, SubjectUID: n.SubjectUID,
+		l.Owners[n.App] = owner{MountScope: n.MountScope, Routes: n.sourceBinding(), SystemdCgroup: n.SourceRuntime.SystemdCgroup, CRI: identity, Task: current, Service: n.Service, Control: n.Control, Pool: n.pool(), Kind: n.Kind, SubjectUID: n.SubjectUID,
 			Storage: n.Storage, RunID: n.Before.RunID, Writes: n.Resumed.Count, Publication: publication, Share: share,
 			Session: n.Before.Session, SessionService: n.SessionService, Group: n.groupOwner(), Policy: n.OriginalPolicy, Placement: n.OriginalPlacement,
 			Tree: n.SourceRuntime.Tree, Config: n.OriginalConfig}

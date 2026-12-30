@@ -110,13 +110,16 @@ func tolerates(p *pod, key, value, effect string, durable bool) bool {
 
 func (i inventory) placement(p pod, r *PodPlan) {
 	from, to := i.nodes[r.From], i.nodes[i.To]
-	info := to.Status.NodeInfo
+	info, sourceInfo := to.Status.NodeInfo, from.Status.NodeInfo
+	// Boot identities bind evidence to a worker. Different boots are
+	// expected across compatible workers.
+	info.BootID, sourceInfo.BootID = "", ""
 	r.NodeFit = NodeMatch
 	if r.From == i.To || from.Metadata.UID == to.Metadata.UID || !ready(from.Status.Conditions) || !ready(to.Status.Conditions) || to.Spec.Unschedulable || to.Metadata.DeletionTimestamp != "" || from.Metadata.DeletionTimestamp != "" {
 		r.NodeFit = NodeBlocked
 		r.block("needs distinct Ready nodes and a schedulable destination")
 	}
-	if info.OperatingSystem != "linux" || info.Architecture == "" || info.KernelVersion == "" || info.KubeletVersion == "" || !strings.HasPrefix(info.ContainerRuntimeVersion, "containerd://") || from.Status.NodeInfo != info {
+	if info.OperatingSystem != "linux" || info.Architecture == "" || info.KernelVersion == "" || info.KubeletVersion == "" || !strings.HasPrefix(info.ContainerRuntimeVersion, "containerd://") || sourceInfo != info {
 		r.NodeFit = NodeBlocked
 		r.block("requires matched Linux, architecture, kernel, kubelet and containerd versions")
 	}

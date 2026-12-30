@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/cristatus"
+	"github.com/Blueteam-au/cMotion/kubernetes/internal/mountstate"
 )
 
 type reader interface {
@@ -19,6 +20,7 @@ type reader interface {
 // Options has no journal, approval or force switch. A namespace-scoped
 // inventory must never be confused with a whole-node evacuation.
 type Options struct {
+	Mounts                                                              []mountstate.Receipt
 	EBS                                                                 *EBSEvidence
 	CRI                                                                 []cristatus.Receipt
 	Resource, Namespace, To                                             string
@@ -203,12 +205,13 @@ type node struct {
 		Addresses       []struct{ Type, Address string }
 		VolumesAttached []struct{ Name string }
 		VolumesInUse    []string
-		NodeInfo        struct{ Architecture, OperatingSystem, KernelVersion, ContainerRuntimeVersion, KubeletVersion string }
+		NodeInfo        struct{ Architecture, OperatingSystem, KernelVersion, ContainerRuntimeVersion, KubeletVersion, BootID string }
 		Allocatable     map[string]string
 		Conditions      []condition
 	}
 }
 type inventory struct {
+	mounts   *mountIndex
 	topology *topologyInventory
 	routes   *routeIndex
 	evidence runtimeEvidence
@@ -259,7 +262,7 @@ func Inspect(ctx context.Context, k reader, o Options) (Report, error) {
 	if err := o.Validate(); err != nil {
 		return Report{}, err
 	}
-	if o.EBS != nil {
+	if o.EBS != nil || o.Mounts != nil {
 		o.AuditVolumes = true
 	}
 	i := inventory{Options: o, nodes: map[string]node{}}
@@ -354,6 +357,9 @@ func Inspect(ctx context.Context, k reader, o Options) (Report, error) {
 		return Report{}, err
 	}
 	if err := i.readStorage(ctx, k, selected); err != nil {
+		return Report{}, err
+	}
+	if err := i.prepareMounts(names); err != nil {
 		return Report{}, err
 	}
 	return i.report(selected, kind, name)

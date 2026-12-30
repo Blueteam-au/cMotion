@@ -23,6 +23,8 @@ func ref(kind string, m meta) Identity {
 }
 
 type Report struct {
+	MountWorkers     map[string]string `json:"mountWorkers,omitempty"`
+	MountsAudited    bool              `json:"mountsAudited,omitempty"`
 	PlacementAudited bool              `json:"placementAudited,omitempty"`
 	RoutesAudited    bool              `json:"routesAudited,omitempty"`
 	Evacuation       *Evacuation       `json:"evacuation,omitempty"`
@@ -41,6 +43,7 @@ type Report struct {
 // InventoryClear describes one cordoned, all-namespace observation. It is
 // never permission to terminate a worker. DaemonSets can still be serving.
 type Evacuation struct {
+	Mounts         *NodeMounts  `json:"mounts,omitempty"`
 	Routes         *NodeRoutes  `json:"routes,omitempty"`
 	Storage        *NodeStorage `json:"storage,omitempty"`
 	WholeNode      bool         `json:"wholeNode"`
@@ -68,6 +71,10 @@ func (i inventory) evacuation(name string, rows []PodPlan) *Evacuation {
 	if i.routes != nil && i.AllNamespaces {
 		e.Routes = i.auditNodeRoutes(name, e.Retained)
 		e.InventoryClear = e.InventoryClear && e.Routes.NoSourceReferences
+	}
+	if i.mounts != nil && i.AllNamespaces {
+		e.Mounts = i.nodeMounts(name)
+		e.InventoryClear = e.InventoryClear && e.Mounts.NoReportedMounts
 	}
 	if i.nodeAudit() {
 		e.Storage = i.audit(name, rows)
@@ -125,7 +132,7 @@ func (r *PodPlan) block(s string) {
 
 func (i inventory) report(selected []pod, kind, name string) (Report, error) {
 	dst := i.nodes[i.To]
-	r := Report{PlacementAudited: i.topology != nil, RoutesAudited: i.AuditRoutes, Scope: i.Namespace, Destination: ref("Node", dst.Metadata), Allocatable: dst.Status.Allocatable, Pods: []PodPlan{},
+	r := Report{MountsAudited: i.mounts != nil, PlacementAudited: i.topology != nil, RoutesAudited: i.AuditRoutes, Scope: i.Namespace, Destination: ref("Node", dst.Metadata), Allocatable: dst.Status.Allocatable, Pods: []PodPlan{},
 		Requirements: []string{
 			"inspection only, with no runtime or storage handoff authorized",
 			"revalidate identities, scheduler capacity, placement, admission and disruption budgets before each move",
@@ -166,6 +173,7 @@ func (i inventory) report(selected []pod, kind, name string) (Report, error) {
 	for _, p := range selected {
 		v := i.assess(p)
 		i.compareEvidence(p, &v)
+		i.compareMounts(&v)
 		if i.routes != nil {
 			i.routes.compare(p, &v)
 		}
@@ -173,6 +181,13 @@ func (i inventory) report(selected []pod, kind, name string) (Report, error) {
 		if len(v.Blockers) > 0 {
 			r.Blockers = append(r.Blockers, fmt.Sprintf("%s/%s has blockers", v.Namespace, v.Name))
 		}
+	}
+	if i.mounts != nil {
+		r.MountWorkers = map[string]string{}
+		for _, item := range i.Mounts {
+			r.MountWorkers[item.Node] = item.WorkerKey()
+		}
+		r.Requirements = append(r.Requirements, "recheck kubelet publish and staging paths and prove storage ownership independently before handoff")
 	}
 	if i.topology != nil {
 		r.Requirements = append(r.Requirements, "cross-namespace placement assumes unchanged labels and serial moves. Recheck the admitted spec and require a real scheduler binding")
@@ -196,6 +211,9 @@ func (i inventory) report(selected []pod, kind, name string) (Report, error) {
 	slices.SortFunc(r.Pods, func(a, b PodPlan) int { return strings.Compare(a.Namespace+"/"+a.Name, b.Namespace+"/"+b.Name) })
 	if kind == "node" {
 		r.Evacuation = i.evacuation(name, r.Pods)
+		if mounts := r.Evacuation.Mounts; mounts != nil && mounts.Unmatched > 0 {
+			r.Blockers = append(r.Blockers, "unmatched source kubelet mounts require inspection")
+		}
 		if routes := r.Evacuation.Routes; routes != nil {
 			if routes.Unmatched > 0 || routes.InvalidNetwork {
 				r.Blockers = append(r.Blockers, "unmatched source endpoints or invalid Node network data")

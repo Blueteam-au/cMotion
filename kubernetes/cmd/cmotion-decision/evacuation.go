@@ -98,6 +98,9 @@ func (e evacuation) validate(l *ledger, r plan.Report) error {
 		len(r.Evacuation.Remaining) != len(e.Queue)-e.Completed || r.Evacuation.InventoryClear != (e.Completed == len(e.Queue)) {
 		return errors.New("evacuation membership changed or clearance unproven")
 	}
+	if err := e.auditMounts(l, r); err != nil {
+		return err
+	}
 	if err := e.auditRoutes(l, r); err != nil {
 		return err
 	}
@@ -151,6 +154,9 @@ func (e evacuation) validate(l *ledger, r plan.Report) error {
 		// lab pin may be replaced, after checking every other constraint.
 		if p.NodeFit != plan.SourceHostname || !o.Placement.matchesRow(p.Placement) {
 			return errors.New("destination constraints or recorded placement pin changed")
+		}
+		if !o.matchesMounts(p) {
+			return errors.New("queued volume mount or binding changed")
 		}
 		if !o.matchesInputs(p) {
 			return errors.New("mounted configuration changed")

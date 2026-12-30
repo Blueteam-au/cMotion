@@ -62,6 +62,8 @@ Use [the placement audit](placement.md) with `--audit-placement` for cross-names
 
 Use [the Service route audit](routes.md) with `--audit-routes` for Pod, controller or whole-node EndpointSlice checks. It adds list access to `endpointslices.discovery.k8s.io` in the chosen scope. With all namespaces selected, even a residual endpoint for a retained DaemonSet prevents traffic clearance.
 
+Compare [kubelet publications and CSI staging mounts](mounts.md) using `--mount-evidence FILE` or `--mount-evidence -`. This enables the PV alias audit. Each selected worker, including the destination, must supply one fresh observation. In a whole-node plan, even a residual stage after the last Pod disappears prevents clearance.
+
 For the standard AWS EBS CSI driver, [compare provider attachments](ebs.md) using `--ebs-evidence FILE` or `--ebs-evidence -`. The plugin checks a private AWS CLI DescribeVolumes response against both node identities, zones, PV aliases and the source attachment. The existing storage blockers remain. The comparison never accesses AWS.
 
 ### Compare with containerd on the source worker
