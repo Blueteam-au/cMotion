@@ -76,3 +76,14 @@ Two further trials completed **40 moves, six intentional rollbacks and 119,780 v
 Sixteen of the 24 moves in the first profile moved imported Deployment and StatefulSet members. In the second profile four moves preserved the running catalog and four moved the other standalone application. All eight standalone moves matched both a Kubernetes admission preview and the actual unscheduled replacement. The negative control refused an altered pending Pod before scheduling. An earlier eight-move development run lacked the final RuntimeClass and negative-control checks and is excluded.
 
 For these two trials alone, repeat the CSV commands above with `2026-12-30-local-native-repeated-{trials,moves}.csv`. Run the aggregator with `--series local-native` and no directory to combine all published `local-native` campaigns.
+
+## API eviction previews
+
+The [eviction preview](evictions.md) ran against one fresh K3s pair per trial. In each trial two web Pods received unconfirmed results while their PDB had zero disruptions available. All four other application Pods passed. Web writes advanced 45 and 48 times, respectively, without changing the exhausted PDB or the original Pod identities. With one slot per controller, both Deployment and both StatefulSet members passed their individual previews. The driver then serialized real moves and audited the queue again after interruption.
+
+| Profile | Commits | Writes | Median hold (ms) | Worst client gap (ms) | Maximum latency (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| One round trip, kubelet retirement | 12 | 47,126 | 8,377.8 | 8,865.925 | 8,845.221 |
+| Two round trips, immediate CRI stop and concurrent verification | 24 | 80,459 | 6,318.5 | 8,076.611 | 8,055.102 |
+
+The second run also re-read controller identities and revisions around every preview. Across both trials, 36 committed moves had a median hold of 6,533.75 ms and median duration of 11,208.55 ms. No client gap or hold met the one-second objective. Six rollback cases, 18 coordinator kills and two interrupted receivers were exercised. Two connection attempts retried before sending application bytes. No integrity failure was detected. Use `2026-12-30-local-native-eviction-{trials,moves}.csv` to isolate these results.
