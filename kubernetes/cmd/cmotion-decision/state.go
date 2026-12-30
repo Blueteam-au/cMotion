@@ -83,6 +83,7 @@ type layer struct {
 	PageBytes                                int64
 }
 type state struct {
+	podRetirement
 	SupervisedRelay                        bool                 `json:",omitempty"`
 	ResumeRoutes                           *plan.RoutePlan      `json:",omitempty"`
 	PodPreview, PodReservation             *plan.AdmissionAudit `json:",omitempty"`
@@ -137,7 +138,7 @@ type state struct {
 	SessionService                                                 sessionService
 }
 
-func (s state) evictFirst() bool { return s.Kind != "Pod" || s.Storage == "local" }
+func (s state) lateSandbox() bool { return s.Kind != "Pod" || s.Storage == "local" }
 
 // next is intentionally asymmetric. A successfully evicted process can no
 // longer be thawed. An unknown API result never counts as a denied eviction.
@@ -149,14 +150,14 @@ func (s state) next() []string {
 		if len(s.Rounds) == 1 {
 			return []string{"Copying"}
 		}
-		if s.evictFirst() {
+		if s.lateSandbox() {
 			return []string{"Prepared"}
 		}
 		return []string{"Reserved"}
 	case "Reserved":
 		return []string{"SandboxReady"}
 	case "SandboxReady":
-		if s.evictFirst() {
+		if s.lateSandbox() {
 			return []string{"Restoring"}
 		}
 		return []string{"Prepared"}
@@ -169,7 +170,7 @@ func (s state) next() []string {
 	case "Paused":
 		return []string{"Frozen", "RollingBack"}
 	case "Frozen":
-		if s.evictFirst() {
+		if s.lateSandbox() || s.restartable() {
 			return []string{"Evicting", "RollingBack"}
 		}
 		return []string{"Restoring", "RollingBack"}
@@ -180,6 +181,9 @@ func (s state) next() []string {
 	case "RollingBack":
 		return []string{"RolledBack"}
 	case "Evicted":
+		if s.restartable() {
+			return []string{"Restoring"}
+		}
 		switch s.Storage {
 		case "local":
 			return []string{"RevokingLocal"}
@@ -227,6 +231,9 @@ func (s state) next() []string {
 // Resume only at documented, durable boundaries. All live fences must be
 // checked again by the driver before performing the returned instruction.
 func (s state) recovery() (string, error) {
+	if !s.validPodScope() {
+		return "", errors.New("invalid restartable Pod source fence")
+	}
 	if !s.validReservation() {
 		return "", errors.New("missing or changed standalone reservation")
 	}
@@ -273,7 +280,7 @@ func (s state) inspectable() bool {
 		return false
 	}
 	if !s.sealedConfig() || s.Group != nil || s.DirectTCP || s.VerificationGated || s.RouteVerified ||
-		s.SourceRetired != s.evictFirst() || s.StorageFenced != (s.Storage != "none") ||
+		s.SourceRetired != (s.lateSandbox() || s.restartable()) || s.StorageFenced != (s.Storage != "none") ||
 		c.UID == "" || c.Name == "" || c.UID == s.Source.UID || c.ID == s.Source.ID || !txID.MatchString(c.ID) ||
 		s.Target == "" || s.Target == s.Source.Node || s.Destination != (task{}) || s.After != (witness{}) ||
 		len(s.Rounds) != 3 || s.Rounds[2].Layer != "final" || !txID.MatchString(s.Rounds[2].Digest) ||
@@ -326,6 +333,9 @@ func (s state) validTracking() bool {
 }
 
 func (s state) start() error {
+	if !s.validPodScope() {
+		return errors.New("invalid or missing source Pod scope")
+	}
 	if !s.initialRelay() {
 		return errors.New("invalid supervised relay reservation")
 	}
@@ -497,6 +507,9 @@ func (s state) checkCSI(n state) error {
 }
 
 func (s state) advance(n state) error {
+	if !s.keepsPodScope(n) {
+		return errors.New("unverified or changed restartable Pod retirement")
+	}
 	if !s.checkRelay(n) {
 		return errors.New("transaction, route or first write changed during supervised release")
 	}
@@ -599,7 +612,7 @@ func (s state) advance(n state) error {
 	case "Reserved":
 		if n.Candidate.UID == "" || n.Candidate.UID == s.Source.UID || n.Candidate.Name == "" ||
 			n.Kind == "StatefulSet" && n.Candidate.Name != s.Source.Name ||
-			n.evictFirst() && !n.SourceRetired || n.Storage != "none" && !n.StorageFenced {
+			n.lateSandbox() && !n.SourceRetired || n.Storage != "none" && !n.StorageFenced {
 			return errors.New("missing replacement identity or release evidence")
 		}
 	case "SandboxReady":

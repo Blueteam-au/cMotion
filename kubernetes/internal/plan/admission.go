@@ -17,11 +17,12 @@ type podPreviewer interface {
 }
 
 type AdmissionAudit struct {
-	Source      Identity                `json:"source"`
-	Reservation *Identity               `json:"reservation,omitempty"`
-	Result      string                  `json:"result"`
-	Class       *Identity               `json:"runtimeClass,omitempty"`
-	Comparison  *replacement.Comparison `json:"comparison,omitempty"`
+	RestartPolicy string                  `json:"restartPolicy,omitempty"`
+	Source        Identity                `json:"source"`
+	Reservation   *Identity               `json:"reservation,omitempty"`
+	Result        string                  `json:"result"`
+	Class         *Identity               `json:"runtimeClass,omitempty"`
+	Comparison    *replacement.Comparison `json:"comparison,omitempty"`
 }
 
 func (i inventory) preview(ctx context.Context, k reader, selected []pod, r *Report) error {
@@ -30,7 +31,7 @@ func (i inventory) preview(ctx context.Context, k reader, selected []pod, r *Rep
 		return errors.New("standalone admission preview unavailable")
 	}
 	p, row := selected[0], &r.Pods[0]
-	check := &AdmissionAudit{Result: "ineligible", Source: r.Subject}
+	check := &AdmissionAudit{Result: "ineligible", Source: r.Subject, RestartPolicy: p.Spec.RestartPolicy}
 	row.Admission = check
 	r.Requirements = append(r.Requirements, "a dry run cannot reserve capacity or prove future admission, verify the actual unscheduled Pod again before releasing its gate")
 	block := func(reason string) error {
@@ -57,7 +58,7 @@ func (i inventory) preview(ctx context.Context, k reader, selected []pod, r *Rep
 		return err
 	}
 	src := replacement.Source{Name: m.Name, Namespace: m.Namespace, UID: m.UID, Version: m.ResourceVersion,
-		Node: s.NodeName, Container: c.Name, Image: status.ImageID}
+		Node: s.NodeName, Container: c.Name, Image: status.ImageID, RestartPolicy: s.RestartPolicy}
 	name := i.Reservation
 	if i.AuditAdmission {
 		var suffix [6]byte

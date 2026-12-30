@@ -30,7 +30,7 @@ func CandidateName(name string) bool { return candidate.MatchString(name) }
 
 type Source struct {
 	Name, Namespace, UID, Version, Node string
-	Container, Image                    string
+	Container, Image, RestartPolicy     string
 }
 
 type Comparison struct {
@@ -89,7 +89,8 @@ func Build(raw json.RawMessage, s Source, target, name string) (Candidate, error
 	if !ok || s.UID == "" || s.Version == "" || s.Node == "" || s.Node == target || !label.MatchString(target) ||
 		!candidate.MatchString(name) || name == s.Name || !label.MatchString(s.Namespace) ||
 		meta["name"] != s.Name || meta["namespace"] != s.Namespace || meta["uid"] != s.UID ||
-		meta["resourceVersion"] != s.Version || spec["nodeName"] != s.Node {
+		meta["resourceVersion"] != s.Version || spec["nodeName"] != s.Node ||
+		s.RestartPolicy != "" && spec["restartPolicy"] != s.RestartPolicy {
 		return Candidate{}, ErrIdentity
 	}
 	containers, _ := spec["containers"].([]any)
@@ -106,7 +107,7 @@ func Build(raw json.RawMessage, s Source, target, name string) (Candidate, error
 	if s.Container == "" || container["name"] != s.Container || ocistatus.ImageSource(image, s.Image) == "unverified" {
 		return Candidate{}, ErrIdentity
 	}
-	if !absent(container, "volumeMounts", "volumeDevices", "livenessProbe", "startupProbe", "lifecycle") ||
+	if !absent(container, "volumeMounts", "volumeDevices", "livenessProbe", "startupProbe", "lifecycle", "restartPolicy", "restartPolicyRules") ||
 		container["tty"] == true || container["stdin"] == true {
 		return Candidate{}, ErrProfile
 	}

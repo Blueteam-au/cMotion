@@ -133,3 +133,30 @@ func TestReadOnlyReservationUsesRealPendingPod(t *testing.T) {
 		}
 	}
 }
+
+func TestAdmissionKeepsDefaultRestartBlockerAndPolicy(t *testing.T) {
+	for _, policy := range []string{"Always", "OnFailure"} {
+		c, o := standaloneCluster()
+		c["pods"] = strings.Replace(c["pods"], "Never", policy, 1)
+		c["pods db-0"] = strings.Replace(c["pods db-0"], "Never", policy, 1)
+		calls := 0
+		k := previewCluster{c, func(raw json.RawMessage) (json.RawMessage, error) {
+			calls++
+			if !strings.Contains(string(raw), `"restartPolicy":"`+policy+`"`) {
+				t.Fatal("changed policy")
+			}
+			return json.RawMessage(admitted(t, raw, "")), nil
+		}}
+		r, err := Inspect(context.Background(), k, o)
+		if err != nil || calls != 1 || r.Executable || r.Pods[0].RestartPolicy != policy ||
+			r.Pods[0].Admission.RestartPolicy != policy || r.Pods[0].Admission.Result != "match" ||
+			!strings.Contains(strings.Join(r.Pods[0].Blockers, " "), "standalone Pod may restart") {
+			t.Fatal(policy, err, calls)
+		}
+		c["pods db-0"] = strings.Replace(c["pods db-0"], policy, "Never", 1)
+		r, err = Inspect(context.Background(), k, o)
+		if err != nil || calls != 1 || r.Pods[0].Admission.Result != "ineligible" {
+			t.Fatal("changed source reached admission", calls, err)
+		}
+	}
+}

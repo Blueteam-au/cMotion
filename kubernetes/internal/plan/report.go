@@ -111,15 +111,16 @@ type ContainerPlan struct {
 }
 
 type PodPlan struct {
-	Eviction   string          `json:"eviction,omitempty"`
-	Admission  *AdmissionAudit `json:"admission,omitempty"`
-	Placement  *PlacementAudit `json:"placement,omitempty"`
-	Routes     *RoutePlan      `json:"routes,omitempty"`
-	QoSClass   string          `json:"qosClass,omitempty"`
-	NodeFit    NodeFit         `json:"nodeFit,omitempty"`
-	Containers []ContainerPlan `json:"containers,omitempty"`
-	FromUID    string          `json:"fromUID,omitempty"`
-	Revision   string          `json:"revision,omitempty"`
+	RestartPolicy string          `json:"restartPolicy,omitempty"`
+	Eviction      string          `json:"eviction,omitempty"`
+	Admission     *AdmissionAudit `json:"admission,omitempty"`
+	Placement     *PlacementAudit `json:"placement,omitempty"`
+	Routes        *RoutePlan      `json:"routes,omitempty"`
+	QoSClass      string          `json:"qosClass,omitempty"`
+	NodeFit       NodeFit         `json:"nodeFit,omitempty"`
+	Containers    []ContainerPlan `json:"containers,omitempty"`
+	FromUID       string          `json:"fromUID,omitempty"`
+	Revision      string          `json:"revision,omitempty"`
 	Identity
 	From       string            `json:"from"`
 	Strategy   string            `json:"strategy"`
@@ -371,7 +372,7 @@ func (r *PodPlan) containers(p pod) {
 
 func (i inventory) assess(p pod) PodPlan {
 	m, s := p.Metadata, p.Spec
-	r := PodPlan{Identity: ref("Pod", m), From: s.NodeName, FromUID: i.nodes[s.NodeName].Metadata.UID, Strategy: "replace-standalone"}
+	r := PodPlan{Identity: ref("Pod", m), RestartPolicy: s.RestartPolicy, From: s.NodeName, FromUID: i.nodes[s.NodeName].Metadata.UID, Strategy: "replace-standalone"}
 	switch p.Status.QoSClass {
 	case "BestEffort", "Burstable", "Guaranteed":
 		r.QoSClass = p.Status.QoSClass

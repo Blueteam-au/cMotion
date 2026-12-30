@@ -132,7 +132,7 @@ func (l *ledger) distinctMember(n state) bool {
 func (o owner) controls(p plan.PodPlan) bool {
 	c := o.Control
 	if o.Kind == "Pod" {
-		return c == nil && len(p.Owners) == 0
+		return c == nil && len(p.Owners) == 0 && (o.RestartPolicy == "" || o.RestartPolicy == p.RestartPolicy)
 	}
 	if c == nil || len(p.Owners) == 0 || p.Owners[0].UID != c.UID || p.Owners[0].Name != c.Name ||
 		p.Revision != c.Revision || len(p.Budgets) != 1 || p.Budgets[0].UID != c.BudgetUID {
