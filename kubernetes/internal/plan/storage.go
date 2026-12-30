@@ -93,6 +93,7 @@ const (
 )
 
 type VolumePlan struct {
+	CSI             *CSIAudit         `json:"csi,omitempty"`
 	PathAudit       *PathAudit        `json:"pathAudit,omitempty"`
 	SnapshotAudit   *SnapshotAudit    `json:"snapshotAudit,omitempty"`
 	Mounts          *PublicationAudit `json:"mounts,omitempty"`

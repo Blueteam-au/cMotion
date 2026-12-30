@@ -25,6 +25,7 @@ func ref(kind string, m meta) Identity {
 }
 
 type Report struct {
+	CSIAudited       bool              `json:"csiAudited,omitempty"`
 	OCIAudited       bool              `json:"ociAudited,omitempty"`
 	SnapshotsAudited bool              `json:"snapshotsAudited,omitempty"`
 	MountWorkers     map[string]string `json:"mountWorkers,omitempty"`
@@ -204,6 +205,11 @@ func (i inventory) report(selected []pod, kind, name string) (Report, error) {
 	}
 	if i.AuditRoutes {
 		r.Requirements = append(r.Requirements, "probe each live traffic path and rule out direct clients, stale connections and consumers outside the selected EndpointSlice scope")
+	}
+	if i.CSI != nil {
+		if err := i.compareCSI(&r); err != nil {
+			return Report{}, err
+		}
 	}
 	if i.EBS != nil {
 		if err := i.checkEBSScope(&r); err != nil {

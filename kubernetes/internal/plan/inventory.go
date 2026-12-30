@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/cristatus"
+	"github.com/Blueteam-au/cMotion/kubernetes/internal/csistatus"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/mountstate"
 )
 
@@ -20,6 +21,7 @@ type reader interface {
 // Options has no journal, approval or force switch. A namespace-scoped
 // inventory must never be confused with a whole-node evacuation.
 type Options struct {
+	CSI                                                                                 []csistatus.Receipt
 	AuditOCI                                                                            bool
 	Mounts                                                                              []mountstate.Receipt
 	EBS                                                                                 *EBSEvidence
@@ -268,7 +270,7 @@ func Inspect(ctx context.Context, k reader, o Options) (Report, error) {
 	if o.AuditSnapshots {
 		o.Snapshots = true
 	}
-	if o.EBS != nil || o.Mounts != nil || o.AuditSnapshots {
+	if o.CSI != nil || o.EBS != nil || o.Mounts != nil || o.AuditSnapshots {
 		o.AuditVolumes = true
 	}
 	i := inventory{Options: o, nodes: map[string]node{}}

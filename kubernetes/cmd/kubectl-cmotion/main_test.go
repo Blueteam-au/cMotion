@@ -206,3 +206,18 @@ func TestOCIAuditNeedsEvidenceAndReadOnlyScope(t *testing.T) {
 		}
 	}
 }
+
+func TestCSIEvidenceIsInventoryOnly(t *testing.T) {
+	for _, line := range []string{"check pod/db", "move deployment/web --dry-run", "plan statefulset/db", "evacuate node/a --dry-run"} {
+		o, err := parse(strings.Fields(line + " -n ns --to b --csi-evidence - --mount-evidence mounts --ebs-evidence ebs --cri-evidence runtime"))
+		if err != nil || o.inspect == nil || !o.inspect.AuditVolumes || o.csiEvidence != "-" {
+			t.Fatal(line, err)
+		}
+	}
+	for _, line := range []string{"check db", "move pod/db", "move pod/db --journal j", "evacuate a", "recover pod/db --journal j",
+		"check pod/db --cri-evidence -", "check pod/db --ebs-evidence -", "check pod/db --mount-evidence -"} {
+		if _, err := parse(strings.Fields(line + " -n ns --to b --csi-evidence -")); err == nil {
+			t.Fatal("unexpected driver evidence", line)
+		}
+	}
+}

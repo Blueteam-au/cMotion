@@ -53,3 +53,13 @@ native-cri:
 
 check-cri:
 	cd kubernetes/cri && go mod verify && go test -mod=readonly -race -vet=all ./...
+
+# Optional, independently packaged read-only CSI observer.
+.PHONY: native-csi check-csi
+native-csi:
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(NATIVE_ARCH) go build -C kubernetes/csi -mod=readonly -trimpath -buildvcs=false -o ../../bin/native-csi/linux-$(NATIVE_ARCH)/cmotion-csi .
+	cp LICENSE NOTICE bin/native-csi/
+	cd kubernetes/csi && CGO_ENABLED=0 GOOS=linux GOARCH=$(NATIVE_ARCH) bash ../cri/notices.sh > ../../bin/native-csi/linux-$(NATIVE_ARCH)/THIRD_PARTY_NOTICES
+
+check-csi:
+	cd kubernetes/csi && go mod verify && go test -mod=readonly -race -vet=all ./...

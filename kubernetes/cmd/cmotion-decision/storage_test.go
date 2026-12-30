@@ -3,6 +3,7 @@ package main
 import (
 	"testing"
 
+	"github.com/Blueteam-au/cMotion/kubernetes/internal/csistatus"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/plan"
 )
 
@@ -73,6 +74,43 @@ func TestAttachedVolumeQueueEvidence(t *testing.T) {
 		}
 		if o.matchesStorage(p, "b") != (edit == nil) {
 			t.Fatal("incorrect CSI publication decision", p.Volumes)
+		}
+	}
+}
+
+func TestDriverProjectionInQueue(t *testing.T) {
+	for _, edit := range []func(*plan.CSIAudit){
+		nil, func(a *plan.CSIAudit) { a.SameVersion = false },
+		func(a *plan.CSIAudit) { a.Destination.Identity = false },
+		func(a *plan.CSIAudit) { a.Destination.VolumeMountGroup = true },
+		func(a *plan.CSIAudit) { a.Source.Topology = false },
+		func(a *plan.CSIAudit) { a.Controller = nil },
+		func(a *plan.CSIAudit) { a.Controller.Publish = false },
+		func(a *plan.CSIAudit) { a.Controller.GetVolume = false },
+		func(a *plan.CSIAudit) { a.Publication.Nodes++ },
+		func(a *plan.CSIAudit) { a.Publication.Abnormal = true },
+		func(a *plan.CSIAudit) { a.Publication.Matches = false },
+	} {
+		attach := true
+		node := plan.CSINodeCheck{Identity: true, Topology: true, Limit: true}
+		a := &plan.CSIAudit{SameVersion: true, SameCapabilities: true, Source: node, Destination: node,
+			Controller:  &csistatus.Controller{Publish: true, GetVolume: true, PublishedNodes: true},
+			Publication: &plan.CSIComparison{Nodes: 1, Matches: true}}
+		report := plan.Report{CSIAudited: true, Pods: []plan.PodPlan{{Volumes: []plan.VolumePlan{{CSI: a, AttachRequired: &attach}}}}}
+		if edit != nil {
+			edit(a)
+		}
+		if coherentDriverChecks(report) != (edit == nil) {
+			t.Fatal("wrong driver comparison", a)
+		}
+		report.CSIAudited = false
+		if coherentDriverChecks(report) {
+			t.Fatal("unreported observation")
+		}
+		report.CSIAudited = true
+		report.Pods[0].Volumes[0].CSI = nil
+		if coherentDriverChecks(report) {
+			t.Fatal("missing comparison")
 		}
 	}
 }

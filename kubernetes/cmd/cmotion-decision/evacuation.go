@@ -98,6 +98,9 @@ func (e evacuation) validate(l *ledger, r plan.Report) error {
 		len(r.Evacuation.Remaining) != len(e.Queue)-e.Completed || r.Evacuation.InventoryClear != (e.Completed == len(e.Queue)) {
 		return errors.New("evacuation membership changed or clearance unproven")
 	}
+	if !coherentDriverChecks(r) {
+		return errors.New("incomplete or inconsistent CSI driver observations")
+	}
 	if err := e.auditMounts(l, r); err != nil {
 		return err
 	}

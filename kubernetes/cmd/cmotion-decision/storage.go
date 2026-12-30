@@ -70,3 +70,35 @@ func matchesBinding(v plan.VolumePlan, b csifence.Binding, from, to string) bool
 	return a.UID != "" && z.UID != "" && a.UID != z.UID &&
 		(a.Name == from && z.Name == to || a.Name == to && z.Name == from)
 }
+
+// Reject a contradictory projection even if a caller loses its blocker.
+// This check cannot replace the storage observations in the ledger.
+func coherentDriverChecks(r plan.Report) bool {
+	observed := false
+	for _, p := range r.Pods {
+		for _, v := range p.Volumes {
+			a := v.CSI
+			if a == nil {
+				if r.CSIAudited && v.AttachRequired != nil {
+					return false
+				}
+				continue
+			}
+			observed = true
+			n := a.Source
+			if !r.CSIAudited || v.AttachRequired == nil || !a.SameVersion || !a.SameCapabilities ||
+				!n.Identity || !n.Topology || !n.Limit || n != a.Destination {
+				return false
+			}
+			c := a.Controller
+			if c != nil && (c.Publish != *v.AttachRequired || len(c.Publications) != 0) {
+				return false
+			}
+			if q := a.Publication; q != nil && (c == nil || !c.GetVolume || !c.PublishedNodes ||
+				q.Abnormal || !q.Matches || c.Publish && q.Nodes != 1 || !c.Publish && q.Nodes != 0) {
+				return false
+			}
+		}
+	}
+	return observed == r.CSIAudited
+}
