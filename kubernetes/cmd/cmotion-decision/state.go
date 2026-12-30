@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/csifence"
+	"github.com/Blueteam-au/cMotion/kubernetes/internal/plan"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/tasktree"
 )
 
@@ -75,6 +76,7 @@ type layer struct {
 	Bytes         int64
 }
 type state struct {
+	SourceRoutes, FinalRoutes                                     *plan.RoutePlan `json:",omitempty"`
 	DirectCRI                                                     bool
 	RuntimeFirst                                                  bool
 	Release                                                       *runtimeRelease
@@ -243,6 +245,9 @@ func (s state) inspectable() bool {
 }
 
 func (s state) start() error {
+	if _, ok := s.binding(s.SourceRoutes, s.Source.UID); !ok || s.FinalRoutes != nil || s.SourceRoutes != nil && s.DirectTCP {
+		return errors.New("unexpected or inconsistent source route audit")
+	}
 	if s.Profile.SystemdCgroup != s.SourceRuntime.SystemdCgroup || s.DestinationRuntime.SystemdCgroup {
 		return errors.New("unexpected cgroup driver in runtime profile")
 	}
@@ -390,6 +395,9 @@ func (s state) checkCSI(n state) error {
 }
 
 func (s state) advance(n state) error {
+	if !s.checkRoutes(n) {
+		return errors.New("changed Service configuration or missing membership proof")
+	}
 	if s.Profile.SystemdCgroup != n.Profile.SystemdCgroup || s.SourceRuntime.SystemdCgroup != n.SourceRuntime.SystemdCgroup ||
 		n.Phase == "Commit" && n.DestinationRuntime.SystemdCgroup != s.SourceRuntime.SystemdCgroup ||
 		n.Phase != "Commit" && s.DestinationRuntime.SystemdCgroup != n.DestinationRuntime.SystemdCgroup {

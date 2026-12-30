@@ -98,6 +98,9 @@ func (e evacuation) validate(l *ledger, r plan.Report) error {
 		len(r.Evacuation.Remaining) != len(e.Queue)-e.Completed || r.Evacuation.InventoryClear != (e.Completed == len(e.Queue)) {
 		return errors.New("evacuation membership changed or clearance unproven")
 	}
+	if err := e.auditRoutes(l, r); err != nil {
+		return err
+	}
 	if err := e.storage(l, r.Evacuation.Storage); err != nil {
 		return err
 	}
