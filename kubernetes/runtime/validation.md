@@ -142,6 +142,12 @@ Across the six database moves the median total was 27,606.55 ms and the median h
 
 Including the other three workloads, the runs committed 24 moves, completed six deliberate rollbacks and verified 59,918 writes including the 7,972 SQL writes. Ten controller kills and two receiver kills produced no detected integrity failures or connection retries. See `docs/results/2026-12-30-runtime-pg-{trials,moves}.csv` in the companion checkout. Initial diagnostic runs attempted SQL before initialization completed, omitted the explicit CSI fixture type and then encountered an extra image-declared volume. The runner now waits for the session, checks the storage type and mounts the exact claim at the declared data path. Neither failed diagnostics nor a separate two-move smoke test count towards these totals.
 
+## Controller loss with the destination already running
+
+In a separate RWO trial the controller was killed after kubelet reported ContainersReady and before cMotion could record the verified result. The replacement's readiness gate remained closed. Three transactions recovered by inspecting the existing container on worker A. From recovery entry to the next confirmed write took 2,116.7 ms for standalone Memcached, 1,774.2 ms for the Redis Deployment and 2,629.9 ms for the PostgreSQL StatefulSet. These figures exclude all work before the crash. The corresponding full holds were 3,818.3, 5,880.8 and 21,218.6 ms.
+
+The trial completed eight commits and three deliberate rollbacks with 18,903 verified writes, including 2,923 SQL inserts. Eight controller kills and one receiver kill produced no detected integrity failures. See `docs/results/2026-12-30-runtime-restored-{trials,moves}.csv`. To repeat, add `RESTORE_CRASH=1` to the guest PostgreSQL command. Only single-container trials with no `DIRECT` connection support this recovery test.
+
 ## What counted as a commit
 
 - Kubernetes and containerd identified a new Pod UID, sandbox, container ID, cgroup and shim on the requested worker. The image digest stayed constant. The shim owned the restored process. Its security settings, sandbox namespaces, hostname and stats were checked. A final controlled shutdown had to produce a clean kubelet exit event and logs for Redis.

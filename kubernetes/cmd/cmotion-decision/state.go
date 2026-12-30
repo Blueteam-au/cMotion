@@ -186,12 +186,38 @@ func (s state) recovery() (string, error) {
 		return "rollback", nil
 	case "Evicted", "StorageStopped", "LocalRevoked", "AwaitingDetach", "Detached":
 		return "complete-eviction", nil
+	case "Restoring":
+		if s.inspectable() {
+			return "inspect-restore", nil
+		}
 	case "Commit":
 		return "publish", nil
 	case "Committed", "RolledBack":
 		return "done", nil
 	}
 	return "", fmt.Errorf("ambiguous phase %q, keep traffic held", s.Phase)
+}
+
+// Restoring is a permit, not a receipt. An interruption may have happened
+// on either side of the runtime call. Only inspect the exact single task.
+// The driver cannot create another one, thaw the original, or publish any
+// endpoint on this decision. It still needs a normal gated Commit.
+func (s state) inspectable() bool {
+	c := s.Candidate
+	if s.Group != nil || s.DirectTCP || s.VerificationGated || s.RouteVerified ||
+		s.SourceRetired != s.evictFirst() || s.StorageFenced != (s.Storage != "none") ||
+		c.UID == "" || c.Name == "" || c.UID == s.Source.UID || c.ID == s.Source.ID || !txID.MatchString(c.ID) ||
+		s.Target == "" || s.Target == s.Source.Node || s.Destination != (task{}) || s.After != (witness{}) ||
+		len(s.Rounds) != 3 || s.Rounds[2].Layer != "final" || !txID.MatchString(s.Rounds[2].Digest) ||
+		s.Held.Count < 1 || s.Before.Count != s.Held.Count || !token.MatchString(s.Before.RunID) ||
+		!token.MatchString(s.Held.Chain) || s.Before.Chain != s.Held.Chain {
+		return false
+	}
+	if s.Storage == "csi" && (s.StorageCandidate != c.UID ||
+		s.CSITarget.Reattached(s.CSISource, s.CSIDetached, s.Source.Node, s.Target, c.UID) != nil) {
+		return false
+	}
+	return s.Source.Container != "postgres" || s.AttachedDatabase == s.FrozenDatabase && txID.MatchString(s.AttachedDatabase)
 }
 
 func (s state) start() error {

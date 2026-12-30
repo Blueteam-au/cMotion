@@ -52,6 +52,23 @@ func TestCommitEvidence(t *testing.T) {
 	transition(t, &s, "Paused", nil)
 	transition(t, &s, "Frozen", func(n *state) { n.Rounds = append(n.Rounds, layer{"final", tx, 7}) })
 	transition(t, &s, "Restoring", nil)
+	if action, err := s.recovery(); err != nil || action != "inspect-restore" || !slices.Equal(s.next(), []string{"Commit"}) {
+		t.Fatal("unconfirmed runtime must only be inspected", action, err)
+	}
+	for _, change := range []func(*state){
+		func(n *state) { n.SourceRetired = true }, func(n *state) { n.Candidate.ID = src.ID },
+		func(n *state) { n.Candidate.UID = src.UID }, func(n *state) { n.Rounds = n.Rounds[:2] },
+		func(n *state) { n.Before.Count++ }, func(n *state) { n.Destination = dst },
+		func(n *state) { n.RouteVerified = true }, func(n *state) { n.DirectTCP = true },
+		func(n *state) { n.Group = &group{} }, func(n *state) { n.Kind = "Deployment" },
+		func(n *state) { n.Kind, n.Storage, n.SourceRetired, n.StorageFenced = "StatefulSet", "csi", true, true },
+	} {
+		bad := s
+		change(&bad)
+		if _, err := bad.recovery(); err == nil {
+			t.Fatal("unsafe recovery of incomplete restore")
+		}
+	}
 	valid := s
 	valid.Phase = "Commit"
 	valid.Destination = dst
