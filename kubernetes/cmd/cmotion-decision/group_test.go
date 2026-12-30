@@ -9,9 +9,9 @@ func duo() state {
 	s := fresh()
 	s.App = "memory"
 	s.Source.Container = "memcached"
-	s.SourceRuntime = process{strings.Repeat("1", 64), 10}
+	s.SourceRuntime = process{Sandbox: strings.Repeat("1", 64), PID: 10}
 	s.Group = &group{Layout: "sidecar", Tx: strings.Repeat("2", 64), Source: src,
-		SourceRuntime: process{s.SourceRuntime.Sandbox, 11}}
+		SourceRuntime: process{Sandbox: s.SourceRuntime.Sandbox, PID: 11}}
 	s.Group.Source.ID = strings.Repeat("3", 64)
 	return s
 }
@@ -55,10 +55,10 @@ func TestBothProcessesRequired(t *testing.T) {
 	n.Group, n.Phase = &peer, "Commit"
 	n.Destination = dst
 	n.Destination.Container = "memcached"
-	n.DestinationRuntime = process{strings.Repeat("7", 64), 12}
+	n.DestinationRuntime = process{Sandbox: strings.Repeat("7", 64), PID: 12}
 	peer.Destination = dst
 	peer.Destination.ID = strings.Repeat("8", 64)
-	peer.DestinationRuntime = process{n.DestinationRuntime.Sandbox, 13}
+	peer.DestinationRuntime = process{Sandbox: n.DestinationRuntime.Sandbox, PID: 13}
 	peer.After = peer.Before
 	if err := s.checkGroup(n); err != nil {
 		t.Fatal(err)

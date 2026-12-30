@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/native"
+	"github.com/Blueteam-au/cMotion/kubernetes/internal/tasktree"
 )
 
 const srcUID = "00000000-1111-2222-3333-444444444444"
@@ -98,6 +99,30 @@ func TestTCPReservation(t *testing.T) {
 		edit(&bad)
 		if bad.validate(bad.Target) == nil {
 			t.Fatal("accepted unsupported session", bad)
+		}
+	}
+}
+
+func TestProcessTreeReservation(t *testing.T) {
+	p, err := contract(bundle(dstUID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Container = "redis"
+	tc := ticket{SourceUID: srcUID, Target: p, Tree: tasktree.Receipt{Count: 2, Digest: strings.Repeat("a", 64)}}
+	if (tc.validate(p) == nil) != treeSupported {
+		t.Fatal("unexpected task tree capability")
+	}
+	for _, change := range []func(*ticket){
+		func(t *ticket) { t.Tree.Count = 1 },
+		func(t *ticket) { t.Tree.Digest = "bad" },
+		func(t *ticket) { t.Target.Container = "memcached" },
+		func(t *ticket) { t.Target.CSI = false; t.SessionIP = "10.80.2.21" },
+	} {
+		bad := tc
+		change(&bad)
+		if bad.validate(bad.Target) == nil {
+			t.Fatal("unsafe process tree", bad)
 		}
 	}
 }

@@ -16,17 +16,23 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/Blueteam-au/cMotion/kubernetes/internal/tasktree"
 )
 
 type ticket struct {
-	Target    profile `json:"target"`
-	SourceUID string  `json:"sourceUID"`
-	SessionIP string  `json:"sessionIP,omitempty"`
+	Tree      tasktree.Receipt `json:"tree,omitzero"`
+	Target    profile          `json:"target"`
+	SourceUID string           `json:"sourceUID"`
+	SessionIP string           `json:"sessionIP,omitempty"`
 }
 
 func (t ticket) validate(actual profile) error {
 	if !uidPattern.MatchString(t.SourceUID) || t.SourceUID == actual.UID || t.Target != actual {
 		return errors.New("missing or mismatched source identity or destination OCI contract")
+	}
+	if t.Tree != (tasktree.Receipt{}) && (!treeSupported || !t.Tree.Valid() || t.SessionIP != "" || actual.Container != "redis") {
+		return errors.New("unsupported process tree or omitted task identity")
 	}
 	if t.SessionIP != "" && (t.SessionIP != "10.80.2.21" && t.SessionIP != "10.42.250.21" ||
 		actual.Container != "redis" || actual.LocalPV != "" || actual.CSI) {
@@ -143,7 +149,7 @@ func run(args []string) error {
 	if op == "create" {
 		return s.create(id, args, t.SessionIP != "")
 	}
-	return s.start(id, args)
+	return s.start(id, args, t.Tree)
 }
 
 // The staging directory is root-only tmpfs, provisioned by a trusted node
@@ -198,7 +204,7 @@ func (s spec) create(id string, args []string, established bool) error {
 	return invoke(append(next, args[7:]...))
 }
 
-func (s spec) start(id string, args []string) error {
+func (s spec) start(id string, args []string, tree tasktree.Receipt) error {
 	d := s.dir()
 	claimed, err := os.ReadFile(filepath.Join(d, "claimed", "id"))
 	if err != nil || string(claimed) != id || s.annotations["org.criu.config"] != s.conf() {
@@ -216,7 +222,7 @@ func (s spec) start(id string, args []string) error {
 	if err != nil || n < 2 {
 		return errors.New("invalid init PID")
 	}
-	if err = s.checkStopped(id, n); err != nil {
+	if err = s.checkStopped(id, n, tree.Count); err != nil {
 		return err
 	}
 	if _, err = os.Stat(filepath.Join(d, "cancel")); !errors.Is(err, os.ErrNotExist) {
@@ -225,11 +231,14 @@ func (s spec) start(id string, args []string) error {
 	if err = os.Mkdir(filepath.Join(d, "started"), 0700); err != nil {
 		return err
 	}
+	if tree.Count > 0 {
+		return s.resumeTree(id, n, tree)
+	}
 	// Use runc's identity-checked signal path, never a bare PID from a file.
 	return invoke(append(args[:6], "kill", id, "CONT"))
 }
 
-func (s spec) checkStopped(id string, pid int) error {
+func (s spec) checkStopped(id string, pid int, count int) error {
 	dir := fmt.Sprintf("/proc/%d", pid)
 	status, err := os.ReadFile(dir + "/status")
 	if err != nil {
@@ -244,8 +253,9 @@ func (s spec) checkStopped(id string, pid int) error {
 		return errors.New("wrong restored cgroup")
 	}
 	procs, err := os.ReadFile("/sys/fs/cgroup" + path + "/cgroup.procs")
-	if err != nil || strings.TrimSpace(string(procs)) != strconv.Itoa(pid) {
-		return errors.New("requires exactly one restored process")
+	if err != nil || count == 0 && strings.TrimSpace(string(procs)) != strconv.Itoa(pid) ||
+		count > 0 && len(strings.Fields(string(procs))) != count {
+		return errors.New("unexpected restored process membership")
 	}
 	linux := s.raw["linux"].(object)
 	for _, v := range linux["namespaces"].([]any) {

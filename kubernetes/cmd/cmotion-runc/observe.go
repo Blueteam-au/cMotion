@@ -11,18 +11,21 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Blueteam-au/cMotion/kubernetes/internal/tasktree"
 )
 
 // Collect the runtime and kernel observations in one worker invocation.
 // Never return the raw OCI or CRI response, which can include the environment.
 type observation struct {
-	Sandbox     string `json:"sandbox,omitempty"`
-	Gone        bool   `json:"gone,omitempty"`
-	PID         int    `json:"pid,omitempty"`
-	Shim        int    `json:"shim,omitempty"`
-	Image       string `json:"image,omitempty"`
-	MemoryBytes int64  `json:"memoryBytes,omitempty"`
-	CPUNs       int64  `json:"cpuNs,omitempty"`
+	Tree        tasktree.Receipt `json:"tree,omitzero"`
+	Sandbox     string           `json:"sandbox,omitempty"`
+	Gone        bool             `json:"gone,omitempty"`
+	PID         int              `json:"pid,omitempty"`
+	Shim        int              `json:"shim,omitempty"`
+	Image       string           `json:"image,omitempty"`
+	MemoryBytes int64            `json:"memoryBytes,omitempty"`
+	CPUNs       int64            `json:"cpuNs,omitempty"`
 }
 
 func query(ctx context.Context, dst any, bin string, args ...string) error {
@@ -35,6 +38,10 @@ func query(ctx context.Context, dst any, bin string, args ...string) error {
 
 func observe(uid, id, mode string) (observation, error) {
 	var out observation
+	mode, tree := strings.CutPrefix(mode, "tree-")
+	if tree && (!treeSupported || mode == "retired") {
+		return out, errors.New("unsupported process tree observation")
+	}
 	if !idPattern.MatchString(id) || !uidPattern.MatchString(uid) || !slices.Contains([]string{"running", "paused", "retired"}, mode) {
 		return out, errors.New("invalid runtime observation")
 	}
@@ -93,9 +100,16 @@ func observe(uid, id, mode string) (observation, error) {
 	if err != nil || !slices.Contains(strings.Split(string(events), "\n"), want) {
 		return out, errors.New("kernel freezer disagrees with runc")
 	}
-	groupPIDs, err := os.ReadFile(cg + "/cgroup.procs")
-	if err != nil || strings.TrimSpace(string(groupPIDs)) != strconv.Itoa(state.Pid) {
-		return out, errors.New("requires one process per container")
+	if tree {
+		out.Tree, err = s.inspectTree(id, state.Pid)
+		if err != nil {
+			return out, err
+		}
+	} else {
+		groupPIDs, err := os.ReadFile(cg + "/cgroup.procs")
+		if err != nil || strings.TrimSpace(string(groupPIDs)) != strconv.Itoa(state.Pid) {
+			return out, errors.New("requires one process per container")
+		}
 	}
 	status, err := os.ReadFile(base + "/status")
 	if err != nil {

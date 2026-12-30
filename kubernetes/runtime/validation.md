@@ -128,6 +128,12 @@ Across both runs median duration was 11,701.05 ms. Maximum client latency was 12
 
 The initial Docker attempt failed on the second leave-running dump with an in-flight listener connection. The new probe guard drains the queue without asking CRIU to ignore connections. The first paired VM attempt refused preflight because the harness omitted the readiness check for the stationary sibling. Both replicas now require the same policy checks. Neither attempt contributed a commit.
 
+## Child processes in the restored container
+
+The [process tree trials](architecture.md#multiple-processes-in-one-container) launched the three Redis workloads from a waiting shell. Kubelet tracked the shell as PID 1. The Redis child had its own namespace PID and memory witness. Each trial committed six two-process handoffs plus two single-process Memcached handoffs and exercised three rollbacks. Both verified the child shutdown, shell exit status and kubelet termination record.
+
+The Docker run verified 17,856 writes and a median hold of 5,333.65 ms. The independent guest run verified 23,808 writes and a median hold of 5,801.95 ms. Its StatefulSet used the attached RWO disk. The open AOF descriptor and offset belonged to the Redis child. Holds on those two moves were 28,794.2 and 24,923.4 ms. Across all 16 commits the median duration was 10,385.35 ms, maximum request latency was 28,787.293 ms and maximum gap was 28,807.478 ms. Nine controller kills and two receiver kills produced no detected integrity failures or dial retries. See the companion repository's `docs/results/2026-12-30-runtime-tree-{trials,moves}.csv`.
+
 ## What counted as a commit
 
 - Kubernetes and containerd identified a new Pod UID, sandbox, container ID, cgroup and shim on the requested worker. The image digest stayed constant. The shim owned the restored process. Its security settings, sandbox namespaces, hostname and stats were checked. A final controlled shutdown had to produce a clean kubelet exit event and logs for Redis.

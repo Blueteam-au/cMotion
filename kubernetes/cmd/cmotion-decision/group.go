@@ -3,6 +3,8 @@ package main
 import (
 	"errors"
 	"slices"
+
+	"github.com/Blueteam-au/cMotion/kubernetes/internal/tasktree"
 )
 
 // One decision and one Pod UID cover both tasks. Kubelet starts the
@@ -21,6 +23,7 @@ type group struct {
 type process struct {
 	Sandbox string
 	PID     int
+	Tree    tasktree.Receipt `json:",omitzero"`
 }
 
 type groupOwner struct {

@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/csifence"
+	"github.com/Blueteam-au/cMotion/kubernetes/internal/tasktree"
 )
 
 var (
@@ -47,6 +48,7 @@ func (s sessionService) target() string {
 }
 
 type witness struct {
+	AppPID                                int `json:",omitempty"`
 	RunID, Chain, StorageSHA256, Hostname string
 	Count, FD, Offset                     int64
 	Session, SocketPeer                   string
@@ -189,6 +191,13 @@ func (s state) recovery() (string, error) {
 }
 
 func (s state) start() error {
+	if s.DestinationRuntime.Tree != (tasktree.Receipt{}) || s.Before.AppPID != 0 || s.After.AppPID != 0 {
+		return errors.New("premature process tree observations")
+	}
+	if tree := s.SourceRuntime.Tree; tree != (tasktree.Receipt{}) && (!tree.Valid() || s.DirectTCP ||
+		s.Group != nil || s.Source.Container != "redis" || !txID.MatchString(s.SourceRuntime.Sandbox) || s.SourceRuntime.PID < 2) {
+		return errors.New("unqualified process tree")
+	}
 	if !s.initialPolicy() {
 		return errors.New("unexpected placement or readiness observations")
 	}
@@ -303,6 +312,9 @@ func (s state) checkCSI(n state) error {
 }
 
 func (s state) advance(n state) error {
+	if !s.checkTree(n) {
+		return errors.New("unverified process tree or child execution")
+	}
 	if !s.preservesPolicy(n) {
 		return errors.New("missing or changed placement and readiness evidence")
 	}

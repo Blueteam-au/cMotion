@@ -54,6 +54,7 @@ make check native-runtime NATIVE_ARCH=arm64
 CMOTION_SRC="$PWD" CSI=0 ../cMotion-testing/tests/runtime/local.sh /tmp/cmotion-pid1
 CMOTION_SRC="$PWD" CSI=0 PEERS=1 ../cMotion-testing/tests/runtime/local.sh /tmp/cmotion-paired
 CMOTION_SRC="$PWD" CSI=0 POLICY=1 ../cMotion-testing/tests/runtime/local.sh /tmp/cmotion-policy
+CMOTION_SRC="$PWD" CSI=0 TREE=1 ../cMotion-testing/tests/runtime/local.sh /tmp/cmotion-tree
 CMOTION_SRC="$PWD" CSI=0 LOCAL_PVC=1 ../cMotion-testing/tests/runtime/local.sh /tmp/cmotion-local
 CMOTION_SRC="$PWD" CSI=1 ACCESS_MODE=ReadWriteOncePod ../cMotion-testing/tests/runtime/local.sh /tmp/cmotion-csi
 CMOTION_SRC="$PWD" CSI=1 DYNAMIC=1 ../cMotion-testing/tests/runtime/local.sh /tmp/cmotion-snapshot
@@ -75,6 +76,7 @@ CMOTION_SRC="$PWD" LOCAL_PVC=1 ROUNDS=2 ../cMotion-testing/tests/runtime/vm.sh /
 CMOTION_SRC="$PWD" PEERS=1 LOCAL_PVC=1 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-paired
 CMOTION_SRC="$PWD" PEERS=1 LOCAL_PVC=1 POLICY=1 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-policy
 CMOTION_SRC="$PWD" ATTACH=1 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-disk
+CMOTION_SRC="$PWD" TREE=1 ATTACH=1 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-tree
 CMOTION_SRC="$PWD" ATTACH=1 ACCESS_MODE=ReadWriteOncePod ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-disk-rwop
 CMOTION_SRC="$PWD" DIRECT=1 ROUNDS=2 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-socket
 CMOTION_SRC="$PWD" DIRECT=service ROUNDS=2 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-service
@@ -89,6 +91,8 @@ Use the [socket tests](architecture.md#preserving-one-redis-connection) on their
 Use `GROUP=regular` or `GROUP=sidecar` by itself to exercise [two processes in one Pod](architecture.md#two-running-containers-in-one-pod). Both modes add a second independent write stream to the Memcached Pod and exercise controller failures at the frozen and commit boundaries.
 
 Use `POLICY=1` to exercise [TCP readiness and scheduling rules](architecture.md#preserving-readiness-and-placement). It is incompatible with the direct connection and multiple-container exercises. The runner changes only its disposable cluster. It needs permission to reject new SYN packets in the private Pod network namespace during capture.
+
+Use Go 1.26 or later for the optional [process tree](architecture.md#multiple-processes-in-one-container) trial. `TREE=1` keeps a shell as PID 1 and runs the unmodified Redis server as a child. The adapter refuses tree observation on an older toolchain or a non-Linux runtime. Check pidfd support, process states, cgroup v2 membership and executable digests if this trial is refused.
 
 Only the private VM runner may initialize its new guest disks. Never invoke `vm-init` directly. The wrapper launches both machines, checks their distinct boot IDs and tears them down on exit. The two VMs share host hardware. Testing different CPUs, independent physical networks and storage-provider partitions remains necessary.
 
