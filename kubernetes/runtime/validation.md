@@ -2,6 +2,8 @@
 
 The [dedicated EC2 campaign](ec2.md) is a separate data set with 22 completed trials, 216 commits and 68 intentional rollbacks. It adds live tests of controller admission, topology rules, stored OCI observations, mount and snapshot metadata, three interrupted local volume handoffs and CRIU pre-dump chains.
 
+The [follow-up local tests](local-native.md) cover the imported controller timing experiments and a live CSI capability comparison. Their counts are separate from the original local campaign below.
+
 ## Local campaign
 
 These are disposable local K3s experiments from 30 December 2026 UTC. A source Pod started with the standard runc handler. Only its replacement required the additional cMotion RuntimeClass. The destination kubelet created a fresh sandbox and a new container through CRI. The application itself was the restored PID 1. This is a limited proof of execution continuity under kubelet management.

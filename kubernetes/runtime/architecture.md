@@ -63,6 +63,8 @@ The coordinator rechecks the configuration before eviction and again on observin
 
 This assumes an isolated API server, trusted host and serialized lab coordinator. A mutating webhook cannot attest final admission after every other mutator runs. Access to impersonate the controller, edit the webhook or bind the Pod can invalidate this trust model. The readbacks do not provide an atomic exclusion guarantee against concurrent creates. Shared controller credentials, other webhook chains and shared clusters remain outside the experiment.
 
+The [local retirement experiment](local-native.md#why-controllers-take-longer) compares normal termination with an immediate CRI stop after a confirmed irreversible eviction. Its single-use release can overlap the memory witness with ContainersReady for a narrowly qualified imported replica. The custom readiness gate stays closed. It excludes data volumes and lifecycle hooks. A recovered controller never issues the stop.
+
 ### Using a dedicated Service to isolate a replacement
 
 The default protocol above uses a custom readiness gate. In a second standalone experiment the destination can attain normal kubelet readiness while its temporary labels keep it out of every [Service selector](https://kubernetes.io/docs/concepts/services-networking/service/) in the namespace. The original Pod and Service are untouched before commitment. A Ready condition by itself has no authority to release traffic.
