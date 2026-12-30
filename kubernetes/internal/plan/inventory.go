@@ -19,6 +19,7 @@ type reader interface {
 // Options has no journal, approval or force switch. A namespace-scoped
 // inventory must never be confused with a whole-node evacuation.
 type Options struct {
+	EBS                                    *EBSEvidence
 	CRI                                    []cristatus.Receipt
 	Resource, Namespace, To                string
 	AllNamespaces, Snapshots, AuditVolumes bool
@@ -185,6 +186,7 @@ type service struct {
 type node struct {
 	Metadata meta
 	Spec     struct {
+		ProviderID    string
 		Unschedulable bool
 		Taints        []struct{ Key, Value, Effect string }
 	}
@@ -241,6 +243,9 @@ func list[T any](ctx context.Context, k reader, all bool, resource string, dest 
 func Inspect(ctx context.Context, k reader, o Options) (Report, error) {
 	if err := o.Validate(); err != nil {
 		return Report{}, err
+	}
+	if o.EBS != nil {
+		o.AuditVolumes = true
 	}
 	i := inventory{Options: o, nodes: map[string]node{}}
 	kind, name, _ := strings.Cut(o.Resource, "/")

@@ -1,6 +1,9 @@
 package main
 
 import (
+	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -106,5 +109,38 @@ func TestEvidenceScope(t *testing.T) {
 		if _, err := parse(strings.Fields(line + " -n ns --to b --cri-evidence file")); err == nil {
 			t.Fatal("unexpected execution option", line)
 		}
+	}
+}
+
+func TestEBSEvidenceScope(t *testing.T) {
+	for _, line := range []string{"check pod/db", "move deployment/web --dry-run", "plan statefulset/db", "evacuate node/a --dry-run"} {
+		o, err := parse(strings.Fields(line + " -n ns --to b --ebs-evidence - --cri-evidence observations.json"))
+		if err != nil || o.inspect == nil || !o.inspect.AuditVolumes || o.ebsEvidence != "-" || o.evidence != "observations.json" {
+			t.Fatal(line, err)
+		}
+	}
+	for _, line := range []string{"check db", "move pod/db", "move pod/ledger --journal ledger", "evacuate a", "recover pod/db --journal j", "check pod/db --cri-evidence -"} {
+		if _, err := parse(strings.Fields(line + " -n ns --to b --ebs-evidence -")); err == nil {
+			t.Fatal("unexpected evidence option", line)
+		}
+	}
+}
+
+func TestEvidenceFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "trusted")
+	if err := os.WriteFile(path, []byte("plain"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(path, path+".link"); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{dir, path + ".link", path + ".missing"} {
+		if _, err := readEvidence(bad, io.ReadAll); err == nil {
+			t.Fatal("expected a regular file")
+		}
+	}
+	if raw, err := readEvidence(path, io.ReadAll); err != nil || string(raw) != "plain" {
+		t.Fatal(err)
 	}
 }

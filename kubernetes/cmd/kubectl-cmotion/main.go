@@ -21,6 +21,7 @@ import (
 )
 
 type options struct {
+	ebsEvidence       string
 	evidence          string
 	client            kube.Kubectl
 	cmd               kube.Command
@@ -53,6 +54,7 @@ Use kubectl get motionworkloads,migrations -n cmotion-system for status.`)
 		f.PrintDefaults()
 	}
 	f.StringVar(&o.journal, "journal", "", "private controller directory for native Pod experiments")
+	f.StringVar(&o.ebsEvidence, "ebs-evidence", "", "compare EC2 DescribeVolumes JSON from a regular file or - and audit volume aliases")
 	f.StringVar(&o.evidence, "cri-evidence", "", "compare trusted cmotion-cri JSON receipts from a regular file or - for stdin")
 	f.BoolVar(&all, "all-namespaces", false, "include all namespaces in a node plan")
 	f.BoolVar(&snapshots, "snapshot-classes", false, "also list matching CSI snapshot classes in a plan")
@@ -94,6 +96,9 @@ Use kubectl get motionworkloads,migrations -n cmotion-system for status.`)
 	if invalid != "" {
 		return o, fmt.Errorf("invalid value for --%s", invalid)
 	}
+	if o.evidence == "-" && o.ebsEvidence == "-" {
+		return o, errors.New("only one evidence source may read stdin")
+	}
 	kind, _, resource := strings.Cut(o.cmd.Name, "/")
 	workload := resource && (kind == "pod" || kind == "deployment" || kind == "statefulset")
 	preview := o.journal == "" && workload && (o.cmd.Action == "check" || o.cmd.Action == "move" && o.cmd.DryRun)
@@ -107,7 +112,7 @@ Use kubectl get motionworkloads,migrations -n cmotion-system for status.`)
 		if f.NArg() != 0 || o.timeout <= 0 || (o.volumes && !preview) || o.journal != "" || !o.cmd.Wait || o.cmd.Profile != "" || o.cmd.MaxPauseMS != 0 {
 			return o, errors.New("unexpected plan argument or execution option")
 		}
-		o.inspect = &plan.Options{Resource: o.cmd.Name, To: o.cmd.To, AllNamespaces: all, Snapshots: snapshots, AuditVolumes: audit || o.volumes}
+		o.inspect = &plan.Options{Resource: o.cmd.Name, To: o.cmd.To, AllNamespaces: all, Snapshots: snapshots, AuditVolumes: audit || o.volumes || o.ebsEvidence != ""}
 		if explicitNS {
 			o.inspect.Namespace = o.client.Namespace
 		} else if preview {
@@ -120,7 +125,7 @@ Use kubectl get motionworkloads,migrations -n cmotion-system for status.`)
 		}
 		return o, o.inspect.Validate()
 	}
-	if all || snapshots || audit || o.evidence != "" {
+	if all || snapshots || audit || o.evidence != "" || o.ebsEvidence != "" {
 		return o, errors.New("use inventory options with a native plan, check or dry run")
 	}
 	pod := strings.HasPrefix(o.cmd.Name, "pod/")
@@ -167,30 +172,42 @@ func main() {
 	}
 }
 
+func readEvidence[T any](path string, read func(io.Reader) (T, error)) (T, error) {
+	if path == "-" {
+		return read(os.Stdin)
+	}
+	var zero T
+	before, err := os.Lstat(path)
+	if err != nil || !before.Mode().IsRegular() {
+		return zero, errors.New("evidence requires a readable regular file or - for stdin")
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return zero, errors.New("could not open evidence file")
+	}
+	defer file.Close()
+	now, err := file.Stat()
+	if err != nil || !os.SameFile(before, now) {
+		return zero, errors.New("evidence file changed during open")
+	}
+	return read(file)
+}
+
 func (o options) inspectWorkload(ctx context.Context, out io.Writer) error {
 	opts := *o.inspect
 	if o.evidence != "" {
-		file := os.Stdin
-		if o.evidence != "-" {
-			before, err := os.Lstat(o.evidence)
-			if err != nil || !before.Mode().IsRegular() {
-				return errors.New("CRI evidence requires a readable regular file or - for stdin")
-			}
-			file, err = os.Open(o.evidence)
-			if err != nil {
-				return err
-			}
-			defer file.Close()
-			now, err := file.Stat()
-			if err != nil || !os.SameFile(before, now) {
-				return errors.New("CRI evidence file changed during open")
-			}
-		}
-		rows, err := cristatus.Read(file)
+		rows, err := readEvidence(o.evidence, cristatus.Read)
 		if err != nil {
 			return err
 		}
 		opts.CRI = rows
+	}
+	if o.ebsEvidence != "" {
+		data, err := readEvidence(o.ebsEvidence, plan.ReadEBSEvidence)
+		if err != nil {
+			return err
+		}
+		opts.EBS = data
 	}
 	if o.selectedNamespace {
 		client, err := o.client.SelectedNamespace(ctx)

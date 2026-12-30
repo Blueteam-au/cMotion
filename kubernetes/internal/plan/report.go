@@ -162,6 +162,11 @@ func (i inventory) report(selected []pod, kind, name string) (Report, error) {
 			r.Blockers = append(r.Blockers, fmt.Sprintf("%s/%s has blockers", v.Namespace, v.Name))
 		}
 	}
+	if i.EBS != nil {
+		if err := i.checkEBSScope(&r); err != nil {
+			return Report{}, err
+		}
+	}
 	if i.CRI != nil {
 		if len(i.evidence.tasks) != 0 {
 			return Report{}, fmt.Errorf("CRI evidence outside the selected workload or running container set")

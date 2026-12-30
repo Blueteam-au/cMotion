@@ -22,6 +22,7 @@ type persistentVolume struct {
 		VolumeMode, StorageClassName string
 		NodeAffinity                 struct{ Required *terms }
 		Local, NFS                   *struct{}
+		AWSElasticBlockStore         *struct{ VolumeID string }
 		CSI                          *struct {
 			Driver, VolumeHandle string
 			ReadOnly             bool
@@ -74,23 +75,25 @@ type Attachment struct {
 	Identity
 	Node     string `json:"node"`
 	Attached bool   `json:"attached"`
+	Healthy  bool   `json:"healthy"`
 }
 type VolumePlan struct {
-	DriverIdentity  *Identity    `json:"driverIdentity,omitempty"`
-	AliasesAudited  bool         `json:"aliasesAudited"`
-	Aliases         []Identity   `json:"aliases,omitempty"`
-	StorageClass    string       `json:"storageClass,omitempty"`
-	Registrations   []Identity   `json:"registrations,omitempty"`
-	Claim           Identity     `json:"claim"`
-	Volume          Identity     `json:"volume"`
-	Strategy        string       `json:"strategy"`
-	AccessModes     []string     `json:"accessModes"`
-	Driver          string       `json:"driver,omitempty"`
-	AttachRequired  *bool        `json:"attachRequired,omitempty"`
-	Attachments     []Attachment `json:"attachments,omitempty"`
-	OtherConsumers  []Identity   `json:"otherConsumers,omitempty"`
-	SnapshotClasses []string     `json:"snapshotClasses,omitempty"`
-	Blockers        []string     `json:"blockers"`
+	EBS             *EBSComparison `json:"ebs,omitempty"`
+	DriverIdentity  *Identity      `json:"driverIdentity,omitempty"`
+	AliasesAudited  bool           `json:"aliasesAudited"`
+	Aliases         []Identity     `json:"aliases,omitempty"`
+	StorageClass    string         `json:"storageClass,omitempty"`
+	Registrations   []Identity     `json:"registrations,omitempty"`
+	Claim           Identity       `json:"claim"`
+	Volume          Identity       `json:"volume"`
+	Strategy        string         `json:"strategy"`
+	AccessModes     []string       `json:"accessModes"`
+	Driver          string         `json:"driver,omitempty"`
+	AttachRequired  *bool          `json:"attachRequired,omitempty"`
+	Attachments     []Attachment   `json:"attachments,omitempty"`
+	OtherConsumers  []Identity     `json:"otherConsumers,omitempty"`
+	SnapshotClasses []string       `json:"snapshotClasses,omitempty"`
+	Blockers        []string       `json:"blockers"`
 }
 
 func (v *VolumePlan) block(s string) { v.Blockers = append(v.Blockers, s) }
@@ -222,7 +225,7 @@ func (i inventory) volume(p pod, v volume) VolumePlan {
 	if pv.Spec.CSI != nil {
 		r.Driver = pv.Spec.CSI.Driver
 		switch r.Driver {
-		case "ebs.csi.aws.com", "ebs.csi.eks.amazonaws.com":
+		case standardEBS, autoEBS:
 			// A generic PV may accidentally omit zone affinity. Same-zone
 			// placement remains necessary for reusing the actual EBS disk.
 			from, to := zone(i.nodes[p.Spec.NodeName]), zone(i.nodes[i.To])
@@ -237,6 +240,9 @@ func (i inventory) volume(p pod, v volume) VolumePlan {
 			r.block("read-only CSI volume")
 		}
 		i.csi(p, pv, &r)
+		if i.EBS != nil && isEBS(r.Driver) {
+			i.compareEBS(p.Spec.NodeName, pv.Spec.CSI.VolumeHandle, &r)
+		}
 	} else if pv.Spec.NFS != nil {
 		r.Driver = "in-tree NFS"
 	} else {
@@ -268,8 +274,7 @@ func (i inventory) csi(p pod, pv persistentVolume, r *VolumePlan) {
 		r.block("missing CSI driver or volume handle")
 	} else {
 		for _, other := range i.volumes {
-			csi := other.Spec.CSI
-			if csi != nil && other.Metadata.Name != pv.Metadata.Name && csi.Driver == r.Driver && csi.VolumeHandle == pv.Spec.CSI.VolumeHandle {
+			if other.Metadata.Name != pv.Metadata.Name && sameDisk(other, r.Driver, pv.Spec.CSI.VolumeHandle) {
 				r.Aliases = append(r.Aliases, ref("PersistentVolume", other.Metadata))
 			}
 		}
@@ -329,8 +334,10 @@ func (i inventory) csi(p pod, pv persistentVolume, r *VolumePlan) {
 		if a.Spec.Source.PersistentVolumeName != pv.Metadata.Name {
 			continue
 		}
-		r.Attachments = append(r.Attachments, Attachment{ref("VolumeAttachment", a.Metadata), a.Spec.NodeName, a.Status.Attached})
-		if a.Spec.NodeName != p.Spec.NodeName || a.Spec.Attacher != r.Driver || !a.Status.Attached || a.Metadata.UID == "" || a.Metadata.DeletionTimestamp != "" || a.Status.AttachError != nil || a.Status.DetachError != nil {
+		healthy := a.Spec.NodeName == p.Spec.NodeName && a.Spec.Attacher == r.Driver && a.Status.Attached &&
+			a.Metadata.UID != "" && a.Metadata.DeletionTimestamp == "" && a.Status.AttachError == nil && a.Status.DetachError == nil
+		r.Attachments = append(r.Attachments, Attachment{ref("VolumeAttachment", a.Metadata), a.Spec.NodeName, a.Status.Attached, healthy})
+		if !healthy {
 			r.block("foreign, pending or unhealthy VolumeAttachment")
 		}
 	}
