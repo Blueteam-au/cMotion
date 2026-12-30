@@ -96,6 +96,12 @@ type VolumePlan struct {
 func (v *VolumePlan) block(s string) { v.Blockers = append(v.Blockers, s) }
 
 func (i *inventory) readStorage(ctx context.Context, k reader, selected []pod) error {
+	if i.nodeAudit() {
+		// An empty Pod list can still leave a disk on the source worker.
+		if err := list(ctx, k, false, "volumeattachments.storage.k8s.io", &i.attachments); err != nil {
+			return err
+		}
+	}
 	needed := map[string]bool{}
 	for _, p := range selected {
 		for _, v := range p.Spec.Volumes {
@@ -143,8 +149,10 @@ func (i *inventory) readStorage(ctx context.Context, k reader, selected []pod) e
 	if err := list(ctx, k, false, "csinodes.storage.k8s.io", &i.registrations); err != nil {
 		return err
 	}
-	if err := list(ctx, k, false, "volumeattachments.storage.k8s.io", &i.attachments); err != nil {
-		return err
+	if !i.nodeAudit() {
+		if err := list(ctx, k, false, "volumeattachments.storage.k8s.io", &i.attachments); err != nil {
+			return err
+		}
 	}
 	if i.Snapshots {
 		return list(ctx, k, false, "volumesnapshotclasses.snapshot.storage.k8s.io", &i.snapshots)

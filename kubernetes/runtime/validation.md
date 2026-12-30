@@ -108,6 +108,18 @@ The six two-container moves had a median total of 11,116.35 ms and a median hold
 
 Across all 24 commits, logical image transfers were 119,574,656, 23,811,210 and 38,626,303 bytes. The encoded total was 24,841,912 bytes. Median final-to-initial ratio was 25.83%. Median worker usage was 0.5693 cores and median RAM change was +55,111,680 bytes. The maximum pre-copy latency was 505.918 ms. Median forward recovery was 2,203.6 ms and rollback was 805.6 ms. The companion `docs/results/2026-12-30-runtime-group-{moves,trials}.csv` files aggregate bytes for both tasks on each affected Pod. The extra Redis stream contributes 12,563 writes separately from the 49,695 original client writes. Neither the second process nor a rollback is an additional Pod commit.
 
+## Evacuation storage checks
+
+Three additional clusters ran the [source attachment audit](architecture.md#checking-storage-before-clearing-a-worker) on every evacuation scan. Every cluster rejected an exhausted budget before moving a Pod. After all four Pod moves each also rejected a test VolumeAttachment on an otherwise empty worker. Its driver and PV did not exist. The runner removed only that fixture by UID, then proved clearance with a fresh read. The negative exercise is included in elapsed evacuation time.
+
+| Backend | Commits | Rollbacks | Verified writes | Median hold (ms) | Evacuation (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Independent guests with an attached RWO disk | 8 | 3 | 23,684 | 4,536.35 | 66,902.4 |
+| Dynamic NFS CSI on Docker workers | 8 | 3 | 19,401 | 6,077.2 | 53,385.3 |
+| Independent guests with an attached RWOP disk | 8 | 3 | 22,715 | 4,796 | 57,609.5 |
+
+Only the StatefulSet used the disk or share. Across all 24 commits median duration was 9,950 ms and median hold was 5,076.75 ms. The four attached-disk moves held for 19,133.6 to 29,806.9 ms. The worst client gap was 29,806.662 ms and maximum latency was 29,786.473 ms. One connection attempt retried before any write. Fifteen controller and three receiver kills produced no detected integrity failures. The NFS offline check verified three AOF sets and replayed 4,295 writes. See the companion repository's `docs/results/2026-12-30-runtime-audit-{trials,moves}.csv` for individual measurements.
+
 ## What counted as a commit
 
 - Kubernetes and containerd identified a new Pod UID, sandbox, container ID, cgroup and shim on the requested worker. The image digest stayed constant. The shim owned the restored process. Its security settings, sandbox namespaces, hostname and stats were checked. A final controlled shutdown had to produce a clean kubelet exit event and logs for Redis.

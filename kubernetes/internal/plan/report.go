@@ -39,12 +39,13 @@ type Report struct {
 // InventoryClear describes one cordoned, all-namespace observation. It is
 // never permission to terminate a worker. DaemonSets can still be serving.
 type Evacuation struct {
-	WholeNode      bool       `json:"wholeNode"`
-	Cordoned       bool       `json:"cordoned"`
-	Remaining      []Identity `json:"remaining"`
-	Retained       []Identity `json:"retainedDaemonSets"`
-	Terminal       []Identity `json:"terminal"`
-	InventoryClear bool       `json:"inventoryClear"`
+	Storage        *NodeStorage `json:"storage,omitempty"`
+	WholeNode      bool         `json:"wholeNode"`
+	Cordoned       bool         `json:"cordoned"`
+	Remaining      []Identity   `json:"remaining"`
+	Retained       []Identity   `json:"retainedDaemonSets"`
+	Terminal       []Identity   `json:"terminal"`
+	InventoryClear bool         `json:"inventoryClear"`
 }
 
 func (i inventory) evacuation(name string, rows []PodPlan) *Evacuation {
@@ -61,6 +62,10 @@ func (i inventory) evacuation(name string, rows []PodPlan) *Evacuation {
 		}
 	}
 	e.InventoryClear = e.WholeNode && e.Cordoned && ready(n.Status.Conditions) && n.Metadata.DeletionTimestamp == "" && len(e.Remaining) == 0
+	if i.nodeAudit() {
+		e.Storage = i.audit(name, rows)
+		e.InventoryClear = e.InventoryClear && e.Storage.NoReportedVolumes
+	}
 	return e
 }
 
@@ -156,6 +161,14 @@ func (i inventory) report(selected []pod, kind, name string) (Report, error) {
 	slices.SortFunc(r.Pods, func(a, b PodPlan) int { return strings.Compare(a.Namespace+"/"+a.Name, b.Namespace+"/"+b.Name) })
 	if kind == "node" {
 		r.Evacuation = i.evacuation(name, r.Pods)
+		if a := r.Evacuation.Storage; a == nil {
+			r.Requirements = append(r.Requirements, "use --all-namespaces --audit-volumes to check source attachments during evacuation")
+		} else {
+			r.Requirements = append(r.Requirements, "verify unmount and storage provider release independently of Kubernetes observations")
+			if a.Unmatched > 0 {
+				r.Blockers = append(r.Blockers, "unmatched source attachment or Node volume status")
+			}
+		}
 	}
 	slices.Sort(r.Blockers)
 	return r, nil

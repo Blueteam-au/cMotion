@@ -37,7 +37,7 @@ kubectl cmotion move WORKLOAD [--to NODE] [options]
 kubectl cmotion evacuate SOURCE [--to NODE] [options]
 kubectl cmotion plan pod/NAME|deployment/NAME|statefulset/NAME -n NS --to NODE
 kubectl cmotion plan node/NAME (-n NS | --all-namespaces) --to NODE
-kubectl cmotion evacuate node/NAME --dry-run --all-namespaces --to NODE
+kubectl cmotion evacuate node/NAME --dry-run --all-namespaces --to NODE [--audit-volumes]
 
 Plans inspect live Kubernetes resources and cannot authorize a move.
 Experimental seed/check/move/recover pod/NAME -n cmotion-lab --journal DIR [--to NODE]. Evacuation runs all checks first.
@@ -47,7 +47,7 @@ Use kubectl get motionworkloads,migrations -n cmotion-system for status.`)
 	f.StringVar(&o.journal, "journal", "", "private controller directory for native Pod experiments")
 	f.BoolVar(&all, "all-namespaces", false, "include all namespaces in a node plan")
 	f.BoolVar(&snapshots, "snapshot-classes", false, "also list matching CSI snapshot classes in a plan")
-	f.BoolVar(&audit, "audit-volumes", false, "list cluster PVs to detect duplicate CSI volume handles")
+	f.BoolVar(&audit, "audit-volumes", false, "look for duplicate CSI handles and audit source attachments on whole-node plans")
 	f.BoolVar(&o.volumes, "include-volumes", false, "include the two dedicated local lab PVCs")
 	f.StringVar(&o.client.Kubeconfig, "kubeconfig", "", "kubeconfig path (defaults to kubectl configuration)")
 	f.StringVar(&o.client.Context, "context", "", "kubeconfig context")

@@ -72,6 +72,12 @@ The `evacuate` operation in the decision tool records a queue in that same journ
 
 The trusted test driver supplies observations. The ledger checks their consistency. This is one serialized lab controller with an independent test relay. Loss of the entire lab, disk, API, webhook, traffic relay or credentials is outside the automatic recovery contract. After an unexpected failure the disposable runner destroys both workers and the private workspace. The remaining reports cannot resume workloads.
 
+### Checking storage before clearing a worker
+
+Pod removal and disk release progress independently. Every lab evacuation rechecks [VolumeAttachments](https://kubernetes.io/docs/reference/kubernetes-api/config-and-storage-resources/volume-attachment-v1/) and the [Node's volumesAttached and volumesInUse](https://kubernetes.io/docs/reference/kubernetes-api/cluster-resources/node-v1/) at each queue boundary, including the final scan after all Pods have left. During the move, the remaining disk must match the journaled attachment UID, CSI driver, PV UID and single pending Pod UID. A missing entry, attach or detach error, duplicate consumer, opaque identifier or terminating record stops the queue. A clear inventory requires all three sources to be empty.
+
+The planner correlates the [CSI volume name](https://github.com/kubernetes/kubernetes/blob/v1.34.1/pkg/volume/csi/csi_plugin.go) and the [plugin prefix](https://github.com/kubernetes/kubernetes/blob/v1.34.1/pkg/volume/util/util.go) in memory. The report omits device paths, driver errors, provider handles and attachment metadata. Node status may lag [kubelet's volume manager](https://github.com/kubernetes/kubernetes/blob/v1.34.1/pkg/kubelet/volumemanager/volume_manager.go). The attached-disk trial waits for the expected counts before examining the identities. These API reads do not cover host mounts, local media, non-attachable network filesystems or an independent provider writer. Each still needs its own release proof.
+
 ## Storage contract
 
 [Access modes](https://kubernetes.io/docs/concepts/storage/persistent-volumes/#access-modes) and [CSIDriver.attachRequired](https://kubernetes.io/docs/reference/kubernetes-api/storage/csi-driver-v1/) describe different constraints. RWO can have multiple consumers on one node. RWX can have multiple writers. Neither is an exclusive lease. Even RWOP requires proof of source release under failures. A missing VolumeAttachment does not prove unpublish or detachment.

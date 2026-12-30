@@ -10,8 +10,51 @@ import (
 	"testing"
 
 	"github.com/Blueteam-au/cMotion/internal/migration"
+	"github.com/Blueteam-au/cMotion/kubernetes/internal/csifence"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/plan"
 )
+
+func TestEvacuationRequiresRecordedDisk(t *testing.T) {
+	l, _ := pair()
+	b := csifence.Binding{ClaimUID: "claim", VolumeUID: "volume", Driver: "disk.csi", DriverUID: "driver",
+		AccessMode: "ReadWriteOncePod", VolumeKey: tx, FilesystemID: "fs"}
+	o := l.Owners["store"]
+	o.Storage = "csi"
+	o.Publication = &csifence.Observation{
+		Binding: b, Registrations: map[string]string{"a": "one", "b": "two"}, Aliases: []string{},
+		Consumers:   []csifence.Consumer{{PodUID: o.Task.UID, Node: "a"}},
+		Attachments: []csifence.Attachment{{UID: "va", Node: "a", Healthy: true}},
+		Mounts:      []csifence.Mount{{PodUID: o.Task.UID, Node: "a"}},
+		Provider:    csifence.Provider{VolumeKey: tx, Owner: "a", Generation: 1, Verified: true}}
+	l.Owners["store"] = o
+	e := evacuation{From: "a", To: "b", Queue: []member{{App: "store", SourceUID: o.Task.UID}}}
+	disk := plan.NodeAttachment{Identity: plan.Identity{UID: "va", Kind: "VolumeAttachment"}, ConsumerUID: o.Task.UID,
+		Driver: b.Driver, VolumeUID: b.VolumeUID, Attached: true, InUse: true, Healthy: true}
+	status := plan.NodeStorage{ReportedAttached: 1, ReportedInUse: 1, Attachments: []plan.NodeAttachment{disk}}
+	empty := plan.NodeStorage{NoReportedVolumes: true, Attachments: []plan.NodeAttachment{}}
+	if err := e.storage(&l, &status); err != nil {
+		t.Fatal(err)
+	}
+	if e.storage(&l, &empty) == nil {
+		t.Fatal("lost track of writer")
+	}
+	for _, change := range []func(*plan.NodeAttachment){
+		func(v *plan.NodeAttachment) { v.UID = "different" }, func(v *plan.NodeAttachment) { v.VolumeUID = "other" },
+		func(v *plan.NodeAttachment) { v.Driver = "other" }, func(v *plan.NodeAttachment) { v.Healthy = false },
+		func(v *plan.NodeAttachment) { v.ConsumerUID = "other" }, func(v *plan.NodeAttachment) { v.InUse = false },
+	} {
+		status.Attachments[0] = disk
+		change(&status.Attachments[0])
+		if e.storage(&l, &status) == nil {
+			t.Fatal("accepted unverified attachment")
+		}
+	}
+	status.Attachments[0] = disk
+	e.Completed = 1
+	if e.storage(&l, &status) == nil || e.storage(&l, &empty) != nil {
+		t.Fatal("disk still on source after evacuation")
+	}
+}
 
 func pair() (ledger, observation) {
 	s := fresh()
@@ -25,7 +68,8 @@ func pair() (ledger, observation) {
 	r := plan.Report{Scope: "all namespaces",
 		Subject:     plan.Identity{Kind: "Node", Name: "a", UID: "first"},
 		Destination: plan.Identity{Kind: "Node", Name: "b", UID: "second"},
-		Evacuation:  &plan.Evacuation{WholeNode: true, Cordoned: true}}
+		Evacuation: &plan.Evacuation{WholeNode: true, Cordoned: true,
+			Storage: &plan.NodeStorage{Attachments: []plan.NodeAttachment{}, NoReportedVolumes: true}}}
 	for _, actor := range []task{src, other} {
 		p := plan.PodPlan{Identity: plan.Identity{Kind: "Pod", Namespace: "motion-runtime", Name: actor.Name, UID: actor.UID}, From: "a", FromUID: "first"}
 		if actor == other {
@@ -50,6 +94,11 @@ func TestRejectUnsafeEvacuation(t *testing.T) {
 		func(q *observation) { q.Inventory.Pods[1].FromUID = "new-node" },
 		func(q *observation) { q.Inventory.Evacuation.Remaining[0].UID = "new-pod" },
 		func(q *observation) { q.Inventory.Evacuation.InventoryClear = true },
+		func(q *observation) { q.Inventory.Evacuation.Storage = nil },
+		func(q *observation) { q.Inventory.Evacuation.Storage.Attachments = nil },
+		func(q *observation) { q.Inventory.Evacuation.Storage.ReportedInUse = 1 },
+		func(q *observation) { q.Inventory.Evacuation.Storage.ReportedAttached = 1 },
+		func(q *observation) { q.Inventory.Evacuation.Storage.Unmatched = 1 },
 		func(q *observation) {
 			q.Inventory.Pods = append(q.Inventory.Pods, plan.PodPlan{Identity: plan.Identity{UID: "foreign"}})
 		},

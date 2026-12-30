@@ -98,6 +98,9 @@ func (e evacuation) validate(l *ledger, r plan.Report) error {
 		len(r.Evacuation.Remaining) != len(e.Queue)-e.Completed || r.Evacuation.InventoryClear != (e.Completed == len(e.Queue)) {
 		return errors.New("evacuation membership changed or clearance unproven")
 	}
+	if err := e.storage(l, r.Evacuation.Storage); err != nil {
+		return err
+	}
 	remaining := map[string]plan.Identity{}
 	for _, p := range r.Evacuation.Remaining {
 		if p.Kind != "Pod" || p.Namespace != "motion-runtime" || p.UID == "" || remaining[p.UID].UID != "" {
@@ -141,6 +144,46 @@ func (e evacuation) validate(l *ledger, r plan.Report) error {
 		} else if len(p.Budgets) != 1 || !p.Budgets[0].Current || p.Budgets[0].UID == "" || p.Budgets[0].DisruptionsAllowed < 1 {
 			return errors.New("controller disruption budget stale, missing or exhausted")
 		}
+	}
+	return nil
+}
+
+// Only a previously verified, still-pending member may account for a
+// source attachment. A missing, unmatched or stale Kubernetes observation
+// stops this queue. Provider fencing during the move remains mandatory.
+func (e evacuation) storage(l *ledger, status *plan.NodeStorage) error {
+	if status == nil || status.Attachments == nil || status.Unmatched != 0 ||
+		status.ReportedAttached != len(status.Attachments) || status.ReportedInUse != len(status.Attachments) ||
+		status.NoReportedVolumes != (len(status.Attachments) == 0) {
+		return errors.New("incomplete or unmatched source storage inventory")
+	}
+	expected := map[string]owner{}
+	for _, m := range e.Queue[e.Completed:] {
+		o := l.Owners[m.App]
+		if o.Storage != "csi" && o.Publication == nil {
+			continue
+		}
+		p := o.Publication
+		if p == nil || o.Storage != "csi" || o.Task.Node != e.From || p.Published(p.Binding, e.From, e.To, m.SourceUID) != nil {
+			return errors.New("invalid source publication in ownership journal")
+		}
+		id := p.Attachments[0].UID
+		if _, exists := expected[id]; exists {
+			return errors.New("shared source attachment")
+		}
+		expected[id] = o
+	}
+	for _, observed := range status.Attachments {
+		o, ok := expected[observed.UID]
+		if !ok || !observed.Healthy || !observed.Attached || !observed.InUse || observed.Kind != "VolumeAttachment" ||
+			observed.Driver != o.Publication.Binding.Driver || observed.VolumeUID != o.Publication.Binding.VolumeUID ||
+			observed.ConsumerUID != o.Task.UID {
+			return errors.New("source storage differs from verified owner")
+		}
+		delete(expected, observed.UID)
+	}
+	if len(expected) != 0 {
+		return errors.New("missing known source attachment")
 	}
 	return nil
 }

@@ -14,14 +14,16 @@ kubectl cmotion plan pod/postgres-0 -n sales --to worker-02
 kubectl cmotion plan deployment/api -n sales --to worker-02
 kubectl cmotion plan statefulset/postgres -n sales --to worker-02 --snapshot-classes --audit-volumes
 kubectl cmotion plan node/worker-01 -n sales --to worker-02
-kubectl cmotion evacuate node/worker-01 --to worker-02 --all-namespaces --dry-run
+kubectl cmotion evacuate node/worker-01 --to worker-02 --all-namespaces --dry-run --audit-volumes
 ```
 
 A namespace flag gives a subset of the node. Use `--all-namespaces` for a whole-node inventory. The bare `evacuate worker-01` syntax still targets registered Docker workloads. A native `node/` request without `--dry-run` fails before any operation. Existing `move pod/` commands still require the supervised lab's journal and namespace.
 
 The JSON fixes the observed subject, workers, controllers, Pod UIDs, matching Services and budgets, replica revisions, claim bindings and attachment state. It omits Pod manifests, environment values, credentials and CSI handles. A zero exit means the inventory was read. **Every report has `executable: false`.** Inspect `requirements`, `blockers`, and the per-Pod and per-volume results. A successful list cannot reserve scheduler capacity, an eviction slot, a provider lease or an uninterrupted client path. Independent API reads can race a rollout. A missing object or denied API request can fail the entire inventory.
 
-For a node plan, `evacuation.remaining` lists each unresolved Pod UID. The report separates verified DaemonSet members and finished Pods with intact identities and no pending cleanup. `inventoryClear` requires a cordoned, Ready, non-deleting worker, all namespaces and an empty remaining list. This describes the observed Pod list only. DaemonSets may still serve clients. Check mounts, attachments, out-of-band writers and any newly bound Pods before maintenance. The flag never grants permission to terminate an instance.
+For a node plan, `evacuation.remaining` lists each unresolved Pod UID. The report separates verified DaemonSet members and finished Pods with intact identities and no pending cleanup. `inventoryClear` requires a cordoned, Ready, non-deleting worker, all namespaces and an empty remaining list.
+
+With both `--all-namespaces` and `--audit-volumes`, `inventoryClear` additionally requires no source VolumeAttachment and no Node volume status entries. Check `evacuation.storage.unmatchedObservations` for discrepancies, including residual disks after the last Pod disappears. Missing permissions or incomplete attachment lists fail the read. Without these flags the result covers only Pods. DaemonSets may still serve clients. Check mounts, backend ownership, out-of-band writers and any newly bound Pods before maintenance. No result grants permission to terminate an instance.
 
 Use existing read credentials or grant only the following verbs as needed. The operator manifests do not grant these permissions.
 
@@ -32,7 +34,7 @@ Use existing read credentials or grant only the following verbs as needed. The o
 | Worker compatibility | get | Nodes |
 | Claims | list in scope, get cluster-wide | PVCs, then the referenced PVs |
 | CSI inspection | list | CSIDrivers, CSINodes and VolumeAttachments |
-| Optional volume audit | list | PersistentVolumes instead of individual gets when using `--audit-volumes` |
+| Optional volume audit | list | PersistentVolumes for claim checks. Whole-node audits also list VolumeAttachments even on an empty node |
 | Optional snapshot discovery | list | VolumeSnapshotClasses only with `--snapshot-classes` and CSI volumes |
 
 CPU and memory figures are in cores and bytes. Read `capacity` as lower bounds from visible requests, including Pod overhead. A namespaced inventory omits other tenants. `driverCapacity` compares known incoming PVs, visible resident volumes and attachments against the [CSINode volume limit](https://kubernetes.io/docs/reference/kubernetes-api/storage/csi-node-v1/). The audit compares [driver and volume handle](https://kubernetes.io/docs/concepts/storage/volumes/#csi) pairs across PVs. Two distinct handles can still alias one backend directory. Provider verification remains necessary.

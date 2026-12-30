@@ -178,9 +178,11 @@ type node struct {
 		Taints        []struct{ Key, Value, Effect string }
 	}
 	Status struct {
-		NodeInfo    struct{ Architecture, OperatingSystem, KernelVersion, ContainerRuntimeVersion, KubeletVersion string }
-		Allocatable map[string]string
-		Conditions  []condition
+		VolumesAttached []struct{ Name string }
+		VolumesInUse    []string
+		NodeInfo        struct{ Architecture, OperatingSystem, KernelVersion, ContainerRuntimeVersion, KubeletVersion string }
+		Allocatable     map[string]string
+		Conditions      []condition
 	}
 }
 type inventory struct {
