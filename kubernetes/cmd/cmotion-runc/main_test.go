@@ -75,6 +75,33 @@ func TestTicket(t *testing.T) {
 	}
 }
 
+func TestTCPReservation(t *testing.T) {
+	volume, err := contract(bundle(dstUID))
+	if err != nil || !volume.CSI {
+		t.Fatal("missing CSI mount in profile", err)
+	}
+	volume.Container = "redis"
+	target := volume
+	target.CSI = false
+	reservation := ticket{Target: target, SourceUID: srcUID, SessionIP: "10.80.2.21"}
+	if err := reservation.validate(target); err != nil {
+		t.Fatal(err)
+	}
+	for _, edit := range []func(*ticket){
+		func(t *ticket) { t.SessionIP = "10.42.0.3" },
+		func(t *ticket) { t.SourceUID = dstUID },
+		func(t *ticket) { t.Target.Container = "memcached" },
+		func(t *ticket) { t.Target.LocalPV = "cmotion-worker-a" },
+		func(t *ticket) { t.Target = volume },
+	} {
+		bad := reservation
+		edit(&bad)
+		if bad.validate(bad.Target) == nil {
+			t.Fatal("accepted unsupported session", bad)
+		}
+	}
+}
+
 func TestNoFallback(t *testing.T) {
 	for _, bad := range [][]string{
 		{"run", "id"}, {"create", "--bundle", "/tmp", "id"},

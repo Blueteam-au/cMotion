@@ -21,11 +21,16 @@ import (
 type ticket struct {
 	Target    profile `json:"target"`
 	SourceUID string  `json:"sourceUID"`
+	SessionIP string  `json:"sessionIP,omitempty"`
 }
 
 func (t ticket) validate(actual profile) error {
 	if !uidPattern.MatchString(t.SourceUID) || t.SourceUID == actual.UID || t.Target != actual {
 		return errors.New("missing or mismatched source identity or destination OCI contract")
+	}
+	if t.SessionIP != "" && (t.SessionIP != "10.80.2.21" && t.SessionIP != "10.42.250.21" ||
+		actual.Container != "redis" || actual.LocalPV != "" || actual.CSI) {
+		return errors.New("unqualified TCP restore")
 	}
 	return nil
 }
@@ -119,8 +124,16 @@ func run(args []string) error {
 	if err = t.validate(p); err != nil {
 		return err
 	}
+	if t.SessionIP != "" {
+		// The TCP trial has its own isolated virtual link. A general Pod
+		// address is owned by the CNI and cannot be moved by this handler.
+		serial, err := os.ReadFile("/sys/block/vda/serial")
+		if err != nil || !slices.Contains([]string{"cmotion-guest-a", "cmotion-guest-b"}, strings.TrimSpace(string(serial))) {
+			return errors.New("TCP restore requires the isolated guest lab")
+		}
+	}
 	if op == "create" {
-		return s.create(id, args)
+		return s.create(id, args, t.SessionIP != "")
 	}
 	return s.start(id, args)
 }
@@ -128,7 +141,7 @@ func run(args []string) error {
 // The staging directory is root-only tmpfs, provisioned by a trusted node
 // operator before releasing the Pod scheduling gate. A failed create consumes
 // the ticket too. The controller must prove cleanup before any new attempt.
-func (s spec) create(id string, args []string) error {
+func (s spec) create(id string, args []string, established bool) error {
 	d := s.dir()
 	if err := os.Mkdir(filepath.Join(d, "claimed"), 0700); err != nil {
 		return err
@@ -170,6 +183,9 @@ func (s spec) create(id string, args []string) error {
 	}
 	next := append([]string{}, args[:6]...)
 	next = append(next, "restore", "--detach", "--manage-cgroups-mode", "ignore", "--image-path", filepath.Join(d, "images"), "--work-path", d)
+	if established {
+		next = append(next, "--tcp-established")
+	}
 	return invoke(append(next, args[7:]...))
 }
 

@@ -1,31 +1,71 @@
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"reflect"
 	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/csifence"
 )
 
 var (
-	txID  = regexp.MustCompile("^[a-f0-9]{64}$")
-	token = regexp.MustCompile("^[a-f0-9]{40}$")
+	txID        = regexp.MustCompile("^[a-f0-9]{64}$")
+	token       = regexp.MustCompile("^[a-f0-9]{40}$")
+	sessionName = regexp.MustCompile("^cmotion-[0-9a-f]{32}$")
 )
 
 type task struct{ UID, ID, Node, Name, Image, IP, Container string }
 type service struct{ UID, IP string }
+type sessionService struct{ UID, IP, SliceUID, ClientUID, ClientIP, ClientID string }
+
+func (s sessionService) pair() (client, endpoint string) {
+	if s == (sessionService{}) {
+		return "10.80.0.1", "10.80.2.21:6379"
+	}
+	return s.ClientIP, "10.42.250.21:6379"
+}
+
+func (s sessionService) target() string {
+	if s == (sessionService{}) {
+		return "10.80.2.21:6379"
+	}
+	ip, err := netip.ParseAddr(s.IP)
+	client, clientErr := netip.ParseAddr(s.ClientIP)
+	if err != nil || !netip.MustParsePrefix("10.43.0.0/16").Contains(ip) ||
+		clientErr != nil || !netip.MustParsePrefix("10.42.0.0/24").Contains(client) || s.ClientUID == "" ||
+		!strings.HasPrefix(s.ClientID, "containerd://") || !txID.MatchString(strings.TrimPrefix(s.ClientID, "containerd://")) ||
+		s.UID == "" || s.SliceUID == "" || s.SliceUID == s.UID {
+		return ""
+	}
+	return s.IP + ":6379"
+}
+
 type witness struct {
 	RunID, Chain, StorageSHA256, Hostname string
 	Count, FD, Offset                     int64
+	Session, SocketPeer                   string
+	SocketFD                              int64
 }
 type progress struct {
-	Count int64
-	Chain string
+	Count                                int64
+	Chain                                string
+	DirectName, DirectAddr, DirectTarget string
+	DirectID, DirectProbes               int64
+	SocketWrites, SocketWriteUS          int64
 }
+
+// Match the server-side CLIENT LIST fields at the exact socket FD.
+func (p progress) socketDigest(endpoint string, fd int64) string {
+	payload := fmt.Sprintf(`["%d", %q, %q, %q, "%d"]`, p.DirectID, p.DirectName, p.DirectAddr, endpoint, fd)
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(payload)))
+}
+
 type layer struct {
 	Layer, Digest string
 	Bytes         int64
@@ -37,6 +77,7 @@ type state struct {
 	Candidate                                                      struct{ UID, Name, ID string }
 	Before, After                                                  witness
 	Held, Resumed                                                  progress
+	SocketPending                                                  *progress
 	Rounds                                                         []layer
 	DiskCopies                                                     []struct{ Receipt struct{ Tx, Round string } }
 	VerificationGated, RouteVerified, SourceRetired, StorageFenced bool
@@ -44,6 +85,8 @@ type state struct {
 	DurationMs                                                     float64
 	StorageCandidate                                               string
 	CSISource, CSIDetached, CSITarget                              *csifence.Observation
+	DirectTCP, SessionFenced, SessionRouted                        bool
+	SessionService                                                 sessionService
 }
 
 func (s state) evictFirst() bool { return s.Kind != "Pod" || s.Storage == "local" }
@@ -155,6 +198,12 @@ func (s state) start() error {
 	if s.Kind == "Pod" && s.Source.UID != s.SubjectUID {
 		return errors.New("wrong standalone subject")
 	}
+	if s.SessionFenced || s.SessionRouted || s.SocketPending != nil || s.DirectTCP && (s.Storage != "none" || s.Kind != "Pod" || s.Source.Container != "redis") {
+		return errors.New("unsupported TCP reservation")
+	}
+	if svc := s.SessionService; svc != (sessionService{}) && (!s.DirectTCP || svc.target() == "" || svc.IP == s.Service.IP || svc.UID == s.Service.UID) {
+		return errors.New("invalid session Service")
+	}
 	if s.CSIDetached != nil || s.CSITarget != nil || s.StorageCandidate != "" || (s.CSISource != nil) != (s.Storage == "csi") {
 		return errors.New("unexpected initial storage evidence")
 	}
@@ -164,6 +213,50 @@ func (s state) start() error {
 			return err
 		}
 		return s.CSISource.Published(b, s.Source.Node, s.Target, s.Source.UID)
+	}
+	return nil
+}
+
+func (s state) checkSession(n state) error {
+	if s.DirectTCP != n.DirectTCP || n.SessionService != s.SessionService ||
+		!reflect.DeepEqual(n.SocketPending, s.SocketPending) && (n.Phase != "Commit" || n.SessionService.IP == "") ||
+		n.SessionFenced != s.SessionFenced && (!n.DirectTCP || n.Phase != "Commit" || !n.SessionFenced) ||
+		n.SessionRouted != s.SessionRouted && (!n.DirectTCP || n.Phase != "Activated" || !n.SessionRouted) {
+		return errors.New("invalid TCP handoff transition")
+	}
+	if !s.DirectTCP {
+		if n.Before.Session != "" || n.Held.DirectID != 0 || n.Resumed.DirectID != 0 {
+			return errors.New("unexpected direct client")
+		}
+		return nil
+	}
+	client, endpoint := n.SessionService.pair()
+	switch n.Phase {
+	case "Holding":
+		h := n.Held
+		addr, err := netip.ParseAddrPort(h.DirectAddr)
+		if h.DirectProbes != h.Count || h.DirectID <= 0 || !sessionName.MatchString(h.DirectName) ||
+			err != nil || addr.Addr().String() != client || addr.Port() == 0 || h.DirectTarget != n.SessionService.target() {
+			return errors.New("incomplete TCP witness")
+		}
+	case "Freezing":
+		w := n.Before
+		if w.SocketFD < 3 || w.Session != n.Held.socketDigest(endpoint, w.SocketFD) || w.SocketPeer != n.Held.DirectAddr {
+			return errors.New("missing server socket witness")
+		}
+	case "Commit":
+		if !n.SessionFenced || n.SessionService.IP != "" && (n.SocketPending == nil || *n.SocketPending != n.Held) {
+			return errors.New("missing TCP fence or in-flight request")
+		}
+	case "Activated", "RolledBack":
+		h, r := n.Held, n.Resumed
+		if n.SocketPending != nil && (r.SocketWrites != h.SocketWrites+1 || r.SocketWriteUS <= 0) {
+			return errors.New("missing in-flight acknowledgement")
+		}
+		if (n.Phase == "Activated") != n.SessionRouted || r.DirectID != h.DirectID || r.DirectTarget != h.DirectTarget ||
+			r.DirectName != h.DirectName || r.DirectAddr != h.DirectAddr || r.DirectProbes != r.Count || r.DirectProbes != h.DirectProbes+1 {
+			return errors.New("direct session changed or unconfirmed")
+		}
 	}
 	return nil
 }
@@ -207,6 +300,9 @@ func (s state) advance(n state) error {
 		return fmt.Errorf("rejected transition %s to %s or changed transaction identity", s.Phase, n.Phase)
 	}
 	if err := s.checkCSI(n); err != nil {
+		return err
+	}
+	if err := s.checkSession(n); err != nil {
 		return err
 	}
 	if n.StorageFenced != s.StorageFenced && (n.Phase != "ReleasedStorage" || !n.StorageFenced) ||

@@ -40,6 +40,7 @@ type spec struct {
 }
 type profile struct {
 	LocalPV   string `json:"localPV,omitempty"`
+	CSI       bool   `json:"csi,omitempty"`
 	UID       string `json:"uid"`
 	Pod       string `json:"pod"`
 	Container string `json:"container"`
@@ -194,6 +195,7 @@ func (s spec) fingerprint(id string) (profile, error) {
 	}
 	mounts, _ := c.raw["mounts"].([]any)
 	var localPV string
+	var csi bool
 	destinations := make(map[string]bool)
 	for _, entry := range mounts {
 		m, _ := entry.(object)
@@ -242,6 +244,7 @@ func (s spec) fingerprint(id string) (profile, error) {
 				return profile{}, errors.New("unexpected CSI mount")
 			}
 			m["source"] = strings.TrimPrefix(src, podDir)
+			csi = true
 			continue
 		default:
 			return profile{}, errors.New("unqualified bind mount")
@@ -252,5 +255,5 @@ func (s spec) fingerprint(id string) (profile, error) {
 	if err != nil {
 		return profile{}, err
 	}
-	return profile{LocalPV: localPV, UID: s.uid, Pod: s.name, Container: container, Image: image, Digest: fmt.Sprintf("%x", sha256.Sum256(b))}, nil
+	return profile{LocalPV: localPV, CSI: csi, UID: s.uid, Pod: s.name, Container: container, Image: image, Digest: fmt.Sprintf("%x", sha256.Sum256(b))}, nil
 }

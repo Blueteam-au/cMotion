@@ -68,9 +68,13 @@ CMOTION_SRC="$PWD" LOCAL_PVC=1 ROUNDS=2 ../cMotion-testing/tests/runtime/vm.sh /
 CMOTION_SRC="$PWD" PEERS=1 LOCAL_PVC=1 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-paired
 CMOTION_SRC="$PWD" ATTACH=1 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-disk
 CMOTION_SRC="$PWD" ATTACH=1 ACCESS_MODE=ReadWriteOncePod ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-disk-rwop
+CMOTION_SRC="$PWD" DIRECT=1 ROUNDS=2 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-socket
+CMOTION_SRC="$PWD" DIRECT=service ROUNDS=2 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-service
 ```
 
 With `ATTACH=1`, the runner builds a separate test-only Go module and loads two digest-pinned upstream CSI sidecars. It creates a 128 MiB data disk with one ext4 filesystem. The [provider and journal checks](architecture.md#attachment-and-release) require verified release before the second guest gets access. This option is incompatible with peer, local PV and NFS tests.
+
+Use the [socket tests](architecture.md#preserving-one-redis-connection) on their own. Both use one additional Redis connection and a secondary guest-only address. The Service variant creates an in-cluster observer, a dedicated ClusterIP, an EndpointSlice and a temporary NAT exception for one connection. It also submits a real write while the old and new endpoints are fenced. Connections to arbitrary Pod IPs and ordinary selector-backed Services remain outside this experiment.
 
 Only the private VM runner may initialize its new guest disks. Never invoke `vm-init` directly. The wrapper launches both machines, checks their distinct boot IDs and tears them down on exit. The two VMs share host hardware. Testing different CPUs, independent physical networks and storage-provider partitions remains necessary.
 
@@ -84,6 +88,7 @@ Read the [design and compatibility matrix](architecture.md) and [validation repo
 | --- | --- |
 | The plan cannot list a resource | Check the verb, API group, namespace and context. Omit snapshot discovery on a cluster without the snapshot CRDs |
 | The runtime cannot create the workload | Check the K3s containerd v3 template, actual bundle directory, shim arguments, digest pin, OCI fingerprint, reservation and Pod UID. A rejected create consumes its ticket |
+| Established connection refused or reset | Check both guest CIDRs, the reserved address and route, CRI sandbox identity and the client port. In Service mode compare the observer's address to the peer in Redis. End the trial on any reset. A redial cannot establish continuity |
 | CRIU reports a tar option error | Verify that the worker uses GNU tar with support for CRIU tmpfs images |
 | A worker rejects tracking dirty pages | The test sends verified blocks from complete dumps. Do not claim kernel pre-dump support from a successful full checkpoint |
 | The CSI Pod cannot propagate mounts | Verify the disposable worker's private kubelet mount is shared. Do not change the workstation mount table |

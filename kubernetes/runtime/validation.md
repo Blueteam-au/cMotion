@@ -80,13 +80,28 @@ Release starts on accepted eviction. Grant to verified mount includes Kubernetes
 
 Across these 24 commits, the three passes sent 103,309,711, 26,688,819 and 45,547,377 logical checkpoint bytes, or 24,229,198 encoded bytes. Median final-to-initial ratio was 29.35%. Median worker load was 0.53175 cores and median RAM change was +38,529,024 bytes. The maximum pre-copy latency was 421.61 ms. Median forward recovery within a move was 4,944 ms and median rollback took 783.3 ms. None of the 24 holds met the one-second objective.
 
+## Established TCP trials
+
+Two fresh VM clusters completed **32 commits, six planned rollbacks, four evacuations and 58,953 verified writes**. Each cluster refused one missing restore reservation and one evacuation with an exhausted disruption budget. The trials included eight controller kills, two receiver kills, zero dial retries and zero detected integrity failures. See the companion `docs/results/2026-12-30-runtime-tcp-{moves,trials}.csv` files and the [network arrangement](architecture.md#preserving-one-redis-connection).
+
+| Trial | Moving writes | Additional socket checks | Median total | Median hold | Max client gap | Max latency |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Guest A to secondary address | 26,492 | 6,789 | 8,675.1 | 4,960.1 | 8,790.123 | 8,769.941 |
+| Observer Pod to dedicated ClusterIP | 32,461 | 7,499 | 8,909.25 | 6,518.25 | 15,739.703 | 15,719.323 |
+
+Each row covers all four moving workloads. Only the four `solo` moves in each trial preserved the additional socket. Each client dialed once. Both retained the same server file descriptor, addresses, ports, Redis client ID and random client name across two round trips and an interruption at the commit decision. The direct-address client paused its probes at the handoff. Its four Redis holds ranged from 4,289.8 to 4,903.8 ms.
+
+In the dedicated Service trial, the observer sent a real write on the open connection while both kernels blocked delivery. It then verified one increment, the matching checksum and the original socket identity. Those four writes are included only once in the moving write count. Their measured submission-to-receipt times were 13,377.551, 13,340.03, 6,730.859 and 6,751.049 ms. The four corresponding holds were 15,762.4, 15,705.5, 7,776.4 and 7,880.3 ms. Retransmission backoff and the controller's own work both contribute. The results establish continuity for one prearranged flow and miss the latency objective.
+
+Across these 32 commits the logical checkpoint passes sent 126,942,379, 25,631,046 and 40,463,409 bytes. Encoded frames totaled 25,976,198 bytes. The median final-to-initial ratio was 25.175%. The largest pre-copy latency was 597.612 ms. The median worker load was 0.524 cores and median RAM change was +50,018,304 bytes. Median forward recovery within a move was 4,797.45 ms and median rollback took 675.55 ms.
+
 ## What counted as a commit
 
 - Kubernetes and containerd identified a new Pod UID, sandbox, container ID, cgroup and shim on the requested worker. The image digest stayed constant. The shim owned the restored process. Its security settings, sandbox namespaces, hostname and stats were checked. A final controlled shutdown had to produce a clean kubelet exit event and logs for Redis.
 - Redis retained its in-memory run ID, and Memcached retained a random nonce written only at initialization. Counters and rolling checksums matched every acknowledgement. The report generator independently reconstructed the checksum history, checked the ownership ledger and verified the worker and Pod UIDs throughout evacuation.
 - A scheduled candidate could report ContainersReady while its custom readiness gate excluded it from serving. Publication needed a durable decision, verified process continuity, a unique ready EndpointSlice and a successful read-only identity probe through the original ClusterIP. Both the old task and the old Pod UID had to be retired.
 - Storage moves checked the open descriptor, exact position, file sizes and hashes of the Redis AOF segments and manifest, and ran `redis-check-aof`. The NFS CSI driver was v4.13.6. The dedicated server allowed one worker IP at a time even for ReadWriteMany. The local experiment transferred only appended bytes between distinct, retained, worker-bound claims.
-- Each client held a persistent TCP connection to the loopback relay. The relay used a fresh Service connection for each write. Failed connects could be retried only before application bytes were sent. Existing direct TCP sessions to a restored server remain unsupported.
+- Each client held a persistent TCP connection to the loopback relay. The relay used a fresh Service connection for each write except for the four established-socket writes above. Failed connects could be retried only before application bytes were sent. Neither additional socket could be redialed.
 
 ## Timing and byte accounting
 
@@ -110,5 +125,6 @@ The following earlier trials are excluded from the measured series. Corrections 
 - The first backup checker attempted to open a read-only AOF for writing. The second failed a digest comparison. An isolated Redis shutdown reproduced the manifest's added end offset with unchanged data segments. The checker now validates that precise edit, compares the complete closed trees and replays a verified tmpfs copy. Neither earlier backup trial is counted.
 - The first full attached-disk trial timed out during initial scheduling with zero moves. The scheduler last reported an unbound immediate claim, even though the claim later read Bound. The runner now creates the exact ordinal PVC and checks the binding before submitting the StatefulSet. Both attached-disk trials used that ordering.
 - Three guest cluster bring-up attempts failed before migrating an application. Kube-proxy initially lacked the K3s iptables directory in its PATH. runc could not pivot from the initial RAM filesystem. Finally, containerd inherited a restrictive key-generation umask and created private image roots. The guest now supplies the K3s runtime paths, switches to a new ext4 root and starts the service with the normal 0022 umask.
+- The first address trial blocked on CRI sandbox inspection during application create. Preparation now cross-checks a CRI list against the sandbox task, cgroup and interface, then verifies full CRI inspection when available. A host-to-ClusterIP trial refused the translated client tuple before freezing. A second host attempt and two in-cluster attempts ended with a connection reset after restore. In the instrumented in-cluster run, the sandbox saw a packet from the destination bridge address and emitted a reset. A narrow exception to guest B's masquerade then preserved the in-cluster flow. The host-to-ClusterIP path remains unqualified. No focused diagnostic run, including a successful round trip in each working configuration, is included in the totals.
 
 The [compatibility matrix](architecture.md) lists the supported runtime profile and explicit exclusions. Follow the [run instructions](README.md#run-the-experiment) and use the matching companion checkout. Keep the raw reports and transaction journals private.

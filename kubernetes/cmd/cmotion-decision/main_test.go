@@ -45,7 +45,7 @@ func TestCommitEvidence(t *testing.T) {
 	transition(t, &s, "Reserved", func(n *state) { n.Candidate.Name = dst.Name; n.Candidate.UID = dst.UID })
 	transition(t, &s, "SandboxReady", func(n *state) { n.Candidate.ID = dst.ID })
 	transition(t, &s, "Prepared", nil)
-	transition(t, &s, "Holding", func(n *state) { n.Held = progress{10, strings.Repeat("d", 40)} })
+	transition(t, &s, "Holding", func(n *state) { n.Held = progress{Count: 10, Chain: strings.Repeat("d", 40)} })
 	transition(t, &s, "Freezing", func(n *state) {
 		n.Before = witness{RunID: strings.Repeat("e", 40), Count: n.Held.Count, Chain: n.Held.Chain, Hostname: "original"}
 	})
@@ -76,7 +76,10 @@ func TestCommitEvidence(t *testing.T) {
 	}
 	s = valid
 	transition(t, &s, "Publishing", nil)
-	transition(t, &s, "Activated", func(n *state) { n.RouteVerified = true; n.Resumed = progress{11, strings.Repeat("f", 40)} })
+	transition(t, &s, "Activated", func(n *state) {
+		n.RouteVerified = true
+		n.Resumed = progress{Count: 11, Chain: strings.Repeat("f", 40)}
+	})
 	bad := s
 	bad.Phase = "Committed"
 	if err := s.advance(bad); err == nil {
@@ -162,6 +165,138 @@ func TestPin(t *testing.T) {
 	for _, field := range []string{"pv", "one", "binding", "rounds"} {
 		if pin([]byte(old), []byte(strings.Replace(next, field, "wrong", 1))) == nil {
 			t.Fatal(field)
+		}
+	}
+}
+
+func TestSessionService(t *testing.T) {
+	s := fresh()
+	s.DirectTCP = true
+	s.SessionService = sessionService{"svc", "10.43.8.9", "slice", "probe", "10.42.0.4", "containerd://" + tx}
+	if err := s.start(); err != nil {
+		t.Fatal(err)
+	}
+	for _, change := range []func(*state){
+		func(x *state) { x.DirectTCP = false },
+		func(x *state) { x.SessionService.UID = x.Service.UID },
+		func(x *state) { x.SessionService.SliceUID = "" },
+		func(x *state) { x.SessionService.IP = "10.42.8.9" },
+		func(x *state) { x.SessionService.ClientUID = "" },
+		func(x *state) { x.SessionService.ClientID = "containerd://bad" },
+		func(x *state) { x.SessionService.ClientIP = "10.42.1.7" },
+	} {
+		bad := s
+		change(&bad)
+		if err := bad.start(); err == nil {
+			t.Fatal("invalid Service accepted", bad)
+		}
+	}
+	n := s
+	n.Phase = "Holding"
+	n.Held = progress{Count: 7, DirectProbes: 7, DirectID: 5, DirectName: "cmotion-" + strings.Repeat("f", 32),
+		DirectAddr: "10.42.0.4:2393", DirectTarget: "10.43.8.9:6379"}
+	if err := s.checkSession(n); err != nil {
+		t.Fatal(err)
+	}
+	s = n
+	n.Phase = "Freezing"
+	n.Before.SocketFD, n.Before.SocketPeer = 9, n.Held.DirectAddr
+	n.Before.Session = n.Held.socketDigest("10.42.250.21:6379", 9)
+	if err := s.checkSession(n); err != nil {
+		t.Fatal(err)
+	}
+	for _, change := range []func(*state){
+		func(x *state) { x.Before.SocketFD++ },
+		func(x *state) { x.Before.SocketPeer = "10.42.1.1:4444" },
+		func(x *state) { x.Before.Session = x.Held.socketDigest("10.80.2.21:6379", 9) },
+		func(x *state) { x.SessionService.ClientUID = "replaced" },
+	} {
+		bad := n
+		change(&bad)
+		if err := s.checkSession(bad); err == nil {
+			t.Fatal("accepted changed Service socket", bad)
+		}
+	}
+	s = n
+	n.Phase, n.SessionFenced = "Commit", true
+	if s.checkSession(n) == nil {
+		t.Fatal("no pending request")
+	}
+	pending := n.Held
+	n.SocketPending = &pending
+	if err := s.checkSession(n); err != nil {
+		t.Fatal(err)
+	}
+	s = n
+	n.Phase, n.SessionRouted = "Activated", true
+	n.Resumed = n.Held
+	n.Resumed.Count++
+	n.Resumed.DirectProbes++
+	if s.checkSession(n) == nil {
+		t.Fatal("missing receipt")
+	}
+	n.Resumed.SocketWrites, n.Resumed.SocketWriteUS = 1, 34782
+	if err := s.checkSession(n); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSessionGuard(t *testing.T) {
+	s := fresh()
+	s.DirectTCP = true
+	if err := s.start(); err != nil {
+		t.Fatal(err)
+	}
+	n := s
+	if err := s.checkSession(n); err != nil {
+		t.Fatal(err)
+	}
+	n.Phase = "Holding"
+	if s.checkSession(n) == nil {
+		t.Fatal("missing live session")
+	}
+	n.Held = progress{Count: 7, DirectName: "cmotion-" + strings.Repeat("b", 32), DirectID: 4, DirectAddr: "10.80.0.1:4567", DirectProbes: 7, DirectTarget: "10.80.2.21:6379"}
+	if err := s.checkSession(n); err != nil {
+		t.Fatal(err)
+	}
+	s = n
+	n.Phase = "Freezing"
+	if s.checkSession(n) == nil {
+		t.Fatal("missing accepted socket")
+	}
+	n.Before.SocketPeer, n.Before.SocketFD = n.Held.DirectAddr, 9
+	n.Before.Session = n.Held.socketDigest("10.80.2.21:6379", 9)
+	if err := s.checkSession(n); err != nil {
+		t.Fatal(err)
+	}
+	s = n
+	n.Phase = "Commit"
+	if s.checkSession(n) == nil {
+		t.Fatal("missing route fence")
+	}
+	n.SessionFenced = true
+	if err := s.checkSession(n); err != nil {
+		t.Fatal(err)
+	}
+	s = n
+	n.Phase = "Activated"
+	n.Resumed = n.Held
+	n.Resumed.DirectProbes++
+	n.Resumed.Count++
+	n.SessionRouted = true
+	if err := s.checkSession(n); err != nil {
+		t.Fatal(err)
+	}
+	for _, edit := range []func(*state){
+		func(x *state) { x.Resumed.DirectID++ }, func(x *state) { x.Resumed.DirectAddr = "different" },
+		func(x *state) { x.Resumed.DirectName = "changed" }, func(x *state) { x.Resumed.DirectProbes-- },
+		func(x *state) { x.Resumed.DirectTarget = "changed" }, func(x *state) { x.SessionService.IP = "10.43.8.9" },
+		func(x *state) { x.SessionRouted = false }, func(x *state) { x.SessionFenced = false }, func(x *state) { x.DirectTCP = false },
+	} {
+		bad := n
+		edit(&bad)
+		if s.checkSession(bad) == nil {
+			t.Fatal("accepted unconfirmed direct client")
 		}
 	}
 }
