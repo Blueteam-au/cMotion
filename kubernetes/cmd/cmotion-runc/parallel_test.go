@@ -61,9 +61,9 @@ func TestFillEvidence(t *testing.T) {
 	const pages = 1074450432
 	for _, want := range []int{4, 8} {
 		line := strings.Replace(ok, "4 workers", fmt.Sprintf("%d workers", want), 1)
-		n, jobs, workers, e := checkFillLog(strings.NewReader("unrelated\n"+line+"more details\n"), pages)
-		if e != nil || n != 1070649344 || jobs != 1074 || workers != want {
-			t.Fatalf("missing proof %v %v %v %v", n, jobs, workers, e)
+		stats, e := checkFillLog(strings.NewReader("unrelated\n"+line+"more details\n"), pages, false)
+		if e != nil || stats != (fillStats{Bytes: 1070649344, Jobs: 1074, Workers: want}) {
+			t.Fatalf("missing proof %+v %v", stats, e)
 		}
 	}
 	cases := []string{"", ok + ok, "unexpected " + ok, ok + "Parallel local fill\n", strings.Repeat("?", 65537) + "\n" + ok}
@@ -73,8 +73,29 @@ func TestFillEvidence(t *testing.T) {
 		cases = append(cases, strings.Replace(ok, change[0], change[1], 1))
 	}
 	for i, v := range cases {
-		if _, _, _, e := checkFillLog(strings.NewReader(v), pages); e == nil {
+		if _, e := checkFillLog(strings.NewReader(v), pages, false); e == nil {
 			t.Fatalf("accepted invalid completion %d", i)
+		}
+	}
+}
+
+func TestEagerFillEvidenceIsBoundToRequestedMode(t *testing.T) {
+	const serial = "(03.919195)    191: Parallel local fill 1070649344 bytes in 1074 jobs across 8 workers"
+	const valid = serial + ", eager copy 1065353216 bytes\n"
+	const pages = 1074450432
+	stats, err := checkFillLog(strings.NewReader(valid), pages, true)
+	if err != nil || stats.EagerBytes != 1065353216 || stats.Workers != 8 {
+		t.Fatalf("incorrect eager witness %+v %v", stats, err)
+	}
+	if _, err := checkFillLog(strings.NewReader(valid), pages, false); err == nil {
+		t.Fatal("accepted unexpected copy method")
+	}
+	for _, bad := range []string{serial, valid + valid, serial + "\n" + valid, strings.Replace(valid, "8 workers", "4 workers", 1),
+		strings.Replace(valid, "1065353216", "0", 1), strings.Replace(valid, "1065353216", "4096", 1),
+		strings.Replace(valid, "1065353216", "1065353217", 1), strings.Replace(valid, "1065353216", "1073741824", 1),
+		strings.Replace(valid, "1065353216", "99999999999999999999999", 1)} {
+		if _, err := checkFillLog(strings.NewReader(bad), pages, true); err == nil {
+			t.Fatalf("accepted unexpected proof %q", bad)
 		}
 	}
 }

@@ -29,6 +29,7 @@ type ticket struct {
 	Replica      bool             `json:"replica,omitempty"`
 	DirtyPages   bool             `json:"dirtyPages,omitempty"`
 	ParallelCRIU string           `json:"parallelCRIU,omitempty"`
+	EagerCopy    bool             `json:"eagerCopy,omitempty"`
 	PageBlocks   bool             `json:"pageBlocks,omitempty"`
 	DirectCRI    bool             `json:"directCRI,omitempty"`
 	Tree         tasktree.Receipt `json:"tree,omitzero"`
@@ -56,6 +57,9 @@ func (t ticket) validate(actual profile) error {
 	if t.DirtyPages && (t.Tree != (tasktree.Receipt{}) || t.SessionIP != "" || actual.CSI ||
 		actual.LocalPV != "" && !trackedPV || actual.ConfigDigest != "" || actual.Container != "redis" && actual.Container != "memcached" && !catalog) {
 		return errors.New("pre-dumps require a qualified standalone process or a verified local Redis volume")
+	}
+	if t.EagerCopy && t.ParallelCRIU == "" {
+		return errors.New("eager copy requires a private parallel reader")
 	}
 	if t.ParallelCRIU != "" && (!parallelSupported || !idPattern.MatchString(t.ParallelCRIU) ||
 		!t.PageBlocks || t.Transfer == "" || actual.Container != "redis" || actual.Image != redisImage) {
@@ -263,7 +267,7 @@ func (s spec) create(id string, globals, options []string, t ticket) error {
 		if !absent(filepath.Join(d, "restore.log")) {
 			return errChain
 		}
-		if err := parallelTools(t.ParallelCRIU); err != nil {
+		if err := parallelTools(t.ParallelCRIU, t.EagerCopy); err != nil {
 			return err
 		}
 	}
@@ -315,6 +319,13 @@ func (s spec) create(id string, globals, options []string, t ticket) error {
 	}
 	if t.Transfer != "" {
 		if err := checkRelease(d, s.uid, id, t.Transfer); err != nil {
+			return err
+		}
+	}
+	if t.EagerCopy {
+		// Only map an immutable, verified parent. Recheck after restore
+		// while the process is still stopped, before accepting the log.
+		if _, err := initialSize(d); err != nil {
 			return err
 		}
 	}

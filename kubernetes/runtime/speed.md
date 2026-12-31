@@ -61,6 +61,12 @@ The two live passes covered 83,950 and 26,230 verified writes respectively acros
 
 In the companion checkout see `tests/runtime/pair/speed.md` for the installation, exact profiles, all comparisons and commands to verify `docs/results/2026-12-31-native-speed-large-{trials,moves}.csv`. The public files exclude raw runtime identities and cannot prove continuity without the private journals.
 
+### Local work after the second series
+
+A new, optional `cmotion_pair` reader uses synchronous [Linux UFFDIO_COPY](https://docs.kernel.org/admin-guide/mm/userfaultfd.html) to populate a large anonymous mapping from the sealed local image. The [adapter](../cmd/cmotion-runc/parallel.go) checks the requested method, the immutable parent and a single completion count while the task is stopped. No fault handler remains after resume. The default runtime does not accept the ticket.
+
+Both x86-64 runc tests passed after two live read-mode pre-dumps, with 3,793 updates at 1 GiB and 8,101 at 2 GiB. With identical constructed Redis snapshots in a separate ARM64 guest, the median time from launching CRIU to the first verified write changed from 134.82 to 79.95 ms at 1 GiB and from 169.28 to 130.26 ms at 2 GiB. All 40 restores passed the full scan. This isolates restore cost without Kubernetes or a network handoff. See `tests/runtime/restore/README.md` in the companion checkout. The EC2 results above use the earlier reader.
+
 ## First EC2 speed series
 
 In the first series the 1 GiB workload missed 500 ms on every move. Across eight development trials on the same pair of EC2 workers, 21 of 25 committed moves kept both application hold and the longest interval between verified write acknowledgements below one second. A 26th attempt stopped before holding traffic. The median gap on completed moves was 974.52 ms, p95 was 1,976.69 ms and the worst was 1,979.36 ms. The trials verified 203,627 writes with no detected data corruption. There were 71 connection retries before write submission.

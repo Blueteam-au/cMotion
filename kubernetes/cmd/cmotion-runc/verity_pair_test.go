@@ -90,6 +90,11 @@ func TestFillRequiresImmutableParentAndSingleReceipt(t *testing.T) {
 	if os.Getenv("CMOTION_TEST_VERITY") != "1" {
 		t.Skip("requires the disposable verity scratch filesystem")
 	}
+	t.Run("pread", func(t *testing.T) { testFillReceipt(t, false) })
+	t.Run("eager", func(t *testing.T) { testFillReceipt(t, true) })
+}
+
+func testFillReceipt(t *testing.T, eager bool) {
 	check := func(err error) {
 		t.Helper()
 		if err != nil {
@@ -105,8 +110,13 @@ func TestFillRequiresImmutableParentAndSingleReceipt(t *testing.T) {
 	check(os.Truncate(pages, 132<<20))
 	path := filepath.Join(d, "restore.log")
 	line := "(00.325074)      1: Parallel local fill 134217728 bytes in 192 jobs across 4 workers\n"
+	workers, copied := 4, 0
+	if eager {
+		line = "(00.325074)      1: Parallel local fill 134217728 bytes in 192 jobs across 8 workers, eager copy 134217728 bytes\n"
+		workers, copied = 8, 128<<20
+	}
 	check(os.WriteFile(path, []byte(line), 0600))
-	tk := ticket{Target: profile{UID: dstUID}, Transfer: cid, ParallelCRIU: cid}
+	tk := ticket{Target: profile{UID: dstUID}, Transfer: cid, ParallelCRIU: cid, EagerCopy: eager}
 	if confirmFill(d, cid, tk) == nil {
 		t.Fatal("unsealed parent")
 	}
@@ -116,6 +126,11 @@ func TestFillRequiresImmutableParentAndSingleReceipt(t *testing.T) {
 		t.Fatal("multiple completions")
 	}
 	check(os.WriteFile(path, []byte(line), 0600))
+	mismatch := tk
+	mismatch.EagerCopy = !eager
+	if confirmFill(d, cid, mismatch) == nil {
+		t.Fatal("wrong loader mode")
+	}
 	check(confirmFill(d, cid, tk))
 	if confirmFill(d, cid, tk) == nil {
 		t.Fatal("receipt replay")
@@ -123,12 +138,15 @@ func TestFillRequiresImmutableParentAndSingleReceipt(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(d, "claimed", "fill.json"))
 	check(err)
 	var got struct {
-		UID, ID, Tx, Binary  string
-		Bytes, Jobs, Workers int
+		UID, ID, Tx, Binary              string
+		Bytes, Jobs, Workers, EagerBytes int
 	}
 	check(json.Unmarshal(data, &got))
 	if got.ID != cid || got.UID != dstUID || got.Tx != tk.Transfer || got.Binary != tk.ParallelCRIU || got.Bytes != 128<<20 ||
-		got.Jobs != 192 || got.Workers != 4 {
+		got.Jobs != 192 || got.Workers != workers || got.EagerBytes != copied {
 		t.Fatal("incorrect fill witness")
+	}
+	if bytes.Contains(data, []byte(`"eagerBytes"`)) != eager {
+		t.Fatal("unexpected change to the receipt format")
 	}
 }

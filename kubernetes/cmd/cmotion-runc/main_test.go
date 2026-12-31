@@ -428,7 +428,15 @@ func TestOptInParallelTicket(t *testing.T) {
 	if err := base.validate(p); err != nil {
 		t.Fatal(err)
 	}
+	base.EagerCopy = true
+	if base.validate(p) == nil {
+		t.Fatal("accepted eager mode with ordinary CRIU")
+	}
 	base.ParallelCRIU = strings.Repeat("f", 64)
+	if (base.validate(p) == nil) != parallelSupported {
+		t.Fatal("wrong platform decision for eager mode")
+	}
+	base.EagerCopy = false
 	if (base.validate(p) == nil) != parallelSupported {
 		t.Fatal("wrong platform decision")
 	}

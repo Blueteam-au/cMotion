@@ -27,8 +27,16 @@ var errFill = errors.New("missing or mismatched parallel CRIU restore evidence")
 
 // Only this one administrator-installed executable may precede the usual
 // tool path. Neither the executable path nor arguments come from the Pod.
-func parallelTools(sum string) error {
+func parallelTools(sum string, eager bool) error {
 	if err := checkParallelBinary(parallelDir, sum, 0); err != nil {
+		return err
+	}
+	// Pin both modes. Never inherit a loader setting from the shim.
+	mode := "0"
+	if eager {
+		mode = "1"
+	}
+	if err := os.Setenv("CMOTION_EAGER_COPY", mode); err != nil {
 		return err
 	}
 	return os.Setenv("PATH", parallelDir+":"+restorePath)
@@ -82,35 +90,48 @@ func initialSize(d string) (int64, error) {
 // runc 1.3.1 requests a level-4 restore.log in the private work directory.
 // The patched reader emits this line after all readers finish. The
 // process must still be stopped. A missing line includes a serial fallback.
-var fillLine = regexp.MustCompile(`^\([0-9]+\.[0-9]{6}\) +[0-9]+: Parallel local fill ([1-9][0-9]*) bytes in ([1-9][0-9]*) jobs across ([48]) workers$`)
+var fillLine = regexp.MustCompile(`^\([0-9]+\.[0-9]{6}\) +[0-9]+: Parallel local fill ([1-9][0-9]*) bytes in ([1-9][0-9]*) jobs across ([48]) workers(?:, eager copy ([1-9][0-9]*) bytes)?$`)
 
-func checkFillLog(r io.Reader, pages int64) (int64, int, int, error) {
+type fillStats struct {
+	Bytes      int64 `json:"bytes"`
+	Jobs       int   `json:"jobs"`
+	Workers    int   `json:"workers"`
+	EagerBytes int64 `json:"eagerBytes,omitempty"`
+}
+
+func checkFillLog(r io.Reader, pages int64, eager bool) (fillStats, error) {
 	scan := bufio.NewScanner(r)
-	var size int64
-	var jobs, workers int
+	var stats fillStats
 	for scan.Scan() {
 		line := scan.Text()
 		if !strings.Contains(line, "Parallel local fill") {
 			continue
 		}
 		m := fillLine.FindStringSubmatch(line)
-		if m == nil || size != 0 {
-			return 0, 0, 0, errFill
+		if m == nil || stats.Bytes != 0 || eager != (m[4] != "") {
+			return fillStats{}, errFill
 		}
 		n, err := strconv.ParseInt(m[1], 10, 64)
 		if err != nil || n < 128<<20 || n > pages || n%4096 != 0 {
-			return 0, 0, 0, errFill
+			return fillStats{}, errFill
 		}
 		count, err := strconv.Atoi(m[2])
 		if err != nil || count > 65536 || int64(count)<<20 < n || int64(count)*4096 > n {
-			return 0, 0, 0, errFill
+			return fillStats{}, errFill
 		}
-		size, jobs, workers = n, count, int(m[3][0]-'0')
+		stats = fillStats{Bytes: n, Jobs: count, Workers: int(m[3][0] - '0')}
+		if eager {
+			copied, err := strconv.ParseInt(m[4], 10, 64)
+			if err != nil || stats.Workers != 8 || copied < 128<<20 || copied > n || copied%4096 != 0 {
+				return fillStats{}, errFill
+			}
+			stats.EagerBytes = copied
+		}
 	}
-	if scan.Err() != nil || size == 0 {
-		return 0, 0, 0, errFill
+	if scan.Err() != nil || stats.Bytes == 0 {
+		return fillStats{}, errFill
 	}
-	return size, jobs, workers, nil
+	return stats, nil
 }
 
 func confirmFill(d, id string, t ticket) error {
@@ -127,7 +148,7 @@ func confirmFill(d, id string, t ticket) error {
 	if err != nil || !st.Mode().IsRegular() || st.Size() <= 0 || st.Size() > 32<<20 {
 		return errFill
 	}
-	n, jobs, workers, err := checkFillLog(io.LimitReader(f, st.Size()), pages)
+	stats, err := checkFillLog(io.LimitReader(f, st.Size()), pages, t.EagerCopy)
 	if err != nil {
 		return err
 	}
@@ -135,10 +156,13 @@ func confirmFill(d, id string, t ticket) error {
 	if err != nil {
 		return err
 	}
-	err = json.NewEncoder(receipt).Encode(map[string]any{
-		"uid": t.Target.UID, "id": id, "tx": t.Transfer, "binary": t.ParallelCRIU,
-		"bytes": n, "jobs": jobs, "workers": workers,
-	})
+	err = json.NewEncoder(receipt).Encode(struct {
+		UID      string `json:"uid"`
+		ID       string `json:"id"`
+		Transfer string `json:"tx"`
+		Binary   string `json:"binary"`
+		fillStats
+	}{t.Target.UID, id, t.Transfer, t.ParallelCRIU, stats})
 	if closeErr := receipt.Close(); err != nil || closeErr != nil {
 		return errFill
 	}
