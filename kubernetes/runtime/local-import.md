@@ -27,6 +27,26 @@ The [replacement builder](../internal/replacement/standalone.go) requires one co
 
 Kubernetes [access modes](https://kubernetes.io/docs/concepts/storage/persistent-volumes/#access-modes) alone cannot exclude a writer that already holds a mount. This experiment assumes exclusive worker administration, a dedicated directory on each worker and a surviving coordinator journal. A failed check after eviction requires forward recovery with the original evidence or manual intervention. Keep the writer held and preserve the journal and directories. Never recreate the source from its image or start a new writer to resolve an uncertain publication.
 
+## Measured local handoffs
+
+Four completed Docker Desktop K3s trials on ARM64 used application revision `990e927` and testing revision `efd31f2`. The migration controller lost its reply before retirement, after retirement, before publication and after publication in separate runs. The before-retirement run included two round trips. The workers shared a Linux kernel. Use the companion's `2026-12-31-local-native-local-import` CSV pair for these trials.
+
+The four workloads completed 40 moves and 12 deliberate rollbacks through 37 native requests. The tests verified 151,869 application writes, including 35,324 on the imported Redis workload. The runs included 28 migration-controller interruptions, four receiver interruptions and eight interrupted request acknowledgements. No data integrity failure was detected. An earlier attempt stopped at the cold control because its temporary data mount differed from the source. It contributed no moves. The check now permits only the explicit local-pair mapping and still requires identical mounts by default.
+
+| Measurement on the ten Redis moves | Result |
+| --- | --- |
+| Duration, median | 18,971.1 ms |
+| Cutover hold, minimum / median / maximum | 9,607.2 / 11,183.7 / 12,376.7 ms |
+| Largest client gap / request latency | 12,383.594 / 12,363.503 ms |
+| Worst pre-copy request latency | 858.951 ms |
+| Recovery time on the four interrupted moves, median | 6,115.1 ms |
+| Memory checkpoint bytes, initial / delta / final | 67,673,921 / 19,898,409 / 30,720,683 |
+| Storage payload bytes, initial / delta / final | 15,807,730 / 19,500 / 137,500 |
+| Median final-to-initial memory ratio | 0.38165 |
+| Median worker cores / median worker memory delta | 0.3793 / 84,436,992 bytes |
+
+The figures use the coordinator hold and whole-worker sampling described in [timing and byte accounting](validation.md#timing-and-byte-accounting). The sum of the four final verified file offsets was 8,610,084 bytes. Offsets measure the retained file contents, while transfer totals include repeated passes and round trips. No move met the one-second or 500 ms target.
+
 ## Boundaries
 
 The PVC and PV UIDs change across a move. Each binding stays on its original worker. Controller-owned volumes, arbitrary paths, raw block storage, independent writers, unsupported Redis layouts, ordinary node failure and partitions fall outside this profile. A local directory in the disposable worker exercises filesystem semantics. It does not qualify a production disk or prove durability after power loss.
