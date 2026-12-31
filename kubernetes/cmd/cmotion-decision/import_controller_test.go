@@ -1,9 +1,14 @@
 package main
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"strings"
 	"testing"
 
+	"github.com/Blueteam-au/cMotion/kubernetes/internal/csifence"
+	"github.com/Blueteam-au/cMotion/kubernetes/internal/csistatus"
+	"github.com/Blueteam-au/cMotion/kubernetes/internal/nativejob"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/plan"
 )
 
@@ -98,5 +103,77 @@ func TestOriginalControllerVolume(t *testing.T) {
 		if s.validLayout() {
 			t.Fatal("lost frozen layout", phase)
 		}
+	}
+}
+
+func stagedController() state {
+	s := priorController(true)
+	s.Source.Node, s.Target = "worker-a", "worker-b"
+	s.Storage = "csi"
+	s.ClaimState = stableFixture(s.Storage)
+	s.ShareSource = nil
+	k := fmt.Sprintf("%x", sha256.Sum256([]byte("vdisk.cmotion.test/cmotion-guest-disk/fs")))
+	p := diskObservation(s.Source.Node, s.Source.UID, uuid(12), 1)
+	p.Binding = csifence.Binding{Driver: nativejob.DiskDriver, DriverUID: uuid(11), ClaimUID: uuid(7), VolumeUID: uuid(8),
+		VolumeKey: k, StageKey: guestDiskStage, AccessMode: "ReadWriteOncePod", FilesystemID: "fs"}
+	p.Stage = &csifence.Stage{Key: guestDiskStage, Node: s.Source.Node}
+	p.Provider.VolumeKey = k
+	p.Registrations = map[string]string{s.Source.Node: uuid(13) + "/worker-a", s.Target: uuid(14) + "/worker-b"}
+	s.CSISource = p
+	v := volumeIdentity{nativejob.DiskVolume, p.Binding.VolumeUID, p.Binding.ClaimUID}
+	s.MountScope = &mountScope{StageKey: guestDiskStage, Volumes: map[string]volumeIdentity{s.Source.Node: v, s.Target: v}}
+	o := &s.Origin.Single
+	o.Backend, o.Epoch, o.Stats = "", "", statsIdentity{}
+	o.Binding = p.Binding
+	o.Disk = importedDisk{AttachmentUID: uuid(12), Version: csistatus.Version("0.1.0"), WorkerA: p.Registrations[s.Source.Node], WorkerB: p.Registrations[s.Target]}
+	return s
+}
+
+func TestOrdinaryStagedController(t *testing.T) {
+	s := stagedController()
+	if !s.validOrigin() || !s.validLayout() {
+		t.Fatal("original staged controller rejected")
+	}
+	for _, change := range []func(*state){
+		func(s *state) { s.Origin.Single.Disk.AttachmentUID = uuid(90) },
+		func(s *state) { s.Origin.Single.Disk.Version = tx },
+		func(s *state) { s.Origin.Single.Disk.WorkerB = uuid(91) },
+		func(s *state) { s.CSISource.Provider.Generation = 3 },
+		func(s *state) { s.CSISource.Stage = nil },
+		func(s *state) { s.Origin.Single.Epoch = tx },
+		func(s *state) { s.MountScope.Volumes[s.Target] = volumeIdentity{} },
+		func(s *state) { s.Origin.Single.Binding.ClaimUID = uuid(92) },
+	} {
+		n := stagedController()
+		change(&n)
+		if n.validOrigin() {
+			t.Fatal("changed original disk accepted")
+		}
+	}
+	for _, phase := range []string{"AwaitingDetach", "Detached", "AllowingAttach", "ReleasedStorage"} {
+		s.Phase = phase
+		s.FrozenLayout = s.Origin.Layout
+		if !s.validLayout() {
+			t.Fatal("lost frozen layout at", phase)
+		}
+		s.FrozenLayout = ""
+		if s.validLayout() {
+			t.Fatal("missing source layout accepted at", phase)
+		}
+	}
+	s.Source.UID = uuid(81)
+	s.Source.Node, s.Target = s.Target, s.Source.Node
+	p := diskObservation(s.Source.Node, s.Source.UID, uuid(82), 3)
+	p.Registrations = s.CSISource.Registrations
+	p.Stage = &csifence.Stage{Key: guestDiskStage, Node: s.Source.Node}
+	p.Binding = s.CSISource.Binding
+	p.Provider.VolumeKey = p.Binding.VolumeKey
+	s.CSISource = p
+	if !s.validImportedDisk(s.Origin.Single) {
+		t.Fatal("return migration refused")
+	}
+	p.Attachments[0].UID = s.Origin.Single.Disk.AttachmentUID
+	if s.validImportedDisk(s.Origin.Single) {
+		t.Fatal("first attachment reused")
 	}
 }

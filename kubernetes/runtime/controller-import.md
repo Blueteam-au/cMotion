@@ -32,6 +32,29 @@ The two lab workers share a kernel. This profile does not cover a controller rol
 
 The [supervised first-write profile](publication.md#recovering-a-queued-write-on-an-imported-statefulset) tests two additional failure points with the same original storage and process checks. It verifies the first new transaction in the AOF before allowing the writer to continue.
 
+## Import a staged disk on independent workers
+
+The ARM64 [VM lab](csi.md#staging-and-release-in-the-vm-lab) uses different Linux kernels. The same two controllers and their Redis tasks run before the cMotion RuntimeClass and admission webhook exist. Here the StatefulSet already owns a static 128 MiB ext4 claim. It has a kubelet staging mount, a Pod bind mount and exactly one provider attachment. Both workers already have the additional runtime handler installed. This does not demonstrate adoption on an unmodified cluster.
+
+From the application checkout, use matching revisions of both repositories and the VM prerequisites in `tests/runtime/README.md` in the testing checkout.
+
+```sh
+out="$(mktemp -d)/trial"
+CMOTION_SRC="$PWD" GUEST_MEMORY_MIB=1536 ATTACH=1 CSI_STAGE=1 \
+  ACCESS_MODE=ReadWriteOncePod AUDIT_CSI=1 AUDIT_MOUNTS=1 LOCAL_API=1 \
+  DIRECT_CRI=1 AUDIT_OCI=1 AUDIT_ROUTES=1 RESTORE_CRASH=1 NODE_RUNTIME=1 \
+  NATIVE_REQUESTS=1 IMPORT_CONTROLLERS=1 CLAIM_IMPORT=1 EXEC_LAYOUT=1 MOUNT_CONFIG=1 \
+  ../cMotion-testing/tests/runtime/vm.sh "$out"
+python3 -B ../cMotion-testing/tests/runtime/report.py "$out"
+```
+
+* The [request](requests.md#move-an-attached-statefulset-disk) pins the current writer. Independently, the import record retains the first attachment UID, initial provider generation, original claim and volume binding, stage key, driver version digest and both registrations across the entire history. A later transaction cannot reuse the initial attachment.
+* The source must be retired, unpublished, unstaged and detached. Check both workers again after the deliberate coordinator interruption. Only then allow the other guest to attach the same medium. Each fresh publication requires a new attachment UID and a single verified stage and bind on the new worker. No PVC payload travels in checkpoint frames.
+* On return, verify that the Deployment and StatefulSet retain their controller identities and original configuration. Before declaring the cordoned worker clear, reject the conflicting CRI sample, check for abandoned mounts and routes, and wait for kubelet cleanup. The only retained workload is the same CSI registrar DaemonSet Pod.
+* For a repeated round trip set `ROUNDS=2 ACCESS_MODE=ReadWriteOnce` in the command. This experiment excludes PostgreSQL, reused or arbitrary CSI drivers, rollout changes, multiple owners and independent writers. It uses a controlled writer relay. Client connections directly to the old Pod are outside this profile.
+
+For troubleshooting compare the import's `single.disk` record with the first `csiSource`, then compare each `csiTarget` with the following `csiSource`. Inspect `mountScope`, the provider generation, `runtime-*.json` and the evacuation ledger before attempting recovery. Never reconstruct a missing permission from a healthy Pod, a bound claim or a VM power state.
+
 ## Observed round trips
 
 On 30 December 2026 UTC the above profile and a second run with `ACCESS_MODE=ReadWriteOncePod STATS_ROLLBACK=1` completed two round trips each for the imported Deployment and StatefulSet. The other two workloads in each run were storage-free standalone Pods. Across all four workloads the two runs committed 16 moves, rolled back seven deliberate faults, verified 49,987 writes and detected no integrity failure. They included 17 controller deaths, two interrupted receivers and one dial retry before any bytes were sent.

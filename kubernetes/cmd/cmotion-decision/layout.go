@@ -43,6 +43,10 @@ func (s state) validLayout() bool {
 		if s.Origin.Local == (importedLocal{}) && s.Origin.Single == (importedController{}) {
 			return false
 		}
+	case "AwaitingDetach", "Detached", "AllowingAttach":
+		if s.Origin.Single.Disk == (importedDisk{}) || s.Storage != "csi" {
+			return false
+		}
 	case "ReleasingStorage", "StorageStopped", "StartingStorage":
 		if s.Origin.Single == (importedController{}) || s.Storage != "nfs" {
 			return false

@@ -73,6 +73,8 @@ For an attached member, `spec.members[].disk` carries the driver UID, initial Vo
 
 After the handoff, the reporter reads the live API again. It checks the exact new VolumeAttachment UID recorded by the storage journal, reversed worker roles, both registrations, unchanged driver, mode, claim and PV, and the running controller-owned task. A rollback requires the original attachment. The evacuation retains one pinned registrar DaemonSet Pod and requires all application tasks, their sandboxes, publications and stages to leave the source. Clearing this worker still requires a late route and API inventory check. The test does not issue a drain, power operation or forced detach. Never use a production storage endpoint for the fixture.
 
+The [controller import](controller-import.md#import-a-staged-disk-on-independent-workers) adds `CLAIM_IMPORT=1 IMPORT_CONTROLLERS=1 EXEC_LAYOUT=1 MOUNT_CONFIG=1` to this guest profile. The first request must agree with the attachment and both Pod identities recorded before the RuntimeClass existed. During evacuation the disk moves before the Deployment. This leaves a memory-only member for the deliberate stale-owner control within the 30-second runtime evidence window. A sample that expires still fails the check.
+
 ### Keep the binding of a local claim
 
 Only the [mutable affinity experiment](affinity.md) can request a change of local PV placement. It still requires the original `--include-volumes` opt-in. The additional `--retain-local-claim` flag selects one retained local filesystem. It cannot be combined with a standby or used on controllers. For a dry run of the immutable request, run the following on the isolated cluster with a matching lab identity.

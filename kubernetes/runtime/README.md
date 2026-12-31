@@ -112,7 +112,7 @@ kubectl cmotion plan deployment/web -n sales --to worker-02 --cri-evidence - < w
 
 A container's `cri` result is `match`, `conflict` or `missing`. Missing or conflicting evidence adds a blocker. Unknown, duplicate, out-of-scope or malformed records fail the read. A named RuntimeClass requires `get` on that `runtimeclasses.node.k8s.io` object. The plugin reports only the comparison. It cannot authenticate the supplied file or establish that its process is still running. A match clears no other blockers. The input limit is 4,096 records and 8 MiB.
 
-The [existing controller and PVC experiment](controller-import.md) tracks a default-runc Deployment and a single StatefulSet ordinal through replacement and return. It needs the isolated NFS backend with an explicit access fence.
+The [existing controller and PVC experiment](controller-import.md) tracks a default-runc Deployment and a single StatefulSet ordinal through replacement and return. It needs the isolated NFS backend with an explicit access fence or the [staged guest disk](controller-import.md#import-a-staged-disk-on-independent-workers) with an independent attachment grant.
 
 A [guarded restore](withdrawal.md) tests controller failure on both sides of permission to start a replacement. Only a worker-confirmed withdrawal and complete destination retirement permit a rollback after staging in this profile.
 

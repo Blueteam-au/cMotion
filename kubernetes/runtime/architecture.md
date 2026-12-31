@@ -39,7 +39,7 @@ In the experiment `DIRECT_CRI=1` replaces separate crictl inspect and stats call
 
 The [dedicated Debian trial](ec2.md#existing-pods-and-controllers) creates an ordinary Redis Pod, or the members of a Deployment and a StatefulSet, while the Kubernetes RuntimeClass and gate are absent. The additional containerd binary is already installed. A Ready Pod, unmodified source handler, checked sandbox, original task and Service, in-memory run ID, random resident key digest and normalized Pod specification establish the baseline. The controller cases pin both the top-level owner and the immediate ReplicaSet or StatefulSet. A separate client and key distinguish each replica.
 
-A [local import with a mounted claim](controller-import.md) additionally pins one existing StatefulSet ordinal, a Deployment, their budgets and configuration, the data backend and storage publication before the RuntimeClass exists. Each move uses an explicit one-worker NFS grant and a checked interval with no publisher.
+A [local import with a mounted claim](controller-import.md) additionally pins one existing StatefulSet ordinal, a Deployment, their budgets and configuration, the data backend and storage publication before the RuntimeClass exists. Each move uses an explicit one-worker NFS grant or an [exclusive staged disk on two guest kernels](controller-import.md#import-a-staged-disk-on-independent-workers). Both require a checked interval with no publisher.
 
 The [standalone local PVC profile](local-import.md) follows an existing ordinary Pod and its preloaded log through a change of PV and PVC. It pins the actual unscheduled replacement before eviction and checks both workers before activation.
 

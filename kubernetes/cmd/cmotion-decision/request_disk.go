@@ -28,11 +28,15 @@ func requestDisk(s nativejob.Spec, m nativejob.Member, t task, p *csifence.Obser
 		return false
 	}
 	d := m.Disk
-	medium := fmt.Sprintf("%x", sha256.Sum256([]byte(nativejob.DiskDriver+"/"+guestDiskHandle+"/"+p.Binding.FilesystemID)))
-	return p.Binding.Driver == nativejob.DiskDriver && p.Binding.DriverUID == d.DriverUID && p.Binding.VolumeKey == medium &&
+	return guestMedium(p.Binding) && p.Binding.DriverUID == d.DriverUID &&
 		p.Binding.ClaimUID == m.ClaimUID && p.Binding.VolumeUID == m.VolumeUID && p.Binding.AccessMode == d.AccessMode &&
-		p.Binding.StageKey == guestDiskStage && p.Registrations[a] == d.SourceRegistrationUID+"/"+a &&
+		p.Registrations[a] == d.SourceRegistrationUID+"/"+a &&
 		p.Registrations[b] == d.DestinationRegistrationUID+"/"+b && (p.Attachments[0].UID != d.AttachmentUID) == moved
+}
+
+func guestMedium(b csifence.Binding) bool {
+	medium := fmt.Sprintf("%x", sha256.Sum256([]byte(nativejob.DiskDriver+"/"+guestDiskHandle+"/"+b.FilesystemID)))
+	return b.Driver == nativejob.DiskDriver && b.StageKey == guestDiskStage && b.VolumeKey == medium
 }
 
 func requestOwnerDisk(s nativejob.Spec, o owner, moved bool) bool {
