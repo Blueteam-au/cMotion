@@ -1,14 +1,31 @@
 package main
 
 import (
+	"testing"
+
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/csifence"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/nativejob"
-	"testing"
 )
+
+func TestGrantProfilePinsTheInitialWriter(t *testing.T) {
+	s := stagedController()
+	s.NativeRequest = &nativejob.Scope{UID: uuid(9)}
+	s.MountScope.AuditController = true
+	for _, id := range []string{"", s.Source.UID, dst.UID} {
+		for _, pin := range []bool{true, false} {
+			s.MountScope.PinGrant = pin
+			s.CSISource.ClaimantUID = id
+			if s.validGrantProfile() != (pin && id == s.Source.UID || !pin && id == "") {
+				t.Errorf("unexpected grant profile for pin=%v, claimant=%q", pin, id)
+			}
+		}
+	}
+}
 
 func TestReconcileStagedGrantAfterLostReply(t *testing.T) {
 	s := stagedController()
 	s.Tx = tx
+	s.CSISource.ClaimantUID = s.Source.UID
 	s.NativeRequest = &nativejob.Scope{UID: uuid(9)}
 	s.MountScope.AuditController, s.MountScope.PinGrant = true, true
 	s.Phase, s.SourceRetired, s.StorageCandidate = "Detached", true, dst.UID

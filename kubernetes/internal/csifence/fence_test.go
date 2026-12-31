@@ -107,3 +107,23 @@ func TestStagedHandoffRequiresExplicitReleaseOnBothWorkers(t *testing.T) {
 		o.Stage = old
 	}
 }
+
+func TestPublisherMustFollowClaimant(t *testing.T) {
+	a, d, b := proofs()
+	a.ClaimantUID = "old"
+	if b.Reattached(&a, &d, "a", "b", "new") == nil {
+		t.Fatal("lost claimant")
+	}
+	b.ClaimantUID = "old"
+	if b.Reattached(&a, &d, "a", "b", "new") == nil {
+		t.Fatal("reused source claimant")
+	}
+	b.ClaimantUID = "new"
+	if err := b.Reattached(&a, &d, "a", "b", "new"); err != nil {
+		t.Fatal(err)
+	}
+	d.ClaimantUID = "old"
+	if b.Reattached(&a, &d, "a", "b", "new") == nil {
+		t.Fatal("dangling claimant at detach")
+	}
+}

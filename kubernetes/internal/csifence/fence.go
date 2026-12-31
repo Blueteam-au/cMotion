@@ -46,6 +46,9 @@ type Provider struct {
 // empty list. Platforms without an independently verifiable backend fence
 // are outside this protocol.
 type Observation struct {
+	// Optional private-driver proof that the immutable controller
+	// publish context and the actual Pod mount select the same UID.
+	ClaimantUID   string `json:",omitempty"`
 	Binding       Binding
 	Consumers     []Consumer
 	Attachments   []Attachment
@@ -88,7 +91,7 @@ func (o *Observation) Published(b Binding, node, other, pod string) error {
 	if err := o.validate(b, node, other); err != nil {
 		return err
 	}
-	if pod == "" || o.Consumers[0] != (Consumer{pod, node, false}) || o.Provider.Owner != node ||
+	if pod == "" || o.ClaimantUID != "" && o.ClaimantUID != pod || o.Consumers[0] != (Consumer{pod, node, false}) || o.Provider.Owner != node ||
 		len(o.Mounts) != 1 || o.Mounts[0] != (Mount{pod, node}) || len(o.Attachments) != 1 ||
 		o.Attachments[0].Node != node || !o.Attachments[0].Healthy || o.Attachments[0].UID == "" {
 		return errors.New("unconfirmed exclusive CSI publication")
@@ -105,7 +108,7 @@ func (o *Observation) Detached(old *Observation, from, to, pod string) error {
 	if err := o.validate(old.Binding, from, to); err != nil {
 		return err
 	}
-	if pod == "" || pod == old.Consumers[0].PodUID || o.Consumers[0] != (Consumer{pod, "", true}) ||
+	if pod == "" || o.ClaimantUID != "" || pod == old.Consumers[0].PodUID || o.Consumers[0] != (Consumer{pod, "", true}) ||
 		len(o.Attachments) != 0 || len(o.Mounts) != 0 || o.Provider.Owner != "" ||
 		o.Provider.Generation != old.Provider.Generation+1 || !sameNodes(o, old, from, to) {
 		return errors.New("old writer, mount or attachment still present, or detach history changed")
@@ -125,7 +128,7 @@ func (o *Observation) Reattached(old, detached *Observation, from, to, pod strin
 	if err := o.Published(old.Binding, to, from, pod); err != nil {
 		return err
 	}
-	if o.Provider.Generation != detached.Provider.Generation+1 || !sameNodes(o, old, from, to) ||
+	if (old.ClaimantUID == "") != (o.ClaimantUID == "") || o.Provider.Generation != detached.Provider.Generation+1 || !sameNodes(o, old, from, to) ||
 		o.Attachments[0].UID == old.Attachments[0].UID {
 		return errors.New("unverified CSI reattachment history")
 	}

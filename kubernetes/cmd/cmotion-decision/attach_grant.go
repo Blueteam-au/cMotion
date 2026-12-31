@@ -21,11 +21,12 @@ func (s state) pinsGrant() bool {
 
 func (s state) validGrantProfile() bool {
 	if !s.pinsGrant() {
-		return s.AttachIntent == nil && s.GrantReceipt == nil
+		return s.AttachIntent == nil && s.GrantReceipt == nil &&
+			(s.CSISource == nil || s.CSISource.ClaimantUID == "")
 	}
 	return s.Storage == "csi" && s.Kind == "StatefulSet" && s.NativeRequest != nil &&
 		s.MountScope.AuditController && s.MountScope.StageKey == guestDiskStage &&
-		s.CSISource != nil && guestMedium(s.CSISource.Binding)
+		s.CSISource != nil && s.Source.UID != "" && s.CSISource.ClaimantUID == s.Source.UID && guestMedium(s.CSISource.Binding)
 }
 
 // Recovery permits inspection, never an unconditional repeat of attach.
