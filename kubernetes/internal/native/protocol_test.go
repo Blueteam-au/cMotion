@@ -253,6 +253,83 @@ func TestReusePagesAcrossAShift(t *testing.T) {
 	}
 }
 
+func TestLargeFileAndBlockChecksAreIndependent(t *testing.T) {
+	src := t.TempDir()
+	data := make([]byte, (1<<20)+4096)
+	for off := 0; off < len(data); off += 4096 {
+		binary.BigEndian.PutUint32(data[off:], uint32(off))
+	}
+	for name, raw := range map[string][]byte{"pages-1.img": data, "inventory.img": {1}, "pstree.img": {2}, "empty.img": nil} {
+		if err := os.WriteFile(filepath.Join(src, name), raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	parent := map[string][]byte{Hash(data[:4096]): bytes.Clone(data[:4096])}
+	im, _, _, err := CapturePages(src, parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pages := &im.Files[2]
+	if pages.Name != "pages-1.img" || pages.Digest != Hash(data) || len(pages.Parts) != len(data)/4096 || im.Files[0].Parts != nil {
+		t.Fatal("capture changed file order, digest or empty file encoding")
+	}
+	for i, key := range pages.Parts {
+		if key != Hash(data[i*4096:(i+1)*4096]) {
+			t.Fatal("out-of-order block", i)
+		}
+	}
+	dir := t.TempDir()
+	if _, err := im.Install(dir, parent); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, pages.Name)); err != nil || !bytes.Equal(data, got) {
+		t.Fatal("readback changed page order", err)
+	}
+	reject := func() {
+		t.Helper()
+		dir := t.TempDir()
+		if _, err := im.Install(dir, parent); err == nil {
+			t.Fatal("accepted inconsistent image")
+		}
+		if _, err := os.Stat(filepath.Join(dir, pages.Name)); !os.IsNotExist(err) {
+			t.Fatal("published unverified contents", err)
+		}
+	}
+	// Every reference must be checked even if the whole-file digest matches.
+	for i, table := range []map[string][]byte{parent, im.Blocks} {
+		key := pages.Parts[i]
+		table[key][0] ^= 1
+		data[i*4096] ^= 1
+		pages.Digest = Hash(data)
+		reject()
+		table[key][0] ^= 1
+		data[i*4096] ^= 1
+	}
+	// Every block now matches its key. The ordered file digest is stale.
+	reject()
+}
+
+func TestReadbackRequiresExactLengthAndHash(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "pages-1.img")
+	want := []byte("frozen")
+	digest := Hash(want)
+	if verifyFile(path, bytes.Clone(want), digest) {
+		t.Fatal("accepted missing file")
+	}
+	for _, data := range []string{"frozen", "froze", "frozen!", "FROZEN", ""} {
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		// A stale suffix from the original buffer must not complete a short read.
+		if verifyFile(path, bytes.Clone(want), digest) != (data == string(want)) {
+			t.Fatal("unexpected verification for", data)
+		}
+		if verifyFile(path, nil, Hash(nil)) != (data == "") {
+			t.Fatal("incorrect empty file check")
+		}
+	}
+}
+
 func TestLargerFirstPreDumpOnly(t *testing.T) {
 	dir := t.TempDir()
 	for _, name := range []string{"inventory.img", "pagemap-1.img", "pages-1.img"} {

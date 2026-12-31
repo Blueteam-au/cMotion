@@ -90,10 +90,13 @@ func receivePacked(in io.Reader) (m native.Message, err error) {
 		return m, err
 	}
 	frame := make([]byte, length)
-	if _, err = io.ReadFull(in, frame); err != nil {
+	// Hash while the previous worker is still sending. Keep the whole
+	// frame private until its length and checksum have both passed.
+	hasher := sha256.New()
+	if _, err = io.ReadFull(io.TeeReader(in, hasher), frame); err != nil {
 		return m, err
 	}
-	if sha256.Sum256(frame) != want {
+	if !bytes.Equal(hasher.Sum(nil), want[:]) {
 		return m, errChain
 	}
 	buf := bytes.NewReader(frame)

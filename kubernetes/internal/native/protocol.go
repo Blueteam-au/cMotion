@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 )
 
 type Witness struct {
@@ -204,6 +205,21 @@ func IndexInitialPages(dir string) (map[string][]byte, error) {
 	return blocks, err
 }
 
+// Overlap the file checksum with the independent block checks. The
+// bytes are private and read-only until both calculations have joined.
+func digestWithBlocks(data []byte, blocks func()) string {
+	if len(data) < 1<<20 {
+		blocks()
+		return Hash(data)
+	}
+	var wg sync.WaitGroup
+	var digest string
+	wg.Go(func() { digest = Hash(data) })
+	blocks()
+	wg.Wait()
+	return digest
+}
+
 func capture(dir string, previous map[string][]byte, pages, indexOnly bool, limit int64) (*Image, map[string][]byte, int64, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -239,15 +255,17 @@ func capture(dir string, previous map[string][]byte, pages, indexOnly bool, limi
 			}
 			continue
 		}
-		f := File{Name: e.Name(), Digest: Hash(b)}
-		for h, part := range chunks(b, size) {
-			f.Parts = append(f.Parts, h)
-			if previous[h] == nil && next[h] == nil {
-				im.Blocks[h] = part
-				sent += int64(len(part))
+		f := File{Name: e.Name()}
+		f.Digest = digestWithBlocks(b, func() {
+			for h, part := range chunks(b, size) {
+				f.Parts = append(f.Parts, h)
+				if previous[h] == nil && next[h] == nil {
+					im.Blocks[h] = part
+					sent += int64(len(part))
+				}
+				next[h] = part
 			}
-			next[h] = part
-		}
+		})
 		im.Files = append(im.Files, f)
 	}
 	return im, next, sent, nil
@@ -301,37 +319,41 @@ func (im *Image) install(dir string, previous map[string][]byte, memoryOnly bool
 		// multi-megabyte page files several times while traffic is held.
 		length := 0
 		for _, key := range f.Parts {
-			size := len(im.Blocks[key])
-			if im.Blocks[key] == nil {
-				size = len(previous[key])
+			part := im.Blocks[key]
+			if part == nil {
+				part = previous[key]
 			}
-			if size == 0 || size > BlockSize || size > limit-total-length {
+			if len(part) == 0 || len(part) > BlockSize || len(part) > limit-total-length {
 				return nil, errors.New("invalid CRIU block length")
 			}
-			length += size
+			length += len(part)
+			next[key] = part
 		}
+		total += length
 		data := make([]byte, 0, length)
-		for _, h := range f.Parts {
-			part := im.Blocks[h]
-			if part == nil {
-				part = previous[h]
-			}
-			total += len(part)
-			if len(part) == 0 || len(part) > BlockSize || total > limit || Hash(part) != h {
-				return nil, errors.New("invalid CRIU block")
-			}
-			next[h] = part
-			data = append(data, part...)
+		for _, key := range f.Parts {
+			data = append(data, next[key]...)
 		}
-		if Hash(data) != f.Digest {
+		valid := true
+		sum := digestWithBlocks(data, func() {
+			for _, h := range f.Parts {
+				if Hash(next[h]) != h {
+					valid = false
+					return
+				}
+			}
+		})
+		if !valid {
+			return nil, errors.New("invalid CRIU block")
+		}
+		if sum != f.Digest {
 			return nil, errors.New("invalid CRIU file digest")
 		}
 		path := filepath.Join(dir, f.Name)
 		if err := os.WriteFile(path, data, 0600); err != nil {
 			return nil, err
 		}
-		verify, err := os.ReadFile(path)
-		if err != nil || Hash(verify) != f.Digest {
+		if !verifyFile(path, data, f.Digest) {
 			return nil, errors.New("checkpoint readback failed")
 		}
 	}
@@ -339,4 +361,22 @@ func (im *Image) install(dir string, previous map[string][]byte, memoryOnly bool
 		return nil, errors.New("incomplete checkpoint")
 	}
 	return next, nil
+}
+
+// Reuse the private assembly buffer. Retain an independent open and
+// full SHA-256 readback, and reject both short files and trailing bytes.
+func verifyFile(path string, buf []byte, digest string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	if _, err := io.ReadFull(f, buf); err != nil {
+		return false
+	}
+	var extra [1]byte
+	if n, err := f.Read(extra[:]); n != 0 || err != io.EOF {
+		return false
+	}
+	return Hash(buf) == digest
 }
