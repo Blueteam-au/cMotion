@@ -112,3 +112,19 @@ Two 30 December 2026 Docker Desktop runs used the upstream NFS v4.13.6 node driv
 The controller died after export revocation on each outward move and after restore on the return. Each move preserved the process witness, write sequence, file descriptor, offset and AOF digest. The four moves had a median duration of 19,300.25 ms and a maximum client gap of 13,148.795 ms. The second trial also killed the controller before eviction, resumed the original process on the same claim, then committed both moves. No integrity failures were detected. A pilot failed before eviction because the ledger rejected appending a fresh phase and the test did not collect rollback statistics. The lab was destroyed with the writer still held. That attempt is excluded.
 
 Reproduce with `NODE_STATS=1 AUDIT_CSI=1 AUDIT_MOUNTS=1 CSI=1 DYNAMIC=0 LOCAL_API=1 DIRECT_CRI=1 AUDIT_OCI=1 AUDIT_ROUTES=1 RESTORE_CRASH=1` in the matching testing checkout. Add `ACCESS_MODE=ReadWriteOnce` or `ACCESS_MODE=ReadWriteMany STATS_ROLLBACK=1` and run `tests/runtime/local.sh` with a new output path. Verify the private directory with `python3 -B tests/runtime/report.py`. See the companion `tests/runtime/README.md` for prerequisites, timing boundaries and CSV evidence.
+
+## Verify a selected disk through ControllerGetVolume
+
+On the disposable VM pair, `AUDIT_PUBLICATION=1` adds a read-only CSI controller check to `CSI_STAGE=1 AUDIT_MOUNTS=1 AUDIT_CSI=1 ATTACH=1`. It is also compatible with the [attached request](requests.md#move-an-attached-statefulset-disk) and [existing controllers](controller-import.md#import-a-staged-disk-on-independent-workers). The controller socket is private to worker A, including during the return migration. The fixture accepts just the designated volume. The observer passes its handle on stdin. The receipt contains the handle digest and node digests. Raw receipts belong in the private run directory.
+
+The driver advertises [GET_VOLUME and LIST_VOLUMES_PUBLISHED_NODES](https://github.com/container-storage-interface/spec/blob/v1.11.0/spec.md#controllergetvolume). It omits volume enumeration. In the pinned [external-attacher v4.10.0](https://github.com/kubernetes-csi/external-attacher/blob/v4.10.0/cmd/csi-attacher/main.go#L345-L354) periodic list reconciliation depends on both the separate LIST_VOLUMES capability and published-node support. Looking up this disk does not change that reconciliation mode. The driver offers no volume condition. A missing condition from this driver provides no information about health.
+
+| Journal phase | Expected publication |
+| --- | --- |
+| Preparing, Evicting, any safe rollback | One source node |
+| Detached, AllowingAttach | Empty node list, unchanged capacity |
+| Restoring, Commit, Publishing, Committed | One destination node |
+
+The [decision check](../cmd/cmotion-decision/controller_volume.go) pins the observation mode for the lifetime of the owner. Each fresh sample must identify the same driver, version, volume, 128 MiB capacity and expected node set. Sample after each corresponding mount observation and within 30 seconds on the controller worker. Checksum, timestamp and response stability checks apply independently. Replaying the pre-crash detached observation on recovery fails. The evacuation queue also requires an exact publication comparison while this workload is pending.
+
+The guest plugin checks the same real device that the private provider controls. These two views share a failure domain. A controller response cannot authorize a writer or replace the verified exclusive device, filesystem and mount checks. [CSI](https://github.com/container-storage-interface/spec/blob/v1.11.0/csi.proto#L923-L939) even permits extra node IDs in this result. This single-writer profile refuses such a result. An ambiguous answer, stale response or missing capability stops the handoff. No list, forced detach or attachment deletion is attempted.

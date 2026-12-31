@@ -16,7 +16,7 @@ func stableClaim(storage string, c *plan.ClaimState) bool {
 	case "nfs", "local":
 		bytes = 1 << 30
 	case "csi":
-		bytes = 128 << 20
+		bytes = guestCapacity
 	default:
 		return false
 	}

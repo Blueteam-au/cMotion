@@ -108,7 +108,7 @@ type state struct {
 	localJournal
 	MountScope                                                    *mountScope
 	MountChecks                                                   map[string][]mountstate.Receipt
-	NodeStats                                                     map[string]csistatus.Receipt
+	NodeStats, ControllerChecks                                   map[string]csistatus.Receipt
 	AbsentStatsMs                                                 float64
 	AdmissionPreview                                              string
 	Admitted                                                      admittedPod

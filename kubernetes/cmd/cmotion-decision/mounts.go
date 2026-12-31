@@ -17,15 +17,17 @@ import (
 // scope is pinned on the first source plan and follows the owner on return.
 type volumeIdentity struct{ Name, UID, ClaimUID string }
 type mountScope struct {
-	StageKey string         `json:",omitempty"`
-	Stats    *statsIdentity `json:",omitempty"`
-	Workers  map[string]string
-	Volumes  map[string]volumeIdentity
+	AuditController bool           `json:",omitempty"`
+	StageKey        string         `json:",omitempty"`
+	Stats           *statsIdentity `json:",omitempty"`
+	Workers         map[string]string
+	Volumes         map[string]volumeIdentity
 }
 
 func (s state) beginMounts() bool {
 	m := s.MountScope
-	if !s.checkStats(nil, time.Now()) {
+	now := time.Now()
+	if !s.checkStats(nil, now) || !s.checkController(nil, now) {
 		return false
 	}
 	if m == nil {
@@ -35,7 +37,7 @@ func (s state) beginMounts() bool {
 		return false
 	}
 	if s.Storage == "none" || s.Sibling != nil || len(m.Workers) != 2 || len(m.Volumes) != 2 || len(s.MountChecks) != 1 ||
-		!s.sampleMounts(nil, time.Now()) {
+		!s.sampleMounts(nil, now) {
 		return false
 	}
 	a, b := s.Source.Node, s.Target
@@ -125,7 +127,8 @@ func (s state) sampleMounts(previous map[string][]mountstate.Receipt, now time.T
 }
 
 func (s state) checkMounts(n state) bool {
-	if !reflect.DeepEqual(s.MountScope, n.MountScope) || !n.checkStats(&s, time.Now()) {
+	now := time.Now()
+	if !reflect.DeepEqual(s.MountScope, n.MountScope) || !n.checkStats(&s, now) || !n.checkController(&s, now) {
 		return false
 	}
 	if s.MountScope == nil {
@@ -139,7 +142,7 @@ func (s state) checkMounts(n state) bool {
 	if _, _, needed := n.expectedMount(); !needed {
 		return len(n.MountChecks) == len(s.MountChecks)
 	}
-	return len(n.MountChecks) == len(s.MountChecks)+1 && n.sampleMounts(s.MountChecks, time.Now())
+	return len(n.MountChecks) == len(s.MountChecks)+1 && n.sampleMounts(s.MountChecks, now)
 }
 
 func (e evacuation) auditMounts(l *ledger, r plan.Report) error {
@@ -191,7 +194,7 @@ func (o owner) matchesMounts(row plan.PodPlan) bool {
 		return false
 	}
 	v := row.Volumes[0]
-	if !o.MountScope.matchesStats(v.CSI) {
+	if !o.MountScope.matchesStats(v.CSI) || !o.MountScope.matchesController(v.CSI) {
 		return false
 	}
 	return o.MountScope.Volumes[row.From] == (volumeIdentity{v.Volume.Name, v.Volume.UID, v.Claim.UID}) &&
