@@ -75,6 +75,8 @@ After the handoff, the reporter reads the live API again. It checks the exact ne
 
 The [controller import](controller-import.md#import-a-staged-disk-on-independent-workers) adds `CLAIM_IMPORT=1 IMPORT_CONTROLLERS=1 EXEC_LAYOUT=1 MOUNT_CONFIG=1` to this guest profile. The first request must agree with the attachment and both Pod identities recorded before the RuntimeClass existed. During evacuation the disk moves before the Deployment. This leaves a memory-only member for the deliberate stale-owner control within the 30-second runtime evidence window. A sample that expires still fails the check.
 
+The [attached disk trials](disk-stage.md) included 95 API requests in ten runs. The extra controller check before scheduling and the authorized UID at mount time require cooperation from the guest provider.
+
 ### Keep the binding of a local claim
 
 Only the [mutable affinity experiment](affinity.md) can request a change of local PV placement. It still requires the original `--include-volumes` opt-in. The additional `--retain-local-claim` flag selects one retained local filesystem. It cannot be combined with a standby or used on controllers. For a dry run of the immutable request, run the following on the isolated cluster with a matching lab identity.

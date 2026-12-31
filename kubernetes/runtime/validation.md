@@ -1,5 +1,7 @@
 # Live Kubernetes PID 1 validation
 
+The [31 December guest disk series](disk-stage.md) adds 120 moves in 12 completed trials, including 30 disk moves. The same report records two incomplete attempts, including a PostgreSQL integrity refusal. The guest series is included in the companion repository’s `runtime` aggregate. The historical measurements on this page predate that addition.
+
 The [dedicated EC2 campaign](ec2.md) is a separate data set with 22 completed trials, 216 commits and 68 intentional rollbacks. It adds live tests of controller admission, topology rules, stored OCI observations, mount and snapshot metadata, three interrupted local volume handoffs and CRIU pre-dump chains.
 
 The [follow-up local tests](local-native.md) cover the imported controller timing experiments and a live CSI capability comparison. Their counts are separate from the original local campaign below.

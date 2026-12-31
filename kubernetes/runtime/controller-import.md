@@ -55,6 +55,8 @@ python3 -B ../cMotion-testing/tests/runtime/report.py "$out"
 
 For troubleshooting compare the import's `single.disk` record with the first `csiSource`, then compare each `csiTarget` with the following `csiSource`. Inspect `mountScope`, the provider generation, `runtime-*.json` and the evacuation ledger before attempting recovery. Never reconstruct a missing permission from a healthy Pod, a bound claim or a VM power state.
 
+The [independent guest disk series](disk-stage.md) includes fourteen moves of an existing StatefulSet claim and fourteen of its companion Deployment. The attached claim took a median 24,524.60 ms under hold. The other experiments below used different storage.
+
 ## Observed round trips
 
 On 30 December 2026 UTC the above profile and a second run with `ACCESS_MODE=ReadWriteOncePod STATS_ROLLBACK=1` completed two round trips each for the imported Deployment and StatefulSet. The other two workloads in each run were storage-free standalone Pods. Across all four workloads the two runs committed 16 moves, rolled back seven deliberate faults, verified 49,987 writes and detected no integrity failure. They included 17 controller deaths, two interrupted receivers and one dial retry before any bytes were sent.
