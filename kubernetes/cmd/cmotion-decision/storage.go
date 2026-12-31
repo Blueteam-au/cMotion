@@ -74,7 +74,8 @@ func (o owner) matchesStorage(p plan.PodPlan, to string) bool {
 			v.Blockers[0] == fence && clearPaths(v.PathAudit, "nfs")
 	case "csi":
 		b := o.Publication.Binding
-		if o.Publication.Published(b, p.From, to, p.UID) != nil || !matchesBinding(v, b, p.From, to) ||
+		if b.StageKey != "" && o.MountScope == nil || o.MountScope != nil && b.StageKey != o.MountScope.StageKey ||
+			o.Publication.Published(b, p.From, to, p.UID) != nil || !matchesBinding(v, b, p.From, to) ||
 			!*v.AttachRequired || len(v.Attachments) != 1 || v.Strategy != "detach-reattach" ||
 			v.Blockers[0] != plan.ReleaseFence || v.PathAudit != nil {
 			return false
@@ -117,6 +118,10 @@ func coherentDriverChecks(r plan.Report) bool {
 			n := a.Source
 			if !r.CSIAudited || v.AttachRequired == nil || !a.SameVersion || !a.SameCapabilities ||
 				!n.Identity || !n.Topology || !n.Limit || n != a.Destination {
+				return false
+			}
+			if m := v.Mounts; m != nil && (!m.Matches || m.OtherStages != 0 || m.SourceStages < 0 ||
+				m.SourceStages > 1 || n.Stage != (m.SourceStages == 1)) {
 				return false
 			}
 			c := a.Controller

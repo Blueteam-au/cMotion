@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Blueteam-au/cMotion/kubernetes/internal/csifence"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/mountstate"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/plan"
 )
@@ -163,5 +164,51 @@ func TestPinAppendsOnlyNewMountCheck(t *testing.T) {
 		if pin(before, json.RawMessage(bad)) == nil {
 			t.Fatal("rewrote pinned history")
 		}
+	}
+}
+
+func TestStagedDiskRequiresBothMountsAndAnEmptyDetach(t *testing.T) {
+	now := time.Now().Add(-time.Second)
+	s := sourceEvidence(t, now)
+	a := mountstate.Stage("disk.example", "test", true)
+	pub := s.MountChecks["Preparing"][0].Entries[0]
+	binding := csifence.Binding{ClaimUID: "claim", VolumeUID: "volume", StageKey: a.Volume}
+	s.Binding, _ = json.Marshal(binding)
+	s.CSISource = &csifence.Observation{Binding: binding}
+	s.MountScope.StageKey = a.Volume
+	if s.beginMounts() {
+		t.Fatal("missing source stage")
+	}
+	s.MountChecks["Preparing"] = mountSamples(t, now, []mountstate.Entry{pub, a}, []mountstate.Entry{})
+	if !s.beginMounts() {
+		t.Fatal("staged source rejected")
+	}
+	n := s
+	n.Phase = "Detached"
+	n.MountChecks = maps.Clone(s.MountChecks)
+	now = now.Add(time.Millisecond)
+	n.MountChecks[n.Phase] = mountSamples(t, now, []mountstate.Entry{a}, []mountstate.Entry{})
+	if s.checkMounts(n) {
+		t.Fatal("stale stage accepted as released")
+	}
+	n.MountChecks[n.Phase] = mountSamples(t, now, []mountstate.Entry{}, []mountstate.Entry{})
+	if !s.checkMounts(n) {
+		t.Fatal("complete detach rejected")
+	}
+	s = n
+	n.Phase = "Restoring"
+	n.Candidate.UID = "after"
+	n.MountChecks = maps.Clone(s.MountChecks)
+	now = now.Add(time.Millisecond)
+	pub = mountstate.Publication(mountstate.CSI, "after", "disk", true)
+	for _, bad := range []mountstate.Entry{mountstate.Stage("another", "test", true), mountstate.Stage("disk.example", "test", false)} {
+		n.MountChecks[n.Phase] = mountSamples(t, now, []mountstate.Entry{}, []mountstate.Entry{pub, bad})
+		if s.checkMounts(n) {
+			t.Fatal("foreign or read-only destination stage")
+		}
+	}
+	n.MountChecks[n.Phase] = mountSamples(t, now, []mountstate.Entry{}, []mountstate.Entry{pub, a})
+	if !s.checkMounts(n) {
+		t.Fatal("correct destination rejected")
 	}
 }

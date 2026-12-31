@@ -130,7 +130,8 @@ func (i inventory) compareCSI(r *Report) error {
 	if len(drivers) == 0 {
 		return errCSIScope
 	}
-	for _, p := range r.Pods {
+	for j := range r.Pods {
+		p := &r.Pods[j]
 		for index := range p.Volumes {
 			v := &p.Volumes[index]
 			pv := i.volumes[v.Volume.Name]
@@ -148,6 +149,14 @@ func (i inventory) compareCSI(r *Report) error {
 				SameCapabilities: src.Node.Stage == dst.Node.Stage && src.Node.VolumeMountGroup == dst.Node.VolumeMountGroup &&
 					src.Node.SingleNodeMultiWriter == dst.Node.SingleNodeMultiWriter}
 			v.CSI = a
+			// Our qualified filesystem layout requires an observable global
+			// mount for a staging driver. CSI can also implement staging without
+			// a mount. Such a driver needs a different source-release witness.
+			if m := v.Mounts; m != nil && (a.Source.Stage != a.Destination.Stage || a.Source.Stage != (m.SourceStages == 1)) {
+				m.Matches = false
+				v.block("CSI staging capability and observed filesystem staging layout do not agree")
+				p.block("unverified volume publication: " + v.Claim.Name)
+			}
 			id := csistatus.VolumeID(pv.Spec.CSI.VolumeHandle)
 			if src.Node.Health != nil {
 				if err := d.compareHealth(v, p.From, p.UID, id); err != nil {

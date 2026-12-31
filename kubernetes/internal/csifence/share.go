@@ -22,7 +22,7 @@ type Share struct {
 
 func (s *Share) valid(b Binding, a, z string) bool {
 	return s != nil && s.Binding == b && s.NonAttaching && s.Verified && b.ClaimUID != "" &&
-		b.VolumeUID != "" && b.Driver != "" && b.DriverUID != "" && keyPattern.MatchString(b.VolumeKey) &&
+		b.StageKey == "" && b.VolumeUID != "" && b.Driver != "" && b.DriverUID != "" && keyPattern.MatchString(b.VolumeKey) &&
 		keyPattern.MatchString(b.FilesystemID) && keyPattern.MatchString(s.Backend) && keyPattern.MatchString(s.Epoch) &&
 		(b.AccessMode == "ReadWriteOnce" || b.AccessMode == "ReadWriteOncePod" || b.AccessMode == "ReadWriteMany") &&
 		a != "" && z != "" && a != z && len(s.Registrations) == 2 && s.Registrations[a] != "" &&

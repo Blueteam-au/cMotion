@@ -12,6 +12,9 @@ import (
 // of a provider volume identity. Do not store raw volume handles here.
 type Binding struct {
 	ClaimUID, VolumeUID, Driver, DriverUID, AccessMode, VolumeKey, FilesystemID string
+	// A non-empty key binds the driver's global staging path throughout
+	// detach and reattach. No provider identifiers are retained in the path key.
+	StageKey string `json:",omitempty"`
 }
 
 type Consumer struct {
@@ -25,6 +28,10 @@ type Attachment struct {
 }
 
 type Mount struct{ PodUID, Node string }
+
+// A staged filesystem needs an explicit observation even between workers.
+// An empty Node records that neither worker has this stage.
+type Stage struct{ Key, Node string }
 
 // Provider is an independent observation of the medium. A verified empty
 // owner means exclusive access was revoked on every worker. Generation is
@@ -43,6 +50,7 @@ type Observation struct {
 	Consumers     []Consumer
 	Attachments   []Attachment
 	Mounts        []Mount
+	Stage         *Stage `json:",omitempty"`
 	Provider      Provider
 	Aliases       []string
 	Registrations map[string]string // worker name -> unique CSI node identity
@@ -59,6 +67,13 @@ func (o *Observation) validate(b Binding, from, to string) error {
 	if from == "" || to == "" || from == to || o.Registrations[from] == "" || o.Registrations[to] == "" ||
 		o.Registrations[from] == o.Registrations[to] || len(o.Registrations) != 2 {
 		return errors.New("incompatible CSI worker registration")
+	}
+	if b.StageKey == "" {
+		if o.Stage != nil {
+			return errors.New("unexpected CSI staging mount")
+		}
+	} else if !keyPattern.MatchString(b.StageKey) || o.Stage == nil || o.Stage.Key != b.StageKey || o.Stage.Node != o.Provider.Owner {
+		return errors.New("unverified CSI staging mount or release")
 	}
 	if !o.Provider.Verified || o.Provider.VolumeKey != b.VolumeKey || o.Provider.Generation == 0 ||
 		o.Aliases == nil || len(o.Aliases) != 0 || len(o.Consumers) != 1 || o.Attachments == nil || o.Mounts == nil {

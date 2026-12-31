@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"reflect"
+	"slices"
 	"time"
 
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/csifence"
@@ -16,9 +17,10 @@ import (
 // scope is pinned on the first source plan and follows the owner on return.
 type volumeIdentity struct{ Name, UID, ClaimUID string }
 type mountScope struct {
-	Stats   *statsIdentity `json:",omitempty"`
-	Workers map[string]string
-	Volumes map[string]volumeIdentity
+	StageKey string         `json:",omitempty"`
+	Stats    *statsIdentity `json:",omitempty"`
+	Workers  map[string]string
+	Volumes  map[string]volumeIdentity
 }
 
 func (s state) beginMounts() bool {
@@ -27,7 +29,10 @@ func (s state) beginMounts() bool {
 		return false
 	}
 	if m == nil {
-		return s.MountChecks == nil
+		return s.MountChecks == nil && (s.CSISource == nil || s.CSISource.Binding.StageKey == "")
+	}
+	if m.StageKey != "" && (s.Storage != "csi" || s.CSISource == nil || s.CSISource.Binding.StageKey != m.StageKey) {
+		return false
 	}
 	if s.Storage == "none" || s.Sibling != nil || len(m.Workers) != 2 || len(m.Volumes) != 2 || len(s.MountChecks) != 1 ||
 		!s.sampleMounts(nil, time.Now()) {
@@ -52,7 +57,7 @@ func (s state) beginMounts() bool {
 		return true
 	}
 	var binding csifence.Binding
-	return json.Unmarshal(s.Binding, &binding) == nil && before == after && before.UID == binding.VolumeUID && before.ClaimUID == binding.ClaimUID
+	return json.Unmarshal(s.Binding, &binding) == nil && binding.StageKey == m.StageKey && before == after && before.UID == binding.VolumeUID && before.ClaimUID == binding.ClaimUID
 }
 
 // Each observation is acquired at its named transition. A detach receipt
@@ -108,7 +113,11 @@ func (s state) sampleMounts(previous map[string][]mountstate.Receipt, now time.T
 			kind = mountstate.Local
 		}
 		volume := s.MountScope.Volumes[row.Node].Name
-		if len(row.Entries) != 1 || row.Entries[0] != mountstate.Publication(kind, uid, volume, true) {
+		expected := []mountstate.Entry{mountstate.Publication(kind, uid, volume, true)}
+		if key := s.MountScope.StageKey; key != "" {
+			expected = append(expected, mountstate.Entry{Kind: mountstate.StageCSI, Volume: key, Writable: true})
+		}
+		if !slices.Equal(row.Entries, expected) {
 			return false
 		}
 	}
@@ -134,7 +143,7 @@ func (s state) checkMounts(n state) bool {
 }
 
 func (e evacuation) auditMounts(l *ledger, r plan.Report) error {
-	remaining := 0
+	remaining, stages := 0, 0
 	enabled := false
 	for j, item := range e.Queue {
 		o := l.Owners[item.App]
@@ -148,17 +157,25 @@ func (e evacuation) auditMounts(l *ledger, r plan.Report) error {
 		enabled = true
 		if j >= e.Completed {
 			remaining++
+			stages += m.stages()
 		}
 	}
 	counts := r.Evacuation.Mounts
 	if enabled != r.MountsAudited || enabled != (counts != nil) || enabled != (len(r.MountWorkers) > 0) {
 		return errors.New("mount audit scope changed")
 	}
-	if enabled && (counts.Unmatched != 0 || counts.Unclassified != 0 || counts.Stages != 0 || counts.Publications != remaining ||
+	if enabled && (counts.Unmatched != 0 || counts.Unclassified != 0 || counts.Stages != stages || counts.Publications != remaining ||
 		counts.NoReportedMounts != (remaining == 0)) {
 		return errors.New("residual or missing kubelet publication")
 	}
 	return nil
+}
+
+func (m mountScope) stages() int {
+	if m.StageKey != "" {
+		return 1
+	}
+	return 0
 }
 
 func (o owner) matchesMounts(row plan.PodPlan) bool {
@@ -178,5 +195,5 @@ func (o owner) matchesMounts(row plan.PodPlan) bool {
 		return false
 	}
 	return o.MountScope.Volumes[row.From] == (volumeIdentity{v.Volume.Name, v.Volume.UID, v.Claim.UID}) &&
-		v.Mounts != nil && *v.Mounts == (plan.PublicationAudit{Matches: true, SourceWritable: true, Publications: 1})
+		v.Mounts != nil && *v.Mounts == (plan.PublicationAudit{Matches: true, SourceWritable: true, Publications: 1, SourceStages: o.MountScope.stages()})
 }

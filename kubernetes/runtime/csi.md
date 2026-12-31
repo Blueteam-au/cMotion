@@ -82,6 +82,24 @@ The observer probes twice and compares two complete projections using one connec
 
 A provider may report stale or additional nodes. No positive result, empty list, access mode or snapshot class proves that data is consistent or the previous writer has relinquished access. The read-only plan stays `executable: false`. General CSI handoff still requires a qualified backend release protocol and a separate check of every mount and external writer.
 
+## Staging and release in the VM lab
+
+The isolated guest plugin implements two layouts for the same 128 MiB ext4 disk. A direct driver mounts the device at a single Pod publication. With `CSI_STAGE=1` both workers advertise `STAGE_UNSTAGE_VOLUME`. Kubelet calls [NodeStageVolume](https://github.com/kubernetes/kubernetes/blob/v1.34.1/pkg/volume/csi/csi_attacher.go#L311-L372) before [publishing](https://github.com/kubernetes/kubernetes/blob/v1.34.1/pkg/volume/csi/csi_mounter.go#L181-L204). The driver binds the staged filesystem to one Pod. It checks the exact disk serial, size, filesystem root, mount options, driver, hashed handle and kubelet paths. A second publication, a foreign mount, or an attempt to unstage before unpublish fails. Retries of an already completed operation preserve the current writer.
+
+Run from the cMotion checkout on an isolated ARM64 host with the [VM prerequisites](README.md#crossing-independent-kernels). Use a new private output directory per invocation. Set `ACCESS_MODE=ReadWriteOnce` for the other permitted mode. Omit `CSI_STAGE=1` to audit the direct layout.
+
+```sh
+CMOTION_SRC="$PWD" GUEST_MEMORY_MIB=1536 ATTACH=1 AUDIT_MOUNTS=1 AUDIT_CSI=1 \
+  CSI_STAGE=1 ACCESS_MODE=ReadWriteOncePod LOCAL_API=1 DIRECT_CRI=1 \
+  AUDIT_OCI=1 AUDIT_ROUTES=1 RESTORE_CRASH=1 \
+  ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-staged
+python3 -B ../cMotion-testing/tests/runtime/report.py /tmp/cmotion-vm-staged
+```
+
+The plan compares the controller capability and both node identities, topology, limit and staging capability with the API and mount receipts. The journal binds the stage using a private path digest. The provider separately verifies both kernel views, the block graph and the same filesystem across the handoff. The gated replacement cannot run while the old node holds the medium. At `Detached` and again at `AllowingAttach` both readings must be empty. A fresh attachment UID, expected global and Pod paths and the original data must be present at the destination. The evacuation queue counts a matching stage only while that member still occupies the source.
+
+A missing advertised mount, another mount of the device, an unexpected path or a provider whose release cannot be verified leaves the move fenced. Inspect the private plan, journal and worker events. Do not force a detach or clear the gate manually. The CSI [stage](https://github.com/container-storage-interface/spec/blob/v1.11.0/spec.md#nodestagevolume) and [unstage](https://github.com/container-storage-interface/spec/blob/v1.11.0/spec.md#nodeunstagevolume) RPCs describe node preparation and teardown. Drivers with a different layout or no independent backend fence remain inspection-only. The guest fixture does not qualify production EBS, Ceph or arbitrary drivers.
+
 ## Measured publication checks on the local pair
 
 Two 30 December 2026 Docker Desktop runs used the upstream NFS v4.13.6 node driver and a dedicated NFS server. The [decision ledger](../cmd/cmotion-decision/node_stats.go) pins the worker, provider handle fingerprint and plugin version. It requires fresh matching samples at preparation, eviction, restore, commit decision, publication and final commitment. A separate observation before granting access must reject the retired Pod. The shared-kernel lab cannot establish behavior on separate physical workers, general CSI drivers or external NFS clients.

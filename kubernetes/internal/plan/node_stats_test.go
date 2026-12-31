@@ -19,7 +19,7 @@ func nodeStatsFixture(t *testing.T) (cluster, Options) {
 	c["nodes a"], c["nodes b"] = nodes["nodes a"], nodes["nodes b"]
 	at := time.Now()
 	entry := mountstate.Publication(mountstate.CSI, "pod", "disk", true)
-	o.Mounts = []mountstate.Receipt{mountReceipt(t, "a", at, entry), mountReceipt(t, "b", at)}
+	o.Mounts = []mountstate.Receipt{mountReceipt(t, "a", at, entry, mountstate.Stage("disk.csi", "dont-print", true)), mountReceipt(t, "b", at)}
 	health := &csistatus.Health{Worker: o.Mounts[0].WorkerKey(), Condition: true,
 		Volumes: []csistatus.Reading{{Pod: entry.Pod, PV: entry.Volume, Volume: csistatus.VolumeID("dont-print"),
 			Status: csistatus.Normal, Bytes: true, Inodes: true}}}

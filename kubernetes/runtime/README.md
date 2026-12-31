@@ -178,6 +178,7 @@ CMOTION_SRC="$PWD" PEERS=1 LOCAL_PVC=1 ../cMotion-testing/tests/runtime/vm.sh /t
 CMOTION_SRC="$PWD" PEERS=1 LOCAL_PVC=1 POLICY=1 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-policy
 CMOTION_SRC="$PWD" PEERS=all RESTORE_CRASH=1 LOCAL_PVC=1 POLICY=1 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-all
 CMOTION_SRC="$PWD" ATTACH=1 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-disk
+CMOTION_SRC="$PWD" ATTACH=1 AUDIT_MOUNTS=1 CSI_STAGE=1 ACCESS_MODE=ReadWriteOncePod ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-stage
 CMOTION_SRC="$PWD" LOCAL_API=1 MOUNT_CONFIG=1 ATTACH=1 ACCESS_MODE=ReadWriteOncePod RESTORE_CRASH=1 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-config
 CMOTION_SRC="$PWD" TREE=1 ATTACH=1 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-tree
 CMOTION_SRC="$PWD" POSTGRES=1 ATTACH=1 ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-vm-sql
@@ -194,7 +195,7 @@ The optional [systemd driver](architecture.md#pod-resource-classes) is experimen
 
 Use `LOCAL_API=1` in either runner for [phase measurements](validation.md#where-the-application-waits). The test opens a temporary [kubectl proxy](https://kubernetes.io/docs/reference/kubectl/generated/kubectl_proxy/) Unix socket in its private workspace. Only the fixture's Pod, Service and EndpointSlice paths are accepted. This reuses kubectl's authenticated transport and combines several checks in one exec. The driver still requires the original UID, resource and selector preconditions. An uncertain response stops the transaction.
 
-With `ATTACH=1`, the runner builds a separate test-only Go module and loads two digest-pinned upstream CSI sidecars. It creates a 128 MiB data disk with one ext4 filesystem. The [provider and journal checks](architecture.md#attachment-and-release) require verified release before the second guest gets access. This option is incompatible with peer, local PV and NFS tests.
+With `ATTACH=1`, the runner builds a separate test-only Go module and loads two digest-pinned upstream CSI sidecars. It creates a 128 MiB data disk with one ext4 filesystem. The [provider and journal checks](architecture.md#attachment-and-release) require verified release before the second guest gets access. This option is incompatible with peer, local PV and NFS tests. Use `AUDIT_MOUNTS=1 AUDIT_CSI=1` to check both driver sockets and kernel paths. Add `CSI_STAGE=1` to exercise [staged publication and release](csi.md#staging-and-release-in-the-vm-lab).
 
 Use `LOCAL_API=1 SERVICE_ISOLATION=1` on the default memory fixtures to exercise [Service selector isolation](architecture.md#using-a-dedicated-service-to-isolate-a-replacement). A staged standalone Pod can be Ready before it is allowed to serve. Confirm its UID and address appear in no EndpointSlice until commit. This option assumes no direct Pod IP clients or other routing path.
 

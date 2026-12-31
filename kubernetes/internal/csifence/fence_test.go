@@ -6,7 +6,8 @@ import (
 )
 
 func proofs() (Observation, Observation, Observation) {
-	b := Binding{"claim", "volume", "csi.example", "driver", "ReadWriteOncePod", strings.Repeat("1", 64), "ext4-instance"}
+	b := Binding{ClaimUID: "claim", VolumeUID: "volume", Driver: "csi.example", DriverUID: "driver", AccessMode: "ReadWriteOncePod",
+		VolumeKey: strings.Repeat("1", 64), FilesystemID: "ext4-instance"}
 	makeObservation := func(node, pod string, gen uint64) Observation {
 		o := Observation{Binding: b, Registrations: map[string]string{"a": "one", "b": "two"},
 			Consumers: []Consumer{{pod, node, node == ""}}, Attachments: []Attachment{}, Aliases: []string{},
@@ -76,5 +77,33 @@ func TestMissingOrCompetingEvidence(t *testing.T) {
 	b.Attachments[0] = Attachment{"new", "b", false}
 	if b.Reattached(&a, &d, "a", "b", "new") == nil {
 		t.Fatal("deleting or unhealthy attachment")
+	}
+}
+
+func TestStagedHandoffRequiresExplicitReleaseOnBothWorkers(t *testing.T) {
+	initial, detached, target := proofs()
+	valid := func() bool { return target.Reattached(&initial, &detached, "a", "b", "new") == nil }
+	key := strings.Repeat("2", 64)
+	initial.Stage = &Stage{key, "a"}
+	if valid() {
+		t.Fatal("stage on direct driver")
+	}
+	observations := []*Observation{&initial, &detached, &target}
+	for _, o := range observations {
+		o.Binding.StageKey = key
+		o.Stage = &Stage{key, o.Provider.Owner}
+	}
+	if !valid() {
+		t.Fatal("complete staging lifecycle rejected")
+	}
+	for _, o := range observations {
+		old := o.Stage
+		for _, bad := range []*Stage{nil, {strings.Repeat("4", 64), old.Node}, {key, "foreign"}, {key, map[string]string{"a": "", "b": "", "": "a"}[old.Node]}} {
+			o.Stage = bad
+			if valid() {
+				t.Fatal("missing, foreign or stale staging record", old, bad)
+			}
+		}
+		o.Stage = old
 	}
 }

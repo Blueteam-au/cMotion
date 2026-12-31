@@ -3,10 +3,12 @@ package plan
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Blueteam-au/cMotion/kubernetes/internal/csistatus"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/mountstate"
 )
 
@@ -36,10 +38,14 @@ func mountReceipt(t *testing.T, name string, when time.Time, entries ...mountsta
 func mountCluster() (cluster, Options) {
 	c, o := nodeFixture()
 	o.AuditVolumes = false
+	identifyMountWorkers(c)
+	return c, o
+}
+
+func identifyMountWorkers(c cluster) {
 	for name, ids := range map[string][2]string{"a": {firstNode, firstBoot}, "b": {secondNode, secondBoot}} {
 		c["nodes "+name] = strings.NewReplacer("uid-"+name, ids[0], `"nodeInfo":{`, `"allocatable":{"cpu":"4","memory":"2Gi","pods":"100"},"nodeInfo":{"bootID":"`+ids[1]+`",`).Replace(c["nodes "+name])
 	}
-	return c, o
 }
 
 func TestMountEvidenceJoinsSourceAndDestination(t *testing.T) {
@@ -159,5 +165,48 @@ func TestSameWorkerIsNotProofOfExclusiveDestination(t *testing.T) {
 	r, err := Inspect(context.Background(), c, o)
 	if err == nil && r.Pods[0].Volumes[0].Mounts.Matches {
 		t.Fatal("accepted a single source reading as another worker")
+	}
+}
+
+func TestStagingMustMatchLiveNodeCapabilities(t *testing.T) {
+	for _, tc := range []struct {
+		name                              string
+		source, target, observed, matches bool
+	}{
+		{"direct", false, false, false, true},
+		{"staged", true, true, true, true},
+		{"missing stage", true, true, false, false},
+		{"unexpected stage", false, false, true, false},
+		{"inconsistent target", true, false, true, false},
+		{"inconsistent source", false, true, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, o := observedCSI(t)
+			identifyMountWorkers(c)
+			o.CSI[0].Node.Stage, o.CSI[1].Node.Stage = tc.source, tc.target
+			for i, row := range o.CSI {
+				receipt, err := csistatus.New(row.Sample, time.Now())
+				if err != nil {
+					t.Fatal(err)
+				}
+				o.CSI[i] = receipt
+			}
+			rows := []mountstate.Entry{mountstate.Publication(mountstate.CSI, "pod", "disk", true)}
+			if tc.observed {
+				rows = append(rows, mountstate.Stage("disk.csi", "dont-print", true))
+			}
+			now := time.Now()
+			o.Mounts = []mountstate.Receipt{mountReceipt(t, "a", now, rows...), mountReceipt(t, "b", now)}
+			r, err := Inspect(context.Background(), c, o)
+			if err != nil || !r.CSIAudited || r.Executable || len(r.Pods) != 1 || len(r.Pods[0].Volumes) != 1 {
+				t.Fatal(r, err)
+			}
+			p := r.Pods[0]
+			v := p.Volumes[0]
+			if v.Mounts == nil || v.Mounts.Matches != tc.matches || !slices.Contains(v.Blockers, ReleaseFence) ||
+				slices.Contains(p.Blockers, "unverified volume publication: data") == tc.matches {
+				t.Fatal(v.Mounts, v.Blockers, p.Blockers)
+			}
+		})
 	}
 }

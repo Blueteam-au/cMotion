@@ -164,3 +164,26 @@ func TestClaimComparisonRequiredOnDisk(t *testing.T) {
 		t.Fatal("unobserved local claim accepted")
 	}
 }
+
+func TestRefuseStageCapabilityDriftEvenWithCleanProjection(t *testing.T) {
+	attached := true
+	node := plan.CSINodeCheck{Identity: true, Topology: true, Limit: true, Stage: true}
+	a := &plan.CSIAudit{SameVersion: true, SameCapabilities: true, Source: node, Destination: node,
+		Controller: &csistatus.Controller{Publish: true}}
+	m := &plan.PublicationAudit{Matches: true, SourceWritable: true, Publications: 1, SourceStages: 1}
+	report := plan.Report{CSIAudited: true, Pods: []plan.PodPlan{{Volumes: []plan.VolumePlan{{CSI: a, AttachRequired: &attached, Mounts: m}}}}}
+	if !coherentDriverChecks(report) {
+		t.Fatal("staged publication rejected")
+	}
+	for _, count := range []int{-1, 0, 2} {
+		m.SourceStages = count
+		if coherentDriverChecks(report) {
+			t.Fatal("staging mismatch accepted")
+		}
+	}
+	m.SourceStages = 1
+	a.Source.Stage, a.Destination.Stage = false, false
+	if coherentDriverChecks(report) {
+		t.Fatal("stage from direct driver")
+	}
+}
