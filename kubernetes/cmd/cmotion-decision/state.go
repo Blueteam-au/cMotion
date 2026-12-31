@@ -169,7 +169,7 @@ func (s state) benchmarkMatches(w witness) bool {
 }
 
 func (s state) validBenchmark() bool {
-	bulk := s.BenchmarkMiB == 512 || s.BenchmarkMiB == 1024
+	bulk := s.BenchmarkMiB == 512 || s.BenchmarkMiB == 1024 || s.BenchmarkMiB == 2048
 	// Large trials use a marker and the last modified page while held.
 	// A successful transaction additionally requires a complete readback
 	// from the new Service owner after the writer resumes.
@@ -430,6 +430,12 @@ func (s state) validTracking() bool {
 				limit = native.MaxInitialPages
 			} else if s.BenchmarkMiB >= 512 {
 				limit = native.MaxBulkPages
+				if s.BenchmarkMiB == 2048 {
+					if !r.FSVerity {
+						return false
+					}
+					limit = native.MaxVerityPages
+				}
 				if r.PageBytes < int64(s.BenchmarkMiB)<<20 || r.Bytes <= r.PageBytes || r.Bytes > r.PageBytes+(9<<20) {
 					return false
 				}

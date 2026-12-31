@@ -37,6 +37,10 @@ func writePageDigests(out io.Writer, f *os.File, size int64) error {
 			return err
 		}
 	}
+	if size > native.MaxBulkPages {
+		// The extra capacity is only available with a measured immutable file.
+		return errChain
+	}
 	n := int((size + extentSize - 1) / extentSize)
 	sums := make([][sha256.Size]byte, n)
 	workers := min(n, 4)

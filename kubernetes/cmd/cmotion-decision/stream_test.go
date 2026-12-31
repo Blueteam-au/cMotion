@@ -216,6 +216,21 @@ func TestBulkTrackingAndCompleteScan(t *testing.T) {
 			t.Error("accepted", name)
 		}
 	}
+	large := s
+	large.Rounds = append([]layer(nil), s.Rounds...)
+	large.BenchmarkMiB = 2048
+	for _, trial := range []struct {
+		pages         int64
+		sealed, valid bool
+	}{
+		{2048 << 20, true, true}, {3072 << 20, true, true}, {2048 << 20, false, false}, {3072<<20 + 4096, true, false}, {2048<<20 - 4096, true, false},
+	} {
+		r := &large.Rounds[0]
+		r.PageBytes, r.Bytes, r.FSVerity = trial.pages, trial.pages+4096, trial.sealed
+		if fits(large) != trial.valid {
+			t.Errorf("2 GiB bounds %+v", trial)
+		}
+	}
 	s.BenchmarkMiB = 512
 	s.Phase = "SandboxReady"
 	s.BenchmarkVerifiedSHA256 = ""

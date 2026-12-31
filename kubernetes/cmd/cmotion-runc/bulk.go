@@ -12,7 +12,7 @@ import (
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/native"
 )
 
-const maxPairPages = native.MaxBulkPages
+const maxPairPages = native.MaxVerityPages
 
 // Bulk is a single raw first pre-dump on the pinned SSH transport. It
 // carries no paths, descriptors, compression, parent or executable state.
@@ -50,12 +50,16 @@ func bulkInitial(dir, tx string, sending, verity bool, in io.Reader, out io.Writ
 		}
 		defer os.RemoveAll(path)
 	}
+	pageLimit := int64(native.MaxBulkPages)
+	if verity {
+		pageLimit = maxPairPages
+	}
 	var total int64
 	for _, spec := range []struct {
 		name  string
 		limit int64
 	}{
-		{"inventory.img", 1 << 20}, {"pagemap-1.img", 8 << 20}, {"pages-1.img", maxPairPages},
+		{"inventory.img", 1 << 20}, {"pagemap-1.img", 8 << 20}, {"pages-1.img", pageLimit},
 	} {
 		file := filepath.Join(path, spec.name)
 		var size int64

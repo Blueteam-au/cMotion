@@ -421,3 +421,31 @@ func TestRetainedCatalogVolumeCannotSwitchNames(t *testing.T) {
 		t.Fatal("non-catalog retained PV accepted")
 	}
 }
+
+func TestOptInParallelTicket(t *testing.T) {
+	p := profile{UID: dstUID, SystemdCgroup: true, Container: "redis", Image: redisImage, QoS: "Burstable"}
+	base := ticket{Target: p, SourceUID: srcUID, DirectCRI: true, Transfer: cid, PageBlocks: true, DirtyPages: true}
+	if err := base.validate(p); err != nil {
+		t.Fatal(err)
+	}
+	base.ParallelCRIU = strings.Repeat("f", 64)
+	if (base.validate(p) == nil) != parallelSupported {
+		t.Fatal("wrong platform decision")
+	}
+	for i, mutate := range []func(*ticket){
+		func(a *ticket) { a.PageBlocks = false },
+		func(a *ticket) { a.DirectCRI = false },
+		func(a *ticket) { a.DirtyPages = false },
+		func(a *ticket) { a.ParallelCRIU = "criu" },
+		func(a *ticket) { a.Target.Container = "memcached" },
+		func(a *ticket) { a.Target.LocalPV = "cmotion-worker-b" },
+		func(a *ticket) { a.Target.Image = "other" },
+		func(a *ticket) { a.Target.SystemdCgroup = false },
+	} {
+		a := base
+		mutate(&a)
+		if a.validate(a.Target) == nil {
+			t.Fatalf("accepted parallel ticket variant %d", i)
+		}
+	}
+}

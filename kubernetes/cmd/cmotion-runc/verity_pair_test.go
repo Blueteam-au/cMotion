@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -82,5 +83,52 @@ func TestKernelPageSeal(t *testing.T) {
 	check(enableInitial(dir))
 	if bytes.Equal(measure(), sealed) {
 		t.Fatal("changed sealed image accepted")
+	}
+}
+
+func TestFillRequiresImmutableParentAndSingleReceipt(t *testing.T) {
+	if os.Getenv("CMOTION_TEST_VERITY") != "1" {
+		t.Skip("requires the disposable verity scratch filesystem")
+	}
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	d := t.TempDir()
+	parent := filepath.Join(d, "images", "parent", "parent")
+	check(os.MkdirAll(parent, 0700))
+	check(os.Mkdir(filepath.Join(d, "claimed"), 0700))
+	pages := filepath.Join(parent, "pages-1.img")
+	check(os.WriteFile(pages, nil, 0600))
+	check(os.Truncate(pages, 132<<20))
+	path := filepath.Join(d, "restore.log")
+	line := "(00.325074)      1: Parallel local fill 134217728 bytes in 192 jobs across 4 workers\n"
+	check(os.WriteFile(path, []byte(line), 0600))
+	tk := ticket{Target: profile{UID: dstUID}, Transfer: cid, ParallelCRIU: cid}
+	if confirmFill(d, cid, tk) == nil {
+		t.Fatal("unsealed parent")
+	}
+	check(enableInitial(parent))
+	check(os.WriteFile(path, []byte(line+line), 0600))
+	if confirmFill(d, cid, tk) == nil {
+		t.Fatal("multiple completions")
+	}
+	check(os.WriteFile(path, []byte(line), 0600))
+	check(confirmFill(d, cid, tk))
+	if confirmFill(d, cid, tk) == nil {
+		t.Fatal("receipt replay")
+	}
+	data, err := os.ReadFile(filepath.Join(d, "claimed", "fill.json"))
+	check(err)
+	var got struct {
+		UID, ID, Tx, Binary  string
+		Bytes, Jobs, Workers int
+	}
+	check(json.Unmarshal(data, &got))
+	if got.ID != cid || got.UID != dstUID || got.Tx != tk.Transfer || got.Binary != tk.ParallelCRIU || got.Bytes != 128<<20 ||
+		got.Jobs != 192 || got.Workers != 4 {
+		t.Fatal("incorrect fill witness")
 	}
 }

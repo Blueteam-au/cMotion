@@ -149,6 +149,9 @@ const (
 	// MaxBulkPages applies only to a dedicated first-pass stream on the
 	// disposable worker pair. Message and Image limits remain unchanged.
 	MaxBulkPages = 1536 << 20
+	// MaxVerityPages is reserved for the 2 GiB Redis experiment. Both
+	// sides require fs-verity, including subsequent ancestry checks.
+	MaxVerityPages = 3072 << 20
 )
 
 var imageName = regexp.MustCompile(`^[a-zA-Z0-9_.-]+\.img$`)

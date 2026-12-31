@@ -24,17 +24,18 @@ import (
 const redisImage = "docker.io/library/redis@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2"
 
 type ticket struct {
-	GuardTx    string           `json:"guardTx,omitempty"`
-	Layout     string           `json:"layout,omitempty"`
-	Replica    bool             `json:"replica,omitempty"`
-	DirtyPages bool             `json:"dirtyPages,omitempty"`
-	PageBlocks bool             `json:"pageBlocks,omitempty"`
-	DirectCRI  bool             `json:"directCRI,omitempty"`
-	Tree       tasktree.Receipt `json:"tree,omitzero"`
-	Target     profile          `json:"target"`
-	SourceUID  string           `json:"sourceUID"`
-	SessionIP  string           `json:"sessionIP,omitempty"`
-	Transfer   string           `json:"transfer,omitempty"`
+	GuardTx      string           `json:"guardTx,omitempty"`
+	Layout       string           `json:"layout,omitempty"`
+	Replica      bool             `json:"replica,omitempty"`
+	DirtyPages   bool             `json:"dirtyPages,omitempty"`
+	ParallelCRIU string           `json:"parallelCRIU,omitempty"`
+	PageBlocks   bool             `json:"pageBlocks,omitempty"`
+	DirectCRI    bool             `json:"directCRI,omitempty"`
+	Tree         tasktree.Receipt `json:"tree,omitzero"`
+	Target       profile          `json:"target"`
+	SourceUID    string           `json:"sourceUID"`
+	SessionIP    string           `json:"sessionIP,omitempty"`
+	Transfer     string           `json:"transfer,omitempty"`
 }
 
 func (t ticket) validate(actual profile) error {
@@ -55,6 +56,10 @@ func (t ticket) validate(actual profile) error {
 	if t.DirtyPages && (t.Tree != (tasktree.Receipt{}) || t.SessionIP != "" || actual.CSI ||
 		actual.LocalPV != "" && !trackedPV || actual.ConfigDigest != "" || actual.Container != "redis" && actual.Container != "memcached" && !catalog) {
 		return errors.New("pre-dumps require a qualified standalone process or a verified local Redis volume")
+	}
+	if t.ParallelCRIU != "" && (!parallelSupported || !idPattern.MatchString(t.ParallelCRIU) ||
+		!t.PageBlocks || t.Transfer == "" || actual.Container != "redis" || actual.Image != redisImage) {
+		return errors.New("parallel restore requires a tracked pair Redis transfer")
 	}
 	if t.PageBlocks && (!t.DirtyPages || !t.DirectCRI || !actual.SystemdCgroup) {
 		return errors.New("page blocks require a tracked, isolated worker transfer")
@@ -254,6 +259,14 @@ func run(args []string) error {
 // the ticket too. The controller must prove cleanup before any new attempt.
 func (s spec) create(id string, globals, options []string, t ticket) error {
 	d := s.dir()
+	if t.ParallelCRIU != "" {
+		if !absent(filepath.Join(d, "restore.log")) {
+			return errChain
+		}
+		if err := parallelTools(t.ParallelCRIU); err != nil {
+			return err
+		}
+	}
 	if err := os.Mkdir(filepath.Join(d, "claimed"), 0700); err != nil {
 		return err
 	}
@@ -363,6 +376,11 @@ func (s spec) start(id string, globals []string, t ticket) error {
 	}
 	if err := checkChoice(d, s.guard(id, t)); err != nil {
 		return err
+	}
+	if t.ParallelCRIU != "" {
+		if err := confirmFill(d, id, t); err != nil {
+			return err
+		}
 	}
 	if err := s.confirmLayout(t, id, n); err != nil {
 		return err
