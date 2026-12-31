@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -238,5 +239,59 @@ func TestRequestDistinguishesAffinityFromReplicatedClaimPair(t *testing.T) {
 	scope.Volumes["worker-b"] = volumeIdentity{"cmotion-worker-b", uuid(10), uuid(11)}
 	if requestMounts(s, m, scope, "local") {
 		t.Fatal("standby instead of immutable claim")
+	}
+}
+
+func TestRequestMustBindStagedCSIProvider(t *testing.T) {
+	j := intent()
+	j.Spec.Subject = nativejob.Subject{Kind: "StatefulSet", Ref: nativejob.Ref{Name: "store", UID: uuid(7)}}
+	j.Spec.IncludeVolumes = true
+	m := &j.Spec.Members[0]
+	m.ClaimUID, m.VolumeUID = uuid(8), uuid(9)
+	m.Disk = nativejob.DiskScope{DriverUID: uuid(10), AttachmentUID: uuid(11), SourceRegistrationUID: uuid(12), DestinationRegistrationUID: uuid(13), AccessMode: "ReadWriteOnce"}
+	l := activeRequest(t, j)
+	s := requestState()
+	s.SubjectUID, s.Kind, s.Storage = uuid(7), "StatefulSet", "csi"
+	v := volumeIdentity{nativejob.DiskVolume, m.VolumeUID, m.ClaimUID}
+	receipts := []mountstate.Receipt{{Node: "worker-a", UID: uuid(5)}, {Node: "worker-b", UID: uuid(6)}}
+	s.MountChecks = map[string][]mountstate.Receipt{"Preparing": receipts}
+	s.MountScope = &mountScope{Workers: map[string]string{"worker-a": receipts[0].WorkerKey(), "worker-b": receipts[1].WorkerKey()},
+		Volumes: map[string]volumeIdentity{"worker-a": v, "worker-b": v}, StageKey: guestDiskStage}
+	disk := func(node, uid, attachment string) *csifence.Observation {
+		p := diskObservation(node, uid, attachment, 1)
+		p.Binding = csifence.Binding{Driver: nativejob.DiskDriver, DriverUID: uuid(10), StageKey: guestDiskStage,
+			ClaimUID: m.ClaimUID, VolumeUID: m.VolumeUID, AccessMode: "ReadWriteOnce", FilesystemID: "fs",
+			VolumeKey: fmt.Sprintf("%x", sha256.Sum256([]byte("vdisk.cmotion.test/cmotion-guest-disk/fs")))}
+		p.Stage = &csifence.Stage{Key: guestDiskStage, Node: node}
+		p.Provider.VolumeKey = p.Binding.VolumeKey
+		p.Registrations = map[string]string{"worker-a": uuid(12) + "/worker-a", "worker-b": uuid(13) + "/worker-b"}
+		return p
+	}
+	for _, edit := range []func(*csifence.Observation){
+		func(p *csifence.Observation) { p.Stage = nil },
+		func(p *csifence.Observation) { p.Registrations["worker-b"] = uuid(14) + "/worker-b" },
+		func(p *csifence.Observation) { p.Binding.FilesystemID = "other" },
+		func(p *csifence.Observation) { p.Binding.DriverUID = uuid(15) },
+		func(p *csifence.Observation) { p.Binding.AccessMode = "ReadWriteOncePod" },
+		func(p *csifence.Observation) { p.Attachments[0].UID = uuid(20) },
+	} {
+		s.CSISource = disk(s.Source.Node, s.Source.UID, uuid(11))
+		edit(s.CSISource)
+		if l.recordRequest(s) == nil {
+			t.Fatal("foreign evidence accepted")
+		}
+	}
+	s.CSISource = disk(s.Source.Node, s.Source.UID, uuid(11))
+	if err := l.recordRequest(s); err != nil {
+		t.Fatal(err)
+	}
+	o := owner{Storage: "csi", Kind: "StatefulSet", Task: task{Name: m.Name, UID: uuid(21), Node: "worker-b"},
+		MountScope: s.MountScope, Publication: disk("worker-b", uuid(21), uuid(22))}
+	if !requestOwnerDisk(j.Spec, o, true) || requestOwnerDisk(j.Spec, o, false) {
+		t.Fatal("unverified destination owner")
+	}
+	o.Publication.Attachments[0].UID = m.Disk.AttachmentUID
+	if requestOwnerDisk(j.Spec, o, true) {
+		t.Fatal("reused attachment accepted")
 	}
 }

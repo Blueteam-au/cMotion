@@ -117,7 +117,8 @@ func (l *ledger) requestBatch(e evacuation) error {
 			return errRequest
 		}
 		o := l.Owners[q.App]
-		if !requestMounts(s, m, o.MountScope, o.Storage) {
+		if !requestMounts(s, m, o.MountScope, o.Storage) ||
+			!requestDisk(s, m, o.Task, o.Publication, i < e.Completed) {
 			return errRequest
 		}
 		seen[q.SourceUID] = true
@@ -143,6 +144,13 @@ func requestMounts(s nativejob.Spec, m nativejob.Member, mounts *mountScope, sto
 	}
 	a, b := mounts.Volumes[s.Source.Name], mounts.Volumes[s.Destination.Name]
 	if a.ClaimUID != m.ClaimUID || a.UID != m.VolumeUID {
+		return false
+	}
+	if m.Disk != (nativejob.DiskScope{}) {
+		return storage == "csi" && a == b && a.Name == nativejob.DiskVolume && mounts.Stats == nil &&
+			mounts.StageKey == guestDiskStage
+	}
+	if mounts.StageKey != "" {
 		return false
 	}
 	if m.RetainedVolumeVersion != "" {
@@ -179,7 +187,8 @@ func (l *ledger) recordRequest(n state) error {
 			return errRequest
 		}
 	}
-	if !requestMounts(s, m, n.MountScope, n.Storage) {
+	if !requestMounts(s, m, n.MountScope, n.Storage) || !requestDisk(s, m, n.Source, n.CSISource, false) ||
+		n.Storage == "csi" && n.Kind != "StatefulSet" {
 		return errRequest
 	}
 	if n.Storage != "none" {
@@ -301,6 +310,12 @@ func (l *ledger) requestResult() (nativejob.Progress, error) {
 		if g := o.Group; g != nil {
 			owner.Containers[g.Task.Container] = g.Task.ID
 		}
+		if o.Publication != nil {
+			if p.AttachmentUID != "" || !requestOwnerDisk(s, o, !r.Rollback) {
+				return p, errRequest
+			}
+			p.AttachmentUID = o.Publication.Attachments[0].UID
+		}
 		if o.LocalPlacement != nil {
 			if p.Placement != nil || !s.RetainsLocalClaim() || o.Task.Node != o.LocalPlacement.Node || !o.LocalPlacement.Valid() {
 				return p, errRequest
@@ -310,7 +325,7 @@ func (l *ledger) requestResult() (nativejob.Progress, error) {
 		p.Owners = append(p.Owners, owner)
 		delete(expected, o.Task.UID)
 	}
-	if len(expected) != 0 {
+	if len(expected) != 0 || s.Attached() != (p.AttachmentUID != "") {
 		return nativejob.Progress{}, errRequest
 	}
 	p.Status = desired

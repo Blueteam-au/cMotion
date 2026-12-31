@@ -48,7 +48,7 @@ func shared(v plan.VolumePlan) bool {
 // keep the old writer.
 func (j Object) checkStorage(ctx context.Context, k Client, progress Progress) error {
 	s := j.Spec
-	if s.RetainsLocalClaim() != (progress.Placement != nil) {
+	if s.RetainsLocalClaim() != (progress.Placement != nil) || s.Attached() != (progress.AttachmentUID != "") {
 		return errOwner
 	}
 	for _, m := range s.Members {
@@ -84,7 +84,7 @@ func (j Object) checkStorage(ctx context.Context, k Client, progress Progress) e
 			}
 			continue
 		}
-		// The NFS profile uses one stationary StatefulSet ordinal.
+		// Both CSI profiles preserve the claim and StatefulSet ordinal.
 		r, err := plan.Inspect(ctx, k, plan.Options{Namespace: Namespace, Resource: "pod/" + m.Name, To: standby.Name, AuditVolumes: true})
 		if err != nil || len(r.Pods) != 1 || r.Subject.UID != uid || r.Destination.UID != standby.UID {
 			return errOwner
@@ -94,7 +94,15 @@ func (j Object) checkStorage(ctx context.Context, k Client, progress Progress) e
 			return errOwner
 		}
 		v := pod.Volumes[0]
-		if !shared(v) || v.Claim.UID != claim || v.Volume.UID != volume {
+		if v.Claim.UID != claim || v.Volume.UID != volume {
+			return errOwner
+		}
+		if m.Disk != (DiskScope{}) {
+			got, ok := attachedDisk(v, active.Name, standby.Name)
+			if !ok || !m.Disk.matches(got, progress.AttachmentUID, progress.Status.Verified) {
+				return errOwner
+			}
+		} else if !shared(v) {
 			return errOwner
 		}
 	}

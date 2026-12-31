@@ -108,17 +108,21 @@ func project(r plan.Report, ns, rc string, options VolumeOptions, replica *[2]pl
 				return empty, errScope
 			}
 			v := p.Volumes[0]
-			if !v.AliasesAudited || len(v.Aliases)+len(v.Attachments)+len(v.OtherConsumers) > 0 ||
-				!v.ClaimState.Settled() || v.PathAudit == nil || v.PathAudit.Unresolved != 0 || len(v.PathAudit.InlinePods) > 0 {
+			if !v.AliasesAudited || len(v.Aliases)+len(v.OtherConsumers) > 0 || !v.ClaimState.Settled() {
 				return empty, errScope
 			}
 			switch owner.Kind {
 			case "StatefulSet":
 				if !shared(v) {
-					return empty, errScope
+					disk, ok := attachedDisk(v, from.Name, s.Destination.Name)
+					if !ok {
+						return empty, errScope
+					}
+					m.Disk = disk
 				}
 			case "Pod":
-				if replica == nil || v.Strategy != "local-replication" || !slices.Equal(v.Blockers, []string{plan.LocalFence}) ||
+				if len(v.Attachments) > 0 || v.PathAudit == nil || v.PathAudit.Unresolved != 0 || len(v.PathAudit.InlinePods) > 0 ||
+					replica == nil || v.Strategy != "local-replication" || !slices.Equal(v.Blockers, []string{plan.LocalFence}) ||
 					replica[0].Claim != v.Claim || replica[0].Volume != v.Volume || replica[0].ClaimState == nil ||
 					*replica[0].ClaimState != *v.ClaimState {
 					return empty, errScope

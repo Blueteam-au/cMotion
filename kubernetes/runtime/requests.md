@@ -55,8 +55,23 @@ kubectl describe nativemigration "$name" -n motion-runtime
 
 * `--native-lab --dry-run` prints the exact proposed scope and creates nothing. The ordinary `--dry-run` without `--native-lab` continues to produce a diagnostic plan.
 * `--wait=false` prints the newly created object. Its successful exit only confirms submission. Default waiting requires a terminal API result and succeeds only on verified `Committed`. A refused or rolled-back request exits nonzero. `--timeout` stops the wait and leaves the coordinator in charge of active work.
-* Use `--include-volumes` only when the selected member or batch includes storage. The two qualified storage layouts are one retained local PV and PVC per worker for a standalone Pod, or one backend-fenced NFS CSI claim for a single StatefulSet ordinal. Local replication requires the source and destination claim and volume UIDs, disjoint node affinity, empty standby, a complete mount audit and the verified final delta. NFS requires the same claim and volume, driver and node observations and exclusive backend access. Temporary storage access is controlled by the storage protocol regardless of the request.
+* Use `--include-volumes` only when the selected member or batch includes storage. A standalone Pod can use retained local storage. A single StatefulSet ordinal can use a backend-fenced NFS CSI claim or the staged guest disk described below. Local replication requires the source and destination claim and volume UIDs, disjoint node affinity, empty standby, a complete mount audit and the verified final delta. NFS requires the same claim and volume, driver and node observations and exclusive backend access. Temporary storage access is controlled by the storage protocol regardless of the request.
 * Every status result includes the source and replacement Pod UIDs for each confirmed move and whole milliseconds rounded up. An evacuation reports `evacuationClear` only after the final cordoned inventory. It never authorizes worker termination. Private execution identifiers, checksums and credentials stay out of the CRD.
+
+### Move an attached StatefulSet disk
+
+The [independent-kernel experiment](csi.md#staging-and-release-in-the-vm-lab) can also use the request API. Use matching checkouts and a new output directory on an ARM64 host. The runner installs the CRD and two short-lived roles on its own private loopback cluster. Only the coordinator and test supervisor have the corresponding permissions. The submitter cannot report a result.
+
+```sh
+CMOTION_SRC="$PWD" GUEST_MEMORY_MIB=1536 ATTACH=1 AUDIT_MOUNTS=1 AUDIT_CSI=1 \
+  CSI_STAGE=1 ACCESS_MODE=ReadWriteOnce LOCAL_API=1 DIRECT_CRI=1 AUDIT_OCI=1 \
+  AUDIT_ROUTES=1 RESTORE_CRASH=1 NODE_RUNTIME=1 NATIVE_REQUESTS=1 \
+  ../cMotion-testing/tests/runtime/vm.sh /tmp/cmotion-guest-request
+```
+
+For an attached member, `spec.members[].disk` carries the driver UID, initial VolumeAttachment UID, both CSINode UIDs and the filesystem access mode. The API intent also binds the original claim and volume UIDs. These identifiers are checked again against the active writer, published disk, kernel mount observations and provider registrations. Only the isolated staged `vdisk.cmotion.test` volume qualifies. Both ReadWriteOnce and ReadWriteOncePod require independent exclusive ownership. An unknown driver, unnamed or unhealthy attachment, registration change, alias or extra consumer blocks the request.
+
+After the handoff, the reporter reads the live API again. It checks the exact new VolumeAttachment UID recorded by the storage journal, reversed worker roles, both registrations, unchanged driver, mode, claim and PV, and the running controller-owned task. A rollback requires the original attachment. The evacuation retains one pinned registrar DaemonSet Pod and requires all application tasks, their sandboxes, publications and stages to leave the source. Clearing this worker still requires a late route and API inventory check. The test does not issue a drain, power operation or forced detach. Never use a production storage endpoint for the fixture.
 
 ### Keep the binding of a local claim
 

@@ -45,12 +45,13 @@ type Subject struct {
 
 type Member struct {
 	Ref
-	RetainedClaimVersion  string `json:"retainedClaimVersion,omitempty"`
-	RetainedVolumeVersion string `json:"retainedVolumeVersion,omitempty"`
-	ClaimUID              string `json:"claimUID,omitempty"`
-	VolumeUID             string `json:"volumeUID,omitempty"`
-	TargetClaimUID        string `json:"targetClaimUID,omitempty"`
-	TargetVolumeUID       string `json:"targetVolumeUID,omitempty"`
+	Disk                  DiskScope `json:"disk,omitzero"`
+	RetainedClaimVersion  string    `json:"retainedClaimVersion,omitempty"`
+	RetainedVolumeVersion string    `json:"retainedVolumeVersion,omitempty"`
+	ClaimUID              string    `json:"claimUID,omitempty"`
+	VolumeUID             string    `json:"volumeUID,omitempty"`
+	TargetClaimUID        string    `json:"targetClaimUID,omitempty"`
+	TargetVolumeUID       string    `json:"targetVolumeUID,omitempty"`
 }
 
 type Spec struct {
@@ -165,6 +166,9 @@ func (s Spec) Valid() bool {
 		}
 		seen[p.UID] = true
 		last = p.Name
+		if p.Disk != (DiskScope{}) && !p.validDisk(seen) {
+			return false
+		}
 		if p.RetainedClaimVersion != "" || p.RetainedVolumeVersion != "" {
 			if !versionKey.MatchString(p.RetainedClaimVersion) || !versionKey.MatchString(p.RetainedVolumeVersion) ||
 				p.ClaimUID == "" || p.TargetClaimUID != "" || p.TargetVolumeUID != "" {
