@@ -123,6 +123,14 @@ func run(args []string) error {
 	if len(args) == 1 && args[0] == "cmotion-check-tools" {
 		return restoreTools()
 	}
+	if len(args) == 5 && args[0] == "cmotion-restore-status" {
+		proof := release{UID: args[1], ID: args[2], Tx: args[3], Digest: args[4]}
+		obs, err := proof.inspectChoice(state)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(obs)
+	}
 	if len(args) == 6 && args[0] == "cmotion-restore-choice" {
 		proof := release{UID: args[1], ID: args[2], Tx: args[3], Digest: args[4]}
 		result, err := proof.choose(state, args[5])

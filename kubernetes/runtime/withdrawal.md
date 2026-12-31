@@ -2,6 +2,8 @@
 
 This experiment gives a frozen, storage-free standalone Pod one more safe path back to service after controller loss. It applies only to the [external HTTP profile](execution.md#http-service-with-no-in-container-tools) with a single process, `restartPolicy: Never`, a verified replacement reservation, the layout audit, direct CRI observations and a readiness gate. It does not apply to a source already evicted or to a volume handoff.
 
+For a Pod that uses the default restart policy, see [preparation before eviction](#prepare-an-existing-pod-with-the-default-restart-policy). Recovery depends on whether kubelet can still resume the original UID.
+
 ## Who decides whether restore can start
 
 The kubelet requests a real destination sandbox and container through containerd. The shim is blocked in OCI create. In [containerd 2.1.4](https://github.com/containerd/containerd/blob/v2.1.4/internal/cri/server/container_start.go#L238-L250) the CRI service updates the start timestamp after starting the task. A Created observation can therefore lag the actual runtime. An absent reply or an unready Pod cannot prove that a task never ran.
@@ -41,3 +43,23 @@ Two Docker Desktop K3s workers shared one Linux kernel. Two complete runs covere
 These are overlapping intervals. The six committed HTTP moves took a median 12,749.2 ms each with a median hold of 4,087.75 ms and a range of 3,970.3–4,934.0 ms. Their largest client gap was 4,933.670 ms and worst latency 4,913.429 ms. Median combined worker CPU was 0.498 cores and median worker memory change 86,024,192 bytes. The initial, delta and final checkpoint frames totalled 12,039,880, 2,318,855 and 2,844,615 bytes. The median final to initial unframed ratio was 0.4266. The application used no persistent disk.
 
 Across all workloads the two runs yielded 24 committed moves, eight deliberate rollbacks, 59,761 verified writes, 18 controller deaths and two receiver deaths. No integrity failure or dial retry was detected. No hold or client gap reached the one-second goal. Use the `2026-12-30-local-native-guard` CSV pair in cMotion-testing. An earlier pilot is excluded. Its bundled reporter rejected a hold interval, and the pilot predated the second rollback interruption and active destination check.
+
+## Prepare an existing Pod with the default restart policy
+
+A separate profile combines the [live HTTP template](admission.md#prepare-the-actual-standalone-pod) and [whole-UID retirement](retirement.md#restartable-standalone-migration). The original Pod omits `restartPolicy`. [Kubernetes defaults it to Always](https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/#restart-policy). Killing just the old process would allow kubelet to start a different writer. The instrumented driver therefore prepares a complete waiting replacement before requesting [API eviction](https://kubernetes.io/docs/concepts/scheduling-eviction/api-eviction/). An accepted request alone cannot prove retirement.
+
+1. Match the actual Pod spec, admitted manifest, layout, OCI records, CRI identities, Service and application witness. Keep the new UID behind a readiness gate. The runtime ticket covers only the expected reservation.
+2. After the initial, delta and final transfers, place the sealed checkpoint in that worker's private directory. While the original is still frozen, `cmotion-restore-status` [checks the claimed ticket and rehashes the checkpoint](../cmd/cmotion-runc/choice.go). It cannot create a permit. Bind its pending observation to the exact transaction, UIDs, sandbox, container ID, layout and final digest. Check again before eviction.
+3. The [controller journal](../cmd/cmotion-decision/choice.go) records an eviction with the original UID and resource version. Recheck the API, runtime task, sandbox, Pod cgroup and worker identity. Only after the entire original scope is retired can the journal enter `Restoring`.
+4. The surviving worker can have only one linked decision. Before any new grant, verify retirement again, require an unchanged Service, recheck the pending reservation and demand the same seal. A durable grant permits inspection of that one destination. A fresh Pod, a withdrawn decision or uncertainty about runtime state blocks progress.
+5. Wait for the container, verify the still-hidden endpoint, process layout, original in-memory identifier, descriptor offset, counter and hash chain. Open readiness and verify the Service and next write. The original selector stays in place. A clean shutdown after all moves must report the original task's exit and logs. A later kubelet restart attempt cannot reuse the consumed ticket.
+
+| Interrupted phase | Authorized recovery |
+| --- | --- |
+| Frozen with pending seal, or explicit EvictionDenied | Prove the original remains frozen. Obtain a winning withdrawal and prove complete retirement of the waiting destination before thaw |
+| RollingBack after withdrawal | Read the same withdrawal, recheck both scopes and resume the original writer |
+| Evicting without a verified answer | Stop with traffic held. Do not infer permission to thaw or force deletion |
+| Evicted | Complete retirement and verify the reserved destination |
+| Restoring after whole-UID retirement | Recheck the same worker seal and existing decision. A pending reservation can accept its first conditional grant. A granted reservation can only be inspected. There is no path back to the retired source |
+
+This profile covers one trusted lab writer and a single storage-free container. It excludes competing publishers, unobserved eviction responses, driver loss and worker reboot. A private tmpfs on a worker cannot survive machine loss. The test cannot provide ordinary automatic restarts after migration or a general migration endpoint for arbitrary workloads.

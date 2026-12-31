@@ -232,7 +232,7 @@ func (s state) next() []string {
 	case "ReleasedStorage":
 		return []string{"Reserved"}
 	case "Restoring":
-		if s.GuardedRestore {
+		if s.GuardedRestore && !s.restartable() {
 			return []string{"Commit", "RollingBack"}
 		}
 		return []string{"Commit"}
@@ -280,6 +280,12 @@ func (s state) recovery() (string, error) {
 	}
 	switch s.Phase {
 	case "Paused", "Frozen", "EvictionDenied":
+		if s.guardedRetirement() && s.Phase != "Paused" {
+			if s.PendingRestore == nil || s.PodEvicted || s.SourceRetired {
+				return "", errors.New("unconfirmed reversible restore")
+			}
+			return "withdraw-frozen", nil
+		}
 		return "rollback", nil
 	case "Evicted":
 		if s.Storage != "local" || s.localBaseline() {
@@ -305,6 +311,9 @@ func (s state) recovery() (string, error) {
 		}
 	case "Restoring":
 		if s.inspectable() {
+			if s.guardedRetirement() {
+				return "complete-retired-restore", nil
+			}
 			if s.GuardedRestore {
 				return "resolve-restore", nil
 			}

@@ -15,6 +15,16 @@ func waitingRestore(t *testing.T) state {
 
 func waitingFor(t *testing.T, http bool) state {
 	t.Helper()
+	s := frozenChoice(t, http, false)
+	transition(t, &s, "Restoring", nil)
+	if action, err := s.recovery(); err != nil || action != "resolve-restore" {
+		t.Fatal(action, err)
+	}
+	return s
+}
+
+func frozenChoice(t *testing.T, http, restart bool) state {
+	t.Helper()
 	s := importedPod()
 	s.Origin.Layout, s.SourceRuntime.Layout, s.LayoutAudited = tx, tx, true
 	s.GuardedRestore = true
@@ -27,7 +37,14 @@ func waitingFor(t *testing.T, http bool) state {
 		s, _ = templateFixture(t)
 		s.Phase, s.Rounds, s.SupervisedRelay = "Preparing", nil, true
 		i := s.SourceRuntime.CRI.Identity
-		s.LiveService = &serviceHandoff{Active: cristatus.PodScope{UID: i.UID, ID: i.ID, Sandbox: i.Sandbox, Endpoint: tx, RuntimeVersion: i.RuntimeVersion, State: "active"}}
+		active := cristatus.PodScope{UID: i.UID, ID: i.ID, Sandbox: i.Sandbox, Endpoint: tx, RuntimeVersion: i.RuntimeVersion, State: "active"}
+		if restart {
+			s.PodPreview.RestartPolicy, live.PodReservation.RestartPolicy = "Always", "Always"
+			s.ActivePod = &active
+			s.SupervisedRelay = false
+		} else {
+			s.LiveService = &serviceHandoff{Active: active}
+		}
 	}
 	if err := s.start(); err != nil {
 		t.Fatal(err)
@@ -50,7 +67,7 @@ func waitingFor(t *testing.T, http bool) state {
 	transition(t, &s, "Prepared", nil)
 	transition(t, &s, "Holding", func(n *state) {
 		n.Held = progress{Count: 12, Chain: strings.Repeat("f", 40)}
-		if http {
+		if http && !restart {
 			n.Held.ReleaseTx = n.Tx
 		}
 	})
@@ -64,11 +81,10 @@ func waitingFor(t *testing.T, http bool) state {
 	transition(t, &s, "Paused", func(n *state) { n.FrozenLayout = tx })
 	transition(t, &s, "Frozen", func(n *state) {
 		n.Rounds = append(n.Rounds, layer{Layer: "final", Digest: strings.Repeat("2", 64), Bytes: 4})
+		if restart {
+			n.PendingRestore = &restoregate.Observation{Claim: n.restoreClaim(), Digest: n.Rounds[2].Digest, Winner: "pending"}
+		}
 	})
-	transition(t, &s, "Restoring", nil)
-	if action, err := s.recovery(); err != nil || action != "resolve-restore" {
-		t.Fatal(action, err)
-	}
 	return s
 }
 
@@ -165,5 +181,95 @@ func TestGuardedCommit(t *testing.T) {
 	n.DestinationRuntime.CRI.Sandbox = tx
 	if s.advance(n) == nil {
 		t.Fatal("commit on another sandbox")
+	}
+}
+
+func TestGuardedDefaultPolicy(t *testing.T) {
+	frozen := frozenChoice(t, true, true)
+	if a, e := frozen.recovery(); e != nil || a != "withdraw-frozen" {
+		t.Fatal(a, e)
+	}
+	for _, alter := range []func(*state){
+		func(n *state) { n.Held.Count++ }, func(n *state) { n.Before.FD++ },
+		func(n *state) { n.Rounds = n.Rounds[:2] }, func(n *state) { n.Rounds[0].Digest = "missing" },
+		func(n *state) { n.Rounds[2].Bytes = 0 }, func(n *state) { n.Rounds[1].Layer = "final" },
+	} {
+		n := frozen
+		n.Rounds = append([]layer(nil), frozen.Rounds...)
+		alter(&n)
+		if _, err := n.recovery(); err == nil {
+			t.Fatal("unverified checkpoint or application evidence")
+		}
+	}
+	evict := frozen
+	transition(t, &evict, "Evicting", func(n *state) { id := n.PodPreview.Source; n.PodEviction = &id })
+	if _, e := evict.recovery(); e == nil {
+		t.Fatal("unknown eviction outcome")
+	}
+
+	denied := evict
+	transition(t, &denied, "EvictionDenied", nil)
+	for _, original := range []state{frozen, denied} {
+		withdrawal := original
+		withdrawal.Phase = "RollingBack"
+		if original.advance(withdrawal) == nil {
+			t.Fatal("missing withdrawal")
+		}
+		markChoice(&withdrawal, restoregate.Withdraw)
+		p := *withdrawal.WaitingPod
+		p.State = "retired"
+		withdrawal.WithdrawnPod = &p
+		if err := original.advance(withdrawal); err != nil {
+			t.Fatal(err)
+		}
+		if a, e := withdrawal.recovery(); e != nil || a != "verify-withdrawal" {
+			t.Fatal(a, e)
+		}
+	}
+	transition(t, &evict, "Evicted", func(n *state) { n.PodEvicted = true })
+	if a, e := evict.recovery(); e != nil || a != "complete-eviction" {
+		t.Fatal(a, e)
+	}
+	restoring := evict
+	transition(t, &restoring, "Restoring", func(n *state) {
+		p := *n.ActivePod
+		p.State = "retired"
+		n.RetiredPod = &p
+		n.SourceRetired = true
+	})
+	if a, e := restoring.recovery(); e != nil || a != "complete-retired-restore" {
+		t.Fatal(a, e)
+	}
+	for _, s := range []state{evict, restoring} {
+		back := s
+		back.Phase = "RollingBack"
+		markChoice(&back, restoregate.Withdraw)
+		p := *back.WaitingPod
+		p.State = "retired"
+		back.WithdrawnPod = &p
+		if s.advance(back) == nil {
+			t.Fatal("rollback after accepted eviction")
+		}
+	}
+	for _, alter := range []func(*state){
+		func(n *state) { n.PendingRestore = nil },
+		func(n *state) { n.PendingRestore.Digest = tx },
+		func(n *state) { n.PendingRestore.Winner = restoregate.Grant },
+		func(n *state) { n.PendingRestore.Claim.Sandbox = n.SourceRuntime.CRI.Sandbox },
+		func(n *state) { n.PendingRestore.Claim.Tx = dst.ID },
+		func(n *state) { n.PendingRestore.Claim.SourceUID = dst.UID },
+		func(n *state) { n.RetiredPod = nil },
+		func(n *state) { n.SourceRetired = false },
+		func(n *state) { n.PodEvicted = false },
+		func(n *state) { n.WaitingPod = nil },
+		func(n *state) { n.SupervisedRelay = true },
+	} {
+		n := restoring
+		record := *n.PendingRestore
+		n.PendingRestore = &record
+		alter(&n)
+		if _, e := n.recovery(); e == nil || evict.advance(n) == nil {
+			t.Fatal("unsafe forward recovery")
+		}
 	}
 }

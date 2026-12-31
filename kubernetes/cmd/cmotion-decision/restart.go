@@ -39,7 +39,7 @@ func (s state) validPodScope() bool {
 		s.Kind != "Pod" || s.SubjectUID != s.Source.UID || s.Storage != "none" || s.SupervisedRelay ||
 		s.Group != nil || s.DirectTCP || s.OriginalPolicy != nil || s.OriginalConfig != nil ||
 		s.RuntimeFirst || s.DirtyPages || s.StorageFenced || s.ServiceIsolation ||
-		!(s.Source.Container == "catalog" && s.Origin != (origin{}) || s.Source.Container == "memcached") {
+		!(s.Source.Container == "catalog" && s.Origin != (origin{}) || s.Source.Container == "memcached" || s.guardedRetirement()) {
 		return false
 	}
 	requested, accepted, retired := false, false, false

@@ -61,7 +61,7 @@ func (s state) validOrigin() bool {
 	} else if external != (s.Source.Container == "orders") {
 		return false
 	}
-	if external && (s.Kind != "Pod" || s.App != "solo" || s.restartPolicy() != "Never" ||
+	if external && (s.Kind != "Pod" || s.App != "solo" || s.restartPolicy() != "Never" && !s.guardedRetirement() ||
 		s.PodPreview == nil || !s.validReservation() || s.DirtyPages || o.ResidentBytes != 0 ||
 		o.Layout == "" || o.HTTP.Container != s.Source.Container || o.HTTP.Image != s.Source.Image ||
 		!ocistatus.Pinned(o.HTTP.Image) || o.HTTP.FD < 3) {

@@ -91,12 +91,11 @@ func decide(dir string, attempt restoregate.Decision) (restoregate.Decision, err
 	return winner, nil
 }
 
-// The request is addressed to a single already claimed reservation.
-// It cannot prepare a new sandbox or start any process. Withdraw is
-// conditional and always returns the actual winner, including a prior grant.
-func (r release) choose(base, action string) (restoregate.Decision, error) {
-	var zero restoregate.Decision
-	if !r.valid() || action != restoregate.Grant && action != restoregate.Withdraw {
+// All choice operations address an existing shim reservation. None can
+// create a new sandbox, ticket or process.
+func (r release) reservationClaim(base string) (restoregate.Claim, error) {
+	var zero restoregate.Claim
+	if !r.valid() {
 		return zero, errChoice
 	}
 	dir := filepath.Join(base, r.UID)
@@ -114,17 +113,56 @@ func (r release) choose(base, action string) (restoregate.Decision, error) {
 		t.SourceUID != claim.SourceUID || t.Layout != claim.Layout || checkClaimedLayout(dir, t) != nil {
 		return zero, errChoice
 	}
-	if action == restoregate.Grant {
-		seal, err := os.ReadFile(filepath.Join(dir, "digest"))
-		if err != nil || string(seal) != r.Digest || verifyCheckpoint(dir, false) != nil {
+	return claim, nil
+}
+
+func (r release) sealed(dir string) bool {
+	seal, err := os.ReadFile(filepath.Join(dir, "digest"))
+	return err == nil && string(seal) == r.Digest && verifyCheckpoint(dir, false) == nil
+}
+
+// Inspect the waiting reservation before giving up the original Pod.
+// A pending observation can become stale. The exclusive worker decision
+// remains authoritative, including after a lost acknowledgement.
+func (r release) inspectChoice(base string) (restoregate.Observation, error) {
+	var zero restoregate.Observation
+	claim, err := r.reservationClaim(base)
+	dir := filepath.Join(base, r.UID)
+	if err != nil || !absent(filepath.Join(dir, "cancel")) || !r.sealed(dir) {
+		return zero, errChoice
+	}
+	path := filepath.Join(dir, "choice.json")
+	result := restoregate.Observation{Claim: claim, Digest: r.Digest, Winner: "pending"}
+	if absent(path) {
+		if !absent(filepath.Join(dir, "started")) || !absent(path) {
 			return zero, errChoice
 		}
+		return result, nil
+	}
+	decision, err := readRecord[restoregate.Decision](path)
+	if err != nil || !decision.Matches(claim, r.Digest) ||
+		decision.Action == restoregate.Withdraw && !absent(filepath.Join(dir, "started")) {
+		return zero, errChoice
+	}
+	result.Winner = decision.Action
+	return result, nil
+}
+
+// Withdraw is conditional and always returns the actual winner, including
+// a prior grant. A grant must verify the exact frozen checkpoint.
+func (r release) choose(base, action string) (restoregate.Decision, error) {
+	var zero restoregate.Decision
+	claim, err := r.reservationClaim(base)
+	if err != nil || action != restoregate.Grant && action != restoregate.Withdraw {
+		return zero, errChoice
+	}
+	dir := filepath.Join(base, r.UID)
+	if action == restoregate.Grant && !r.sealed(dir) {
+		return zero, errChoice
 	}
 	return decide(dir, restoregate.Decision{Claim: claim, Digest: r.Digest, Action: action})
 }
 
-// Check both before invoking restore and immediately before allowing
-// CONT. A bare digest must never authorize a guarded restore.
 func checkChoice(dir string, c restoregate.Claim) error {
 	path := filepath.Join(dir, "claimed", "guard.json")
 	if c.Tx == "" && absent(path) && absent(filepath.Join(dir, "choice.json")) {

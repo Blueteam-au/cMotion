@@ -45,3 +45,16 @@ func (d Decision) Matches(c Claim, digest string) bool {
 	return c.Valid() && d.Claim == c && hash.MatchString(digest) && d.Digest == digest &&
 		(d.Action == Grant || d.Action == Withdraw)
 }
+
+// Observation is a read-only snapshot of an already sealed, private
+// reservation. It confers no authority to restore a process. Only the
+// durable Decision linked by the worker determines the winner.
+type Observation struct {
+	Claim  Claim  `json:"claim"`
+	Digest string `json:"digest"`
+	Winner string `json:"winner"`
+}
+
+func (o Observation) Pending(c Claim, digest string) bool {
+	return c.Valid() && o.Claim == c && hash.MatchString(digest) && o.Digest == digest && o.Winner == "pending"
+}

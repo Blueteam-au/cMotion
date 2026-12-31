@@ -140,3 +140,49 @@ func TestUnsealedGrant(t *testing.T) {
 		t.Fatal("withdrawal failed", err)
 	}
 }
+
+func TestInspectChoiceNeverReleasesAReservation(t *testing.T) {
+	for _, outcome := range []string{restoregate.Grant, restoregate.Withdraw} {
+		base, r, c := choiceFixture(t)
+		dir := filepath.Join(base, r.UID)
+		for range 2 {
+			obs, err := r.inspectChoice(base)
+			if err != nil || !obs.Pending(c, r.Digest) || !absent(filepath.Join(dir, "choice.json")) {
+				t.Fatalf("inspection changed the waiting reservation: %#v, %v", obs, err)
+			}
+			if err := checkChoice(dir, c); !os.IsNotExist(err) {
+				t.Fatal("inspection bypassed the worker choice", err)
+			}
+		}
+		decision, err := r.choose(base, outcome)
+		if err != nil {
+			t.Fatal(err)
+		}
+		obs, err := r.inspectChoice(base)
+		if err != nil || obs.Pending(c, r.Digest) || obs.Winner != decision.Action || obs.Digest != decision.Digest || obs.Claim != c {
+			t.Fatal("wrong decision readback", obs, err)
+		}
+	}
+}
+
+func TestInspectChoiceRefusesAmbiguousReservation(t *testing.T) {
+	for _, entry := range []string{"started", "cancel", "claimed/id", "claimed/layout", "claimed/guard.json", "ticket.json", "digest", "images", "choice.json"} {
+		t.Run(entry, func(t *testing.T) {
+			base, r, _ := choiceFixture(t)
+			dir := filepath.Join(base, r.UID)
+			if entry == "images" {
+				if err := os.Rename(filepath.Join(dir, entry), filepath.Join(dir, "stale")); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.WriteFile(filepath.Join(dir, entry), []byte("{}"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.inspectChoice(base); err == nil {
+				t.Fatal("accepted unverified worker state")
+			}
+			if entry != "choice.json" && !absent(filepath.Join(dir, "choice.json")) {
+				t.Fatal("installed a permit")
+			}
+		})
+	}
+}
