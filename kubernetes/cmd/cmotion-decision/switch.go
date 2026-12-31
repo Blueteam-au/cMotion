@@ -119,10 +119,8 @@ var errServiceAudit = errors.New("unverified phase, gated destination or source 
 func (l *ledger) auditService(tx string, in io.Reader, out io.Writer) error {
 	var s state
 	if !pipe(in) || !txID.MatchString(tx) || !l.Seen[tx] || l.Owners == nil || json.Unmarshal(l.Current, &s) != nil ||
-		s.Tx != tx || s.Namespace != l.Namespace || s.LiveService == nil || s.LiveTemplate == nil ||
-		!s.validGuard() || !s.validLayout() || !s.VerificationGated || s.SourceRetired || s.Before != s.After ||
-		!s.residentMatches(s.Before) || !s.taskCRI(s.Destination, s.DestinationRuntime, true) ||
-		s.Destination.Node != s.Target || s.Destination.Name != s.Candidate.Name {
+		s.Tx != tx || s.Namespace != l.Namespace || s.LiveTemplate == nil ||
+		!s.validGuard() || !s.validLayout() {
 		return errServiceAudit
 	}
 	var input struct {
@@ -133,6 +131,14 @@ func (l *ledger) auditService(tx string, in io.Reader, out io.Writer) error {
 	const max = 8 << 20
 	raw, err := io.ReadAll(io.LimitReader(in, max+1))
 	if err != nil || len(raw) > max || json.Unmarshal(raw, &input) != nil {
+		return errServiceAudit
+	}
+	if s.ReservationRoutes != nil {
+		return s.auditReservation(input.Stage, input.View, input.Stopped, out)
+	}
+	if s.LiveService == nil || !s.VerificationGated || s.SourceRetired || s.Before != s.After ||
+		!s.residentMatches(s.Before) || !s.taskCRI(s.Destination, s.DestinationRuntime, true) ||
+		s.Destination.Node != s.Target || s.Destination.Name != s.Candidate.Name {
 		return errServiceAudit
 	}
 	if input.Stage == plan.Retired {

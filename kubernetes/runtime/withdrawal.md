@@ -63,3 +63,20 @@ A separate profile combines the [live HTTP template](admission.md#prepare-the-ac
 | Restoring after whole-UID retirement | Recheck the same worker seal and existing decision. A pending reservation can accept its first conditional grant. A granted reservation can only be inspected. There is no path back to the retired source |
 
 This profile covers one trusted lab writer and a single storage-free container. It excludes competing publishers, unobserved eviction responses, driver loss and worker reboot. A private tmpfs on a worker cannot survive machine loss. The test cannot provide ordinary automatic restarts after migration or a general migration endpoint for arbitrary workloads.
+
+### Verify the waiting address and unchanged Service
+
+A container waiting in OCI create can already have a routable sandbox while the API shows a Pending Pod with no address. The [CRI v1 sandbox status](https://github.com/kubernetes/kubernetes/blob/v1.34.1/staging/src/k8s.io/cri-api/pkg/apis/runtime/v1/api.proto#L522-L568) includes its network and runtime handler. The [worker helper](../cri/waiting.go) reads that status twice around the waiting check on the same connection. It requires the same single IPv4 address, namespace, name, UID, sandbox, container, zero attempts and `cmotion` handler. It records no running PID for a Created container.
+
+The [route verifier](../internal/plan/reservation_routes.go) consumes complete Pod, Service and EndpointSlice lists for the namespace. It rejects another Service matching either label set, an unrelated slice referencing either UID or IP, a third selectable Pod and changes to the original Service UID, version, selector or configuration. It rejects [publication of non-ready addresses](https://kubernetes.io/docs/concepts/services-networking/endpoint-slices/#conditions). The original selector stays unchanged.
+
+| Observation | Required view |
+| --- | --- |
+| Before freezing and again before eviction | Only the original serves. The replacement is Pending with its gate closed |
+| After retirement and again before a new grant | Original UID gone. No Ready endpoint. Same waiting sandbox and address |
+| After process verification and before opening readiness | Original still absent. One running replacement at the pinned address with the readiness gate closed |
+| After opening readiness | Only the verified replacement serves on the original Service |
+
+The [journal](../cmd/cmotion-decision/reservation_routes.go) accepts receipts in order. Once the audit is active, neither recovery nor the next move can drop it. An inconclusive read allows another observation only. Never grant, thaw or mark continuity from a timeout. A failed audit after eviction requires forward recovery with the same evidence or operator inspection.
+
+These reads are point-in-time observations across separate API objects. They do not prevent concurrent changes, police direct Pod traffic or attest to kube-proxy propagation. The experiment assumes exclusive control of the disposable namespace, trusted nodes, one writer and a client that confirms the first post-handoff write.

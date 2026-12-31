@@ -116,6 +116,8 @@ The [existing controller and PVC experiment](controller-import.md) tracks a defa
 
 A [guarded restore](withdrawal.md) tests controller failure on both sides of permission to start a replacement. Only a worker-confirmed withdrawal and complete destination retirement permit a rollback after staging in this profile.
 
+On the default `Always` path, [check the reserved address before eviction](withdrawal.md#verify-the-waiting-address-and-unchanged-service). This requires one IPv4 address and the same ClusterIP Service throughout. A second selector matching the pending Pod blocks the move.
+
 For a single-process container on Linux, [`cmotion-cri inspect --audit-execution`](execution.md) also samples the init process twice. `compare-execution` checks a new task against that private source record. A matching process layout still needs application and ownership verification.
 
 Add `--audit-oci` on both clients for a [stored OCI configuration audit](oci.md) of a running source. This compares the actual image request, cgroup driver, sandbox namespace layout, effective primary account and volume bindings without exporting the spec.

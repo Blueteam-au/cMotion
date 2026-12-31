@@ -154,7 +154,10 @@ type containerStatus struct {
 	Name, ContainerID, ImageID string
 	Ready                      bool
 	RestartCount               int
-	State                      struct{ Running *struct{ StartedAt string } }
+	State                      struct {
+		Running             *struct{ StartedAt string }
+		Waiting, Terminated *struct{}
+	}
 }
 type pod struct {
 	Metadata meta

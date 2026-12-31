@@ -25,6 +25,7 @@ import (
 )
 
 type owner struct {
+	ReservationAudit                 bool                    `json:",omitempty"`
 	LocalPlacement                   *localproof.Placement   `json:",omitempty"`
 	ClaimState                       *plan.ClaimState        `json:",omitempty"`
 	CatalogDigest                    string                  `json:",omitempty"`
@@ -72,7 +73,7 @@ func pin(old, next json.RawMessage) error {
 	}
 	for k, v := range a {
 		switch k {
-		case "group", "mountChecks", "nodeStats", "controllerChecks", "liveService":
+		case "group", "mountChecks", "nodeStats", "controllerChecks", "liveService", "reservationRoutes":
 			if err := pin(v, b[k]); err != nil {
 				return err
 			}
@@ -131,7 +132,7 @@ func (l *ledger) record(next json.RawMessage) error {
 		if !exists && n.Origin != (origin{}) && n.Origin.UID != n.Source.UID {
 			return errors.New("missing pre-existing Pod owner")
 		}
-		if exists && (!sameClaim(n.Storage, previous.ClaimState, n.ClaimState) || previous.RestartPolicy != n.restartPolicy() || !previous.retainsReservation(n) || previous.Origin != n.Origin || !reflect.DeepEqual(l.currentRoutes(n.App, previous), n.sourceBinding()) ||
+		if exists && (previous.ReservationAudit != (n.ReservationRoutes != nil) || !sameClaim(n.Storage, previous.ClaimState, n.ClaimState) || previous.RestartPolicy != n.restartPolicy() || !previous.retainsReservation(n) || previous.Origin != n.Origin || !reflect.DeepEqual(l.currentRoutes(n.App, previous), n.sourceBinding()) ||
 			previous.LocalRoot != n.LocalRoot || !reflect.DeepEqual(previous.LocalBindings, n.localBindings()) ||
 			previous.Task != n.Source || previous.SystemdCgroup != n.SourceRuntime.SystemdCgroup || previous.CRI != n.SourceRuntime.CRI.Identity || previous.Service != n.Service || previous.Kind != n.Kind ||
 			!reflect.DeepEqual(previous.MountScope, n.MountScope) || !reflect.DeepEqual(previous.Config, n.OriginalConfig) ||
@@ -189,7 +190,7 @@ func (l *ledger) record(next json.RawMessage) error {
 		if postexit.Enabled && n.Phase == "Committed" && n.restartPolicy() == "Always" && n.Source.Container == "catalog" && n.SourceRetired {
 			catalogDigest = n.Profile.Digest
 		}
-		l.Owners[n.App] = owner{LocalPlacement: n.committedPlacement(), ClaimState: n.ClaimState, CatalogDigest: catalogDigest, RestartPolicy: n.restartPolicy(), PodRuntimeClass: n.reservationClass(), Origin: n.Origin, LocalRoot: localRoot, LocalBindings: n.localBindings(), MountScope: n.MountScope, Routes: n.sourceBinding(), SystemdCgroup: n.SourceRuntime.SystemdCgroup, CRI: identity, Task: current, Service: n.Service, Control: n.Control, Pool: n.pool(), Kind: n.Kind, SubjectUID: n.SubjectUID,
+		l.Owners[n.App] = owner{ReservationAudit: n.ReservationRoutes != nil, LocalPlacement: n.committedPlacement(), ClaimState: n.ClaimState, CatalogDigest: catalogDigest, RestartPolicy: n.restartPolicy(), PodRuntimeClass: n.reservationClass(), Origin: n.Origin, LocalRoot: localRoot, LocalBindings: n.localBindings(), MountScope: n.MountScope, Routes: n.sourceBinding(), SystemdCgroup: n.SourceRuntime.SystemdCgroup, CRI: identity, Task: current, Service: n.Service, Control: n.Control, Pool: n.pool(), Kind: n.Kind, SubjectUID: n.SubjectUID,
 			Storage: n.Storage, RunID: n.Before.RunID, Writes: n.Resumed.Count, Publication: publication, Share: share,
 			Session: n.Before.Session, SessionService: n.SessionService, Group: n.groupOwner(), Policy: n.OriginalPolicy, Placement: n.OriginalPlacement,
 			Tree: n.SourceRuntime.Tree, Config: n.OriginalConfig}

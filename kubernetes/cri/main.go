@@ -23,15 +23,15 @@ import (
 const (
 	containerdSocket = "/run/containerd/containerd.sock"
 	k3sSocket        = "/run/k3s/containerd/containerd.sock"
-	usage            = "usage: cmotion-cri inspect --pod-uid UID --container-id ID [--socket /run/containerd/containerd.sock|/run/k3s/containerd/containerd.sock] [--wait-start] [--audit-oci] [--audit-execution]\n       cmotion-cri compare-execution --pod-uid UID --container-id ID --source-uid UID --source-container-id ID [--source-local-pv NAME --target-local-pv NAME] [--socket PATH] < source.json\n       cmotion-cri retirement --state active|retired --pod-uid UID --container-id ID --sandbox-id ID [--socket PATH]\n       cmotion-cri inventory --node NAME --node-uid UID [--socket PATH]"
+	usage            = "usage: cmotion-cri inspect --pod-uid UID --container-id ID [--socket /run/containerd/containerd.sock|/run/k3s/containerd/containerd.sock] [--wait-start] [--audit-oci] [--audit-execution]\n       cmotion-cri compare-execution --pod-uid UID --container-id ID --source-uid UID --source-container-id ID [--source-local-pv NAME --target-local-pv NAME] [--socket PATH] < source.json\n       cmotion-cri retirement --state active|waiting|retired [--include-network] --pod-uid UID --container-id ID --sandbox-id ID [--socket PATH]\n       cmotion-cri inventory --node NAME --node-uid UID [--socket PATH]"
 )
 
 type request struct {
-	local                           localRetarget
-	node, nodeUID                   string
-	sourceUID, sourceID             string
-	socket, uid, id, sandbox, state string
-	wait, auditOCI, auditExecution  bool
+	local                                   localRetarget
+	node, nodeUID                           string
+	sourceUID, sourceID                     string
+	socket, uid, id, sandbox, state         string
+	wait, auditOCI, auditExecution, network bool
 }
 
 func parse(args []string) (request, error) {
@@ -62,6 +62,7 @@ func parse(args []string) (request, error) {
 		f.StringVar(&r.sourceID, "source-container-id", "", "original containerd ID")
 		r.auditExecution = true
 	case "retirement":
+		f.BoolVar(&r.network, "include-network", false, "also verify the waiting sandbox address")
 		f.StringVar(&r.sandbox, "sandbox-id", "", "complete Pod sandbox ID")
 		f.StringVar(&r.state, "state", "", "active, waiting or retired")
 	default:
@@ -99,7 +100,7 @@ func parse(args []string) (request, error) {
 			return request{}, errors.New(usage)
 		}
 	}
-	if args[0] == "retirement" && (!cristatus.Target(r.uid, r.sandbox) || r.id == r.sandbox || r.state != "active" && r.state != "retired" && r.state != "waiting") {
+	if args[0] == "retirement" && (r.network && r.state != "waiting" || !cristatus.Target(r.uid, r.sandbox) || r.id == r.sandbox || r.state != "active" && r.state != "retired" && r.state != "waiting") {
 		return request{}, errors.New(usage)
 	}
 	return r, nil
@@ -135,6 +136,13 @@ func run(args []string, in io.Reader, out io.Writer) error {
 			return err
 		}
 		return json.NewEncoder(out).Encode(inventory)
+	}
+	if r.network {
+		address, err := r.waitingNetwork(ctx, c, localScope)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(out).Encode(address)
 	}
 	if r.state != "" {
 		scope, err := r.retirement(ctx, c, localScope)

@@ -55,7 +55,7 @@ The first complete Docker Desktop ARM64 round trip included four restartable sta
 
 After all moves and final client checks, the test asks the restored catalog to exit. It verifies the original task's exact CRI start and finish times, exit status and logs. Kubelet retries an `Always` Pod. The restore-only handler must refuse to reuse its ticket, leaving the Pod unready with no running task. This default cannot supply ordinary automatic post-exit restarts. An earlier attempt completed eight journals but waited for Pod phase `Succeeded`, which is inappropriate for `Always`. It failed the exit check and is excluded from results.
 
-The [guarded HTTP experiment](withdrawal.md#prepare-an-existing-pod-with-the-default-restart-policy) extends this protocol to an admitted live Pod template with a defaulted restart policy. It includes a pre-eviction rollback and recovery of the first worker grant after retirement.
+The [guarded HTTP experiment](withdrawal.md#prepare-an-existing-pod-with-the-default-restart-policy) extends this protocol to an admitted live Pod template with a defaulted restart policy. It includes a pre-eviction rollback and recovery of the first worker grant after retirement. The driver [checks the waiting IP and endpoint membership](withdrawal.md#verify-the-waiting-address-and-unchanged-service) before it authorizes eviction, restore or publication.
 
 ## Surviving a coordinator crash at eviction
 

@@ -65,10 +65,10 @@ type routeView struct {
 	Slices   resourceList[endpointSlice]
 }
 
-func (p *pod) handoffTarget(expected RouteTarget, readyExpected, destination bool) bool {
+func (p *pod) handoffTarget(expected RouteTarget, readyExpected, destination bool, policy string) bool {
 	r, m, s := expected.Identity, p.Metadata, p.Status
 	if !p.runningContainer(r, expected.QoS) || len(m.OwnerReferences) != 0 || len(m.Finalizers) != 0 ||
-		p.Spec.NodeName != expected.Node || p.Spec.RestartPolicy != "Never" || p.Spec.HostNetwork || p.Spec.HostIPC || p.Spec.HostPID ||
+		p.Spec.NodeName != expected.Node || p.Spec.RestartPolicy != policy || p.Spec.HostNetwork || p.Spec.HostIPC || p.Spec.HostPID ||
 		len(p.Spec.Volumes) != 0 || len(p.Spec.SchedulingGates) != 0 {
 		return false
 	}
@@ -92,16 +92,22 @@ func (p *pod) handoffTarget(expected RouteTarget, readyExpected, destination boo
 		(states["Ready"] == "True" && readyExpected || states["Ready"] == "False" && !readyExpected)
 }
 
-func (h Handoff) valid() bool {
-	a, b, r := h.Source.Identity, h.Destination.Identity, h.Primary
-	return a.Valid() && b.Valid() && a.Attempt == 0 && b.Attempt == 0 && a.SandboxAttempt == 0 && b.SandboxAttempt == 0 &&
-		a.Namespace == b.Namespace && a.Namespace == r.Service.Namespace && a.UID != b.UID && a.ID != b.ID &&
-		a.Name != b.Name && a.Image == b.Image && a.Container == b.Container && a.IP != b.IP && a.Sandbox != b.Sandbox &&
+func (h Handoff) validSource() bool {
+	a, r := h.Source.Identity, h.Primary
+	return a.Valid() && a.Attempt == 0 && a.SandboxAttempt == 0 && a.Namespace == r.Service.Namespace &&
 		h.Source.QoS != "" && h.Source.QoS == h.Destination.QoS && h.Source.Node != "" && h.Destination.Node != "" && h.Source.Node != h.Destination.Node &&
-		(a.Handler == "" || a.Handler == "cmotion") && b.Handler == "cmotion" && replacement.CandidateName(b.Name) &&
+		(a.Handler == "" || a.Handler == "cmotion") &&
 		h.SelectorTerms > 0 && r.Service.Kind == "Service" && r.Service.Version != "" && r.Service.UID != "" &&
 		!r.Headless && slices.Equal(r.Families, []string{"IPv4"}) && r.ReadyPods == 1 && r.SelectedPods == 1 &&
 		r.Slices > 0 && len(r.Blockers) == 0 && r.Membership == Membership(a.UID)
+}
+
+func (h Handoff) valid() bool {
+	a, b := h.Source.Identity, h.Destination.Identity
+	return h.validSource() && b.Valid() && b.Attempt == 0 && b.SandboxAttempt == 0 &&
+		a.Namespace == b.Namespace && a.UID != b.UID && a.ID != b.ID && a.Name != b.Name &&
+		a.Image == b.Image && a.Container == b.Container && a.IP != b.IP && a.Sandbox != b.Sandbox &&
+		b.Handler == "cmotion" && replacement.CandidateName(b.Name)
 }
 
 func (h Handoff) readService(v *routeView, stage string) (*service, map[string]string, bool) {
@@ -138,6 +144,7 @@ func (h Handoff) readService(v *routeView, stage string) (*service, map[string]s
 
 func (h Handoff) readPods(v *routeView, base map[string]string, stage string) (*pod, *pod, bool) {
 	a, b := h.Source.Identity, h.Destination.Identity
+	step := membershipAt(stage)
 	var src, dst *pod
 	match := &selector{MatchLabels: base}
 	for i := range v.Pods.Items {
@@ -149,12 +156,19 @@ func (h Handoff) readPods(v *routeView, base map[string]string, stage string) (*
 		val, routed := m.Labels[replacement.Route]
 		switch m.UID {
 		case a.UID:
-			if src != nil || stage == Retired || routed || !matches(match, m.Labels) || !p.handoffTarget(h.Source, true, false) {
+			if src != nil || !step.source || routed || !matches(match, m.Labels) || !p.handoffTarget(h.Source, true, false, step.policy) {
 				return nil, nil, false
 			}
 			src = p
 		case b.UID:
-			if dst != nil || val != b.Name || !matches(match, m.Labels) || !p.handoffTarget(h.Destination, stage == Serving || stage == Retired, true) {
+			if dst != nil || val != b.Name || !matches(match, m.Labels) {
+				return nil, nil, false
+			}
+			if step.waiting {
+				if !h.waitingTarget(p) {
+					return nil, nil, false
+				}
+			} else if !p.handoffTarget(h.Destination, step.ready, true, step.policy) {
 				return nil, nil, false
 			}
 			dst = p
@@ -170,7 +184,7 @@ func (h Handoff) readPods(v *routeView, base map[string]string, stage string) (*
 			}
 		}
 	}
-	if dst == nil || (src == nil) != (stage == Retired) {
+	if dst == nil || (src != nil) != step.source {
 		return nil, nil, false
 	}
 	original := maps.Clone(dst.Metadata.Labels)
@@ -192,7 +206,8 @@ func (h Handoff) readPods(v *routeView, base map[string]string, stage string) (*
 
 func (h Handoff) checkEndpoints(v *routeView, s *service, src, dst *pod, stage string) bool {
 	a, b := h.Source.Identity, h.Destination.Identity
-	old, next := 0, 0
+	step := membershipAt(stage)
+	old, next, owned := 0, 0, 0
 	for i := range v.Slices.Items {
 		es := &v.Slices.Items[i]
 		if es.Metadata.Namespace != a.Namespace {
@@ -201,6 +216,9 @@ func (h Handoff) checkEndpoints(v *routeView, s *service, src, dst *pod, stage s
 		ours := es.Metadata.Labels[serviceLabel] == s.Metadata.Name
 		if ours && (!es.ownedBy(s) || es.AddressType != "IPv4") {
 			return false
+		}
+		if ours {
+			owned++
 		}
 		for _, e := range es.Endpoints {
 			uid := e.TargetRef.UID
@@ -215,12 +233,12 @@ func (h Handoff) checkEndpoints(v *routeView, s *service, src, dst *pod, stage s
 			}
 			switch uid {
 			case a.UID:
-				if stage != Select || e.Addresses[0] != a.IP || !e.agrees(src, s, es) {
+				if !step.originalEndpoint || e.Addresses[0] != a.IP || !e.agrees(src, s, es) {
 					return false
 				}
 				old++
 			case b.UID:
-				if e.Addresses[0] != b.IP || !e.matchesPod(dst, s, es, stage == Serving || stage == Retired) {
+				if e.Addresses[0] != b.IP || !e.matchesPod(dst, s, es, step.ready) {
 					return false
 				}
 				next++
@@ -229,7 +247,16 @@ func (h Handoff) checkEndpoints(v *routeView, s *service, src, dst *pod, stage s
 			}
 		}
 	}
-	return next == 1 && (stage == Select && old == 1 || stage != Select && old == 0)
+	if step.policy == "Always" && owned != h.Primary.Slices {
+		return false
+	}
+	if step.originalEndpoint && old != 1 || !step.originalEndpoint && old != 0 {
+		return false
+	}
+	if step.waiting && dst.Status.PodIP == "" {
+		return next == 0
+	}
+	return next == 1
 }
 
 // Inspect an unpaginated snapshot. A positive result describes only the

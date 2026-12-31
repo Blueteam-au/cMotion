@@ -79,6 +79,8 @@ The [local retirement experiment](local-native.md#why-controllers-take-longer) c
 
 The guarded standalone template experiment also [checks each selector change](routes.md#verify-each-service-selector-change-in-a-guarded-move). It compares the namespace against both tasks before selecting the candidate, opening its readiness gate, releasing writes and restoring the original selector after source retirement.
 
+For a Pod with a defaulted restart policy, the driver keeps the original selector. It [reads the address of the waiting sandbox](withdrawal.md#verify-the-waiting-address-and-unchanged-service) directly from containerd. The old Pod must be the only Ready endpoint before eviction. A period with no Ready endpoints is mandatory while the worker verifies retirement and restores the process. Only the verified replacement may become Ready.
+
 ### Using a dedicated Service to isolate a replacement
 
 The default protocol above uses a custom readiness gate. In a second standalone experiment the destination can attain normal kubelet readiness while its temporary labels keep it out of every [Service selector](https://kubernetes.io/docs/concepts/services-networking/service/) in the namespace. The original Pod and Service are untouched before commitment. A Ready condition by itself has no authority to release traffic.

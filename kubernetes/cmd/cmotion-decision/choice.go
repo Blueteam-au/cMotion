@@ -10,6 +10,7 @@ import (
 // A guarded restore is still reversible only until the worker grants it.
 // The worker must make that decision exclusively, even on a retry.
 type restoreControl struct {
+	ReservationRoutes        *reservationRoutes       `json:",omitempty"`
 	PendingRestore           *restoregate.Observation `json:",omitempty"`
 	LiveService              *serviceHandoff          `json:",omitempty"`
 	GuardedRestore           bool                     `json:",omitempty"`
@@ -65,7 +66,7 @@ func (s state) validGuard() bool {
 		return s.restoreControl == (restoreControl{})
 	}
 	if s.Kind != "Pod" || s.restartPolicy() != "Never" && !s.guardedRetirement() ||
-		!s.validServiceHandoff() || !s.validSeal() || !s.validReservation() || !s.validOrigin() ||
+		!s.validServiceHandoff() || !s.validReservationRoutes() || !s.validSeal() || !s.validReservation() || !s.validOrigin() ||
 		!s.DirectCRI || !s.LayoutAudited || s.Origin.Layout == "" || s.RuntimeFirst || s.DirectTCP || s.DirtyPages ||
 		s.Group != nil || s.Storage != "none" || s.ServiceIsolation || s.SupervisedRelay && s.LiveService == nil || s.OriginalPolicy != nil ||
 		s.OriginalConfig != nil || s.SourceRuntime.Tree.Count != 0 || !s.SourceRuntime.CRI.Identity.Valid() {
@@ -128,7 +129,7 @@ func (s state) validGuard() bool {
 }
 
 func (s state) keepsGuard(n state) bool {
-	if n.GuardedRestore != s.GuardedRestore || !n.validGuard() || !s.keepsServiceHandoff(n) {
+	if n.GuardedRestore != s.GuardedRestore || !n.validGuard() || !s.keepsServiceHandoff(n) || !s.keepsReservationRoutes(n) {
 		return false
 	}
 	if !s.GuardedRestore {
