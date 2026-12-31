@@ -10,12 +10,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"iter"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 )
 
 type Witness struct {
@@ -41,7 +41,10 @@ func Nonce() string {
 	rand.Read(b[:])
 	return hex.EncodeToString(b[:])
 }
-func Hash(data []byte) string { return fmt.Sprintf("%x", sha256.Sum256(data)) }
+func Hash(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
 
 type Route struct{ UID, Address, Key string }
 type Disk struct {
@@ -136,16 +139,28 @@ type Image struct {
 }
 
 const BlockSize = 16384
-const maxImage = 24 << 20
+
+// The initial, memory-only page stream can be larger than the stopped
+// checkpoint. Its JSON including base64 plus 4 KiB block references must
+// still fit the fixed 56 MiB frame. No disk or final image gets this limit.
+const (
+	MaxImage        = 24 << 20
+	MaxInitialPages = 64 << 20
+	// MaxBulkPages applies only to a dedicated first-pass stream on the
+	// disposable worker pair. Message and Image limits remain unchanged.
+	MaxBulkPages = 1536 << 20
+)
 
 var imageName = regexp.MustCompile(`^[a-zA-Z0-9_.-]+\.img$`)
 
 // Blocks splits an immutable capture into independently verifiable pieces.
 // Checkpoint images and mutable local volumes use the same block boundaries.
-func Blocks(data []byte) iter.Seq2[string, []byte] {
+func Blocks(data []byte) iter.Seq2[string, []byte] { return chunks(data, BlockSize) }
+
+func chunks(data []byte, size int) iter.Seq2[string, []byte] {
 	return func(yield func(string, []byte) bool) {
 		for len(data) > 0 {
-			n := min(BlockSize, len(data))
+			n := min(size, len(data))
 			part := data[:n:n]
 			if !yield(Hash(part), part) {
 				return
@@ -156,9 +171,44 @@ func Blocks(data []byte) iter.Seq2[string, []byte] {
 }
 
 func Capture(dir string, previous map[string][]byte) (*Image, map[string][]byte, int64, error) {
+	return capture(dir, previous, false, false, MaxImage)
+}
+
+// CapturePages keeps independently moving 4 KiB CRIU pages reusable when
+// a preceding page disappears or changes. It does not enable dirty tracking.
+func CapturePages(dir string, previous map[string][]byte) (*Image, map[string][]byte, int64, error) {
+	return capture(dir, previous, true, false, MaxImage)
+}
+
+// Index needs only the verified block keys and their contents, not a
+// second full-file manifest or a copy of the outgoing image.
+func Index(dir string, pages bool) (map[string][]byte, error) {
+	_, blocks, _, err := capture(dir, nil, pages, true, MaxImage)
+	return blocks, err
+}
+
+// CaptureInitialPages is restricted to the three CRIU memory pre-dump
+// files. The sender cannot supply a previous layer for the first round.
+func CaptureInitialPages(dir string, previous map[string][]byte) (*Image, map[string][]byte, int64, error) {
+	if previous != nil {
+		return nil, nil, 0, errors.New("unexpected parent of first pre-dump")
+	}
+	return capture(dir, nil, true, false, MaxInitialPages)
+}
+
+func IndexInitialPages(dir string) (map[string][]byte, error) {
+	_, blocks, _, err := capture(dir, nil, true, true, MaxInitialPages)
+	return blocks, err
+}
+
+func capture(dir string, previous map[string][]byte, pages, indexOnly bool, limit int64) (*Image, map[string][]byte, int64, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, nil, 0, err
+	}
+	if limit == MaxInitialPages && (len(entries) != 3 || entries[0].Name() != "inventory.img" ||
+		entries[1].Name() != "pagemap-1.img" || entries[2].Name() != "pages-1.img") {
+		return nil, nil, 0, errors.New("unexpected first pre-dump files")
 	}
 	im := &Image{Blocks: map[string][]byte{}}
 	next := map[string][]byte{}
@@ -168,7 +218,7 @@ func Capture(dir string, previous map[string][]byte) (*Image, map[string][]byte,
 			continue
 		}
 		info, err := e.Info()
-		if err != nil || !info.Mode().IsRegular() || info.Size() > maxImage-total {
+		if err != nil || !info.Mode().IsRegular() || info.Size() > limit-total {
 			return nil, nil, 0, errors.New("invalid or oversized CRIU file")
 		}
 		total += info.Size()
@@ -176,8 +226,18 @@ func Capture(dir string, previous map[string][]byte) (*Image, map[string][]byte,
 		if err != nil {
 			return nil, nil, 0, err
 		}
+		size := BlockSize
+		if pages && strings.HasPrefix(e.Name(), "pages-") {
+			size = 4096
+		}
+		if indexOnly {
+			for h, part := range chunks(b, size) {
+				next[h] = part
+			}
+			continue
+		}
 		f := File{Name: e.Name(), Digest: Hash(b)}
-		for h, part := range Blocks(b) {
+		for h, part := range chunks(b, size) {
 			f.Parts = append(f.Parts, h)
 			if previous[h] == nil && next[h] == nil {
 				im.Blocks[h] = part
@@ -191,13 +251,24 @@ func Capture(dir string, previous map[string][]byte) (*Image, map[string][]byte,
 }
 
 func (im *Image) Install(dir string, previous map[string][]byte) (map[string][]byte, error) {
-	return im.install(dir, previous, false)
+	return im.install(dir, previous, false, MaxImage)
 }
 
 // InstallPreDump accepts only the three memory images observed for one
 // process in a private PID namespace. It cannot install a restorable tree.
 // Full checkpoint consumers always require pstree.img through Install.
 func (im *Image) InstallPreDump(dir string, previous map[string][]byte) (map[string][]byte, error) {
+	return im.installMemory(dir, previous, MaxImage)
+}
+
+func (im *Image) InstallInitialPages(dir string, previous map[string][]byte) (map[string][]byte, error) {
+	if previous != nil {
+		return nil, errors.New("unexpected parent of first pre-dump")
+	}
+	return im.installMemory(dir, nil, MaxInitialPages)
+}
+
+func (im *Image) installMemory(dir string, previous map[string][]byte, limit int) (map[string][]byte, error) {
 	if im == nil || len(im.Files) != 3 {
 		return nil, errors.New("expected a single-process CRIU pre-dump")
 	}
@@ -208,10 +279,10 @@ func (im *Image) InstallPreDump(dir string, previous map[string][]byte) (map[str
 			return nil, errors.New("unexpected memory image")
 		}
 	}
-	return im.install(dir, previous, true)
+	return im.install(dir, previous, true, limit)
 }
 
-func (im *Image) install(dir string, previous map[string][]byte, memoryOnly bool) (map[string][]byte, error) {
+func (im *Image) install(dir string, previous map[string][]byte, memoryOnly bool, limit int) (map[string][]byte, error) {
 	if im == nil || len(im.Files) > 512 {
 		return nil, errors.New("invalid image")
 	}
@@ -223,14 +294,27 @@ func (im *Image) install(dir string, previous map[string][]byte, memoryOnly bool
 			return nil, errors.New("invalid CRIU filename")
 		}
 		seen[f.Name] = true
-		var data []byte
+		// Allocate for the verified lengths once. Repeated growth copies
+		// multi-megabyte page files several times while traffic is held.
+		length := 0
+		for _, key := range f.Parts {
+			size := len(im.Blocks[key])
+			if im.Blocks[key] == nil {
+				size = len(previous[key])
+			}
+			if size == 0 || size > BlockSize || size > limit-total-length {
+				return nil, errors.New("invalid CRIU block length")
+			}
+			length += size
+		}
+		data := make([]byte, 0, length)
 		for _, h := range f.Parts {
 			part := im.Blocks[h]
 			if part == nil {
 				part = previous[h]
 			}
 			total += len(part)
-			if len(part) == 0 || len(part) > BlockSize || total > maxImage || Hash(part) != h {
+			if len(part) == 0 || len(part) > BlockSize || total > limit || Hash(part) != h {
 				return nil, errors.New("invalid CRIU block")
 			}
 			next[h] = part

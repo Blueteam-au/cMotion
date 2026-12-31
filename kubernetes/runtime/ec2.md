@@ -4,6 +4,8 @@ On 30 December 2026 UTC, 22 complete trials on a disposable pair produced **216 
 
 The median application hold was **5,434.35 ms**. The fastest was 872.7 ms. Eight holds were below a second, six were strictly below 999 ms and none was below 500 ms. Only five moves had a maximum client acknowledgement gap below a second. The [earlier Docker and Compose results](../validation.md) included 82 commits and a final-build median of 987 ms. Keep those numbers, the [supervised lab](../native/validation.md) and the [local runtime series](validation.md) separate. Workload, controller, failure injection and traffic paths differ.
 
+See the [31 December standalone speed trials](speed.md) for 512 MiB and 1 GiB Redis measurements, smaller comparisons and the sources of tail latency. Those tests exclude storage and controller handoffs.
+
 ## Environment and acceptance criteria
 
 - Two dedicated x86-64 `m7i.2xlarge` instances, 8 vCPU and 32 GiB each, same zone, independent Debian 13.8 kernels `6.12.122+deb13-cloud-amd64`, systemd and cgroup v2. The encrypted root volumes also hosted the test data. No paid storage service or additional application disks were provisioned.

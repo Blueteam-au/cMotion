@@ -218,3 +218,88 @@ func TestStableService(t *testing.T) {
 		t.Fatal("absent readiness accepted")
 	}
 }
+
+func TestReusePagesAcrossAShift(t *testing.T) {
+	src, dst := t.TempDir(), t.TempDir()
+	write := func(name string, data []byte) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(src, name), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("inventory.img", []byte("inventory"))
+	write("pstree.img", []byte("process"))
+	page := func(b byte) []byte { return bytes.Repeat([]byte{b}, 4096) }
+	write("pages-1.img", bytes.Join([][]byte{page(1), page(2), page(3), page(4)}, nil))
+	index, err := Index(src, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved := bytes.Join([][]byte{page(2), page(3), page(4), page(5)}, nil)
+	write("pages-1.img", moved)
+	im, _, sent, err := CapturePages(src, index)
+	if err != nil || sent != 4096 {
+		t.Fatal(sent, err)
+	}
+	if _, err := im.Install(dst, index); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dst, "pages-1.img")); err != nil || !bytes.Equal(got, moved) {
+		t.Fatal("changed page order", err)
+	}
+	index[Hash(page(3))][0] ^= 1
+	if _, err := im.Install(t.TempDir(), index); err == nil {
+		t.Fatal("corrupt reused page accepted")
+	}
+}
+
+func TestLargerFirstPreDumpOnly(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"inventory.img", "pagemap-1.img", "pages-1.img"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte{1}, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pages := filepath.Join(dir, "pages-1.img")
+	if err := os.Truncate(pages, MaxImage); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := CapturePages(dir, nil); err == nil {
+		t.Fatal("unqualified image limit changed")
+	}
+	im, _, _, err := CaptureInitialPages(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = im.InstallPreDump(t.TempDir(), nil); err == nil {
+		t.Fatal("oversize delta")
+	}
+	if _, err = im.InstallInitialPages(t.TempDir(), map[string][]byte{}); err == nil {
+		t.Fatal("initial parent")
+	}
+	dst := t.TempDir()
+	if _, err = im.InstallInitialPages(dst, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = IndexInitialPages(dst); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = Index(dst, true); err == nil {
+		t.Fatal("unexpected larger parent accepted")
+	}
+	if err = os.Truncate(pages, MaxInitialPages); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err = CaptureInitialPages(dir, nil); err == nil {
+		t.Fatal("missing cumulative pre-dump limit")
+	}
+	if err = os.Truncate(pages, 4096); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(dir, "pstree.img"), []byte{1}, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err = CaptureInitialPages(dir, nil); err == nil {
+		t.Fatal("restorable image in initial memory profile")
+	}
+}

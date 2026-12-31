@@ -37,15 +37,50 @@ func layer(base, op, round string, in io.Reader, out io.Writer) error {
 	}
 	dir := filepath.Join(base, round)
 	tx := filepath.Base(base)
+	verity := op == "cmotion-send-verity" || op == "cmotion-receive-verity"
+	if verity || op == "cmotion-send-bulk" || op == "cmotion-receive-bulk" {
+		if index != 0 || !idPattern.MatchString(tx) {
+			return errChain
+		}
+		return bulkInitial(dir, tx, strings.HasPrefix(op, "cmotion-send-"), verity, in, out)
+	}
+	send, receive := native.Send, native.Receive
+	primed := op == "cmotion-send-primed" || op == "cmotion-receive-primed"
+	packed := primed || op == "cmotion-send-packed" || op == "cmotion-receive-packed"
+	if packed {
+		if index != 2 || !idPattern.MatchString(tx) || maxPairPages == native.MaxInitialPages {
+			return errChain
+		}
+		op = strings.TrimSuffix(strings.TrimSuffix(op, "-primed"), "-packed") + "-tracked-pages"
+		send, receive = sendPacked, receivePacked
+	}
+	op, pages := strings.CutSuffix(op, "-pages")
 	op, tracked := strings.CutSuffix(op, "-tracked")
 	onlyPages := tracked && index < 2
 	wire := round
+	capture := native.Capture
+	if pages {
+		wire = "pages-" + round
+		capture = native.CapturePages
+		if tracked && index == 0 {
+			capture = native.CaptureInitialPages
+		}
+	}
 	if tracked {
-		wire = "tracked-" + round
+		if pages {
+			wire = "v2-" + wire
+		}
+		wire = "tracked-" + wire
+	}
+	if packed {
+		wire = "binary-" + wire
+		if primed {
+			wire = "primed-" + wire
+		}
 	}
 	seal := func(path string, source bool) (trackedReceipt, error) {
 		if tracked {
-			return trackedSeal(path, index, source)
+			return trackedSeal(path, index, source, pages)
 		}
 		sum, err := digest(path)
 		return trackedReceipt{receipt: receipt{Digest: sum}}, err
@@ -57,7 +92,24 @@ func layer(base, op, round string, in io.Reader, out io.Writer) error {
 		if info, err := os.Lstat(previous); err != nil || !info.IsDir() {
 			return errChain
 		}
-		_, blocks, _, err := native.Capture(previous, nil)
+		var blocks map[string][]byte
+		var err error
+		if tracked && pages && index == 1 {
+			// A bulk pre-dump has no in-memory deduplication index.
+			// CRIU already skips clean pages. Still bind every byte of
+			// the parent to the chain in seal() on both workers.
+			info, statErr := os.Lstat(filepath.Join(previous, "pages-1.img"))
+			if statErr != nil || !info.Mode().IsRegular() || info.Size() > maxPairPages {
+				return errChain
+			}
+			if info.Size() <= native.MaxInitialPages {
+				blocks, err = native.IndexInitialPages(previous)
+			} else {
+				wire = "bulk-" + wire
+			}
+		} else {
+			blocks, err = native.Index(previous, pages)
+		}
 		if err != nil {
 			return err
 		}
@@ -65,10 +117,22 @@ func layer(base, op, round string, in io.Reader, out io.Writer) error {
 	}
 	switch op {
 	case "cmotion-send":
+		if primed {
+			// The deduplication index is only an accelerator. Wait for
+			// an exact one-use signal on the private worker pipe before
+			// reading the final image. Recheck all seals afterwards.
+			if n, err := io.WriteString(out, "+\n"); err != nil || n != 2 {
+				return errChain
+			}
+			signal, err := io.ReadAll(io.LimitReader(in, 66))
+			if err != nil || string(signal) != tx+"\n" {
+				return errChain
+			}
+		}
 		if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
 			return errChain
 		}
-		im, _, sent, err := native.Capture(dir, prior)
+		im, _, sent, err := capture(dir, prior)
 		if err != nil {
 			return err
 		}
@@ -87,10 +151,10 @@ func layer(base, op, round string, in io.Reader, out io.Writer) error {
 		if err != nil {
 			return err
 		}
-		return native.Send(out, native.Message{Op: wire, Tx: tx, Image: im, Descriptors: fds,
+		return send(out, native.Message{Op: wire, Tx: tx, Image: im, Descriptors: fds,
 			Bytes: sent + int64(len(fds)), ImageDigest: proof.Digest})
 	case "cmotion-receive":
-		m, err := native.Receive(in)
+		m, err := receive(in)
 		if err != nil {
 			return err
 		}
@@ -117,6 +181,9 @@ func layer(base, op, round string, in io.Reader, out io.Writer) error {
 		install := m.Image.Install
 		if onlyPages {
 			install = m.Image.InstallPreDump
+			if pages && index == 0 {
+				install = m.Image.InstallInitialPages
+			}
 		}
 		installed, err := install(tmp, prior)
 		if err != nil {
@@ -150,6 +217,8 @@ func layer(base, op, round string, in io.Reader, out io.Writer) error {
 			return err
 		}
 		proof.Bytes = m.Bytes
+		proof.Packed = packed
+		proof.Primed = primed
 		if tracked {
 			return json.NewEncoder(out).Encode(proof)
 		}

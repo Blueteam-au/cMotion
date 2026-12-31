@@ -4,7 +4,9 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,6 +27,8 @@ import (
 )
 
 type owner struct {
+	BenchmarkMiB                     int                     `json:",omitempty"`
+	BenchmarkSHA256                  string                  `json:",omitempty"`
 	ReservationAudit                 bool                    `json:",omitempty"`
 	LocalPlacement                   *localproof.Placement   `json:",omitempty"`
 	ClaimState                       *plan.ClaimState        `json:",omitempty"`
@@ -132,6 +136,9 @@ func (l *ledger) record(next json.RawMessage) error {
 		if !exists && n.Origin != (origin{}) && n.Origin.UID != n.Source.UID {
 			return errors.New("missing pre-existing Pod owner")
 		}
+		if exists && (previous.BenchmarkMiB != n.BenchmarkMiB || previous.BenchmarkSHA256 != n.BenchmarkSHA256) {
+			return errors.New("recorded memory payload changed")
+		}
 		if exists && (previous.ReservationAudit != (n.ReservationRoutes != nil) || !sameClaim(n.Storage, previous.ClaimState, n.ClaimState) || previous.RestartPolicy != n.restartPolicy() || !previous.retainsReservation(n) || previous.Origin != n.Origin || !reflect.DeepEqual(l.currentRoutes(n.App, previous), n.sourceBinding()) ||
 			previous.LocalRoot != n.LocalRoot || !reflect.DeepEqual(previous.LocalBindings, n.localBindings()) ||
 			previous.Task != n.Source || previous.SystemdCgroup != n.SourceRuntime.SystemdCgroup || previous.CRI != n.SourceRuntime.CRI.Identity || previous.Service != n.Service || previous.Kind != n.Kind ||
@@ -191,6 +198,7 @@ func (l *ledger) record(next json.RawMessage) error {
 			catalogDigest = n.Profile.Digest
 		}
 		l.Owners[n.App] = owner{ReservationAudit: n.ReservationRoutes != nil, LocalPlacement: n.committedPlacement(), ClaimState: n.ClaimState, CatalogDigest: catalogDigest, RestartPolicy: n.restartPolicy(), PodRuntimeClass: n.reservationClass(), Origin: n.Origin, LocalRoot: localRoot, LocalBindings: n.localBindings(), MountScope: n.MountScope, Routes: n.sourceBinding(), SystemdCgroup: n.SourceRuntime.SystemdCgroup, CRI: identity, Task: current, Service: n.Service, Control: n.Control, Pool: n.pool(), Kind: n.Kind, SubjectUID: n.SubjectUID,
+			BenchmarkMiB: n.BenchmarkMiB, BenchmarkSHA256: n.BenchmarkSHA256,
 			Storage: n.Storage, RunID: n.Before.RunID, Writes: n.Resumed.Count, Publication: publication, Share: share,
 			Session: n.Before.Session, SessionService: n.SessionService, Group: n.groupOwner(), Policy: n.OriginalPolicy, Placement: n.OriginalPlacement,
 			Tree: n.SourceRuntime.Tree, Config: n.OriginalConfig}
@@ -199,12 +207,41 @@ func (l *ledger) record(next json.RawMessage) error {
 	return nil
 }
 
+const maxRecord = 1 << 20
+
+// A private, sequential pipe amortizes executable startup. Each complete
+// line still goes through the normal lock, read, validation and synced
+// rename. An interrupted line is never a record. A lost reply requires
+// recovery from the journal, never an automatic retry.
+func recordStream(dir string, in io.Reader, out io.Writer) error {
+	rd := bufio.NewReaderSize(in, maxRecord+1)
+	for {
+		frame, err := rd.ReadSlice('\n')
+		if err == io.EOF && len(frame) == 0 {
+			return nil
+		}
+		if err != nil || len(frame) < 2 {
+			return errors.New("invalid or incomplete record frame")
+		}
+		data := frame[:len(frame)-1]
+		if err := run([]string{"record", dir}, bytes.NewReader(data), io.Discard); err != nil {
+			return err
+		}
+		if _, err := fmt.Fprintf(out, "%x\n", sha256.Sum256(data)); err != nil {
+			return err
+		}
+	}
+}
+
 func run(args []string, in io.Reader, out io.Writer) error {
+	if len(args) == 2 && args[0] == "record-stream" && filepath.IsAbs(args[1]) {
+		return recordStream(args[1], in, out)
+	}
 	observing := len(args) == 2 && (args[0] == "record" || args[0] == "evacuate" || postexit.Enabled && args[0] == "after-exit")
 	addressed := len(args) == 3 && (args[0] == "recover" || args[0] == "witness-eviction" || args[0] == "pv-affinity" || args[0] == "prepare-pod" || args[0] == "audit-service") && txID.MatchString(args[2])
 	requesting := len(args) == 3 && (args[0] == "start-request" || args[0] == "finish-request") && nativejob.ValidName(args[2])
 	if !observing && !addressed && !requesting || !filepath.IsAbs(args[1]) {
-		return errors.New("expected record DIR, evacuate DIR, start-request DIR NAME, finish-request DIR NAME, prepare-pod DIR TX, pv-affinity DIR TX, audit-service DIR TX, recover DIR TX or witness-eviction DIR TX")
+		return errors.New("expected record DIR, record-stream DIR, evacuate DIR, start-request DIR NAME, finish-request DIR NAME, prepare-pod DIR TX, pv-affinity DIR TX, audit-service DIR TX, recover DIR TX or witness-eviction DIR TX")
 	}
 	dir := args[1]
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -257,9 +294,8 @@ func run(args []string, in io.Reader, out io.Writer) error {
 		}
 		return json.NewEncoder(out).Encode(map[string]any{"action": action, "journal": l.Current})
 	}
-	const max = 1 << 20
-	data, err = io.ReadAll(io.LimitReader(in, max+1))
-	if err != nil || len(data) > max {
+	data, err = io.ReadAll(io.LimitReader(in, maxRecord+1))
+	if err != nil || len(data) > maxRecord {
 		return errors.New("invalid journal size")
 	}
 	if requesting {

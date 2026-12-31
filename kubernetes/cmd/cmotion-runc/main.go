@@ -28,6 +28,7 @@ type ticket struct {
 	Layout     string           `json:"layout,omitempty"`
 	Replica    bool             `json:"replica,omitempty"`
 	DirtyPages bool             `json:"dirtyPages,omitempty"`
+	PageBlocks bool             `json:"pageBlocks,omitempty"`
 	DirectCRI  bool             `json:"directCRI,omitempty"`
 	Tree       tasktree.Receipt `json:"tree,omitzero"`
 	Target     profile          `json:"target"`
@@ -54,6 +55,9 @@ func (t ticket) validate(actual profile) error {
 	if t.DirtyPages && (t.Tree != (tasktree.Receipt{}) || t.SessionIP != "" || actual.CSI ||
 		actual.LocalPV != "" && !trackedPV || actual.ConfigDigest != "" || actual.Container != "redis" && actual.Container != "memcached" && !catalog) {
 		return errors.New("pre-dumps require a qualified standalone process or a verified local Redis volume")
+	}
+	if t.PageBlocks && (!t.DirtyPages || !t.DirectCRI || !actual.SystemdCgroup) {
+		return errors.New("page blocks require a tracked, isolated worker transfer")
 	}
 	if t.DirectCRI && t.Transfer == "" {
 		return errors.New("direct observation requires a transfer ticket")
@@ -165,7 +169,9 @@ func run(args []string) error {
 		}
 		return json.NewEncoder(os.Stdout).Encode(p)
 	}
-	if len(args) == 3 && slices.Contains([]string{"cmotion-send", "cmotion-receive", "cmotion-send-tracked", "cmotion-receive-tracked"}, args[0]) {
+	if len(args) == 3 && slices.Contains([]string{"cmotion-send", "cmotion-receive", "cmotion-send-tracked", "cmotion-receive-tracked", "cmotion-send-pages", "cmotion-receive-pages",
+		"cmotion-send-tracked-pages", "cmotion-receive-tracked-pages", "cmotion-send-bulk", "cmotion-receive-bulk", "cmotion-send-verity", "cmotion-receive-verity",
+		"cmotion-send-packed", "cmotion-receive-packed", "cmotion-send-primed", "cmotion-receive-primed"}, args[0]) {
 		return transfer(args[0], args[1], args[2], os.Stdin, os.Stdout)
 	}
 	n, err := shimOperation(args)
@@ -275,7 +281,7 @@ func (s spec) create(id string, globals, options []string, t ticket) error {
 			err = checkChoice(d, guard)
 		}
 		if err == nil {
-			err = verifyCheckpoint(d, t.DirtyPages)
+			err = t.verifyCheckpoint(d)
 		}
 		if err == nil {
 			break
@@ -286,7 +292,13 @@ func (s spec) create(id string, globals, options []string, t ticket) error {
 		if time.Now().After(deadline) {
 			return errors.New("no sealed checkpoint")
 		}
-		time.Sleep(20 * time.Millisecond)
+		// For a single-use release the staged checkpoint and the permit
+		// arrive together while the source is already frozen.
+		if t.Transfer != "" {
+			time.Sleep(3 * time.Millisecond)
+		} else {
+			time.Sleep(20 * time.Millisecond)
+		}
 	}
 	if t.Transfer != "" {
 		if err := checkRelease(d, s.uid, id, t.Transfer); err != nil {
@@ -436,9 +448,9 @@ func (s spec) checkCredentials(fields map[string]string) error {
 
 // Hash an unambiguous sorted sequence of (name, length, bytes). Images are
 // private node inputs. Never follow links or accept device files.
-func digest(dir string) (string, error) { return flatDigest(dir, false) }
+func digest(dir string) (string, error) { return flatDigest(dir, false, false) }
 
-func flatDigest(dir string, skipParent bool) (string, error) {
+func flatDigest(dir string, skipParent, pageBlocks bool) (string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return "", err
@@ -460,6 +472,14 @@ func flatDigest(dir string, skipParent bool) (string, error) {
 		f, err := os.Open(filepath.Join(dir, e.Name()))
 		if err != nil {
 			return "", err
+		}
+		if pageBlocks && e.Name() == "pages-1.img" {
+			err = writePageDigests(h, f, info.Size())
+			f.Close()
+			if err != nil {
+				return "", err
+			}
+			continue
 		}
 		n, err := io.Copy(h, f)
 		f.Close()

@@ -118,7 +118,7 @@ func (r release) reservationClaim(base string) (restoregate.Claim, error) {
 
 func (r release) sealed(dir string) bool {
 	seal, err := os.ReadFile(filepath.Join(dir, "digest"))
-	return err == nil && string(seal) == r.Digest && verifyCheckpoint(dir, false) == nil
+	return err == nil && string(seal) == r.Digest && verifySeal(dir) == nil
 }
 
 // Inspect the waiting reservation before giving up the original Pod.

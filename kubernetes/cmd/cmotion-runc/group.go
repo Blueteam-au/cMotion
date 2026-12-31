@@ -57,14 +57,14 @@ func (s spec) ticket() (ticket, error) {
 	return t, err
 }
 
-func verifySeal(d string) error { return verifyCheckpoint(d, false) }
+func verifySeal(d string) error { return (ticket{}).verifyCheckpoint(d) }
 
-func verifyCheckpoint(d string, tracked bool) error {
+func (t ticket) verifyCheckpoint(d string) error {
 	seal, err := os.ReadFile(filepath.Join(d, "digest"))
 	if err != nil {
 		return err
 	}
-	sum, err := checkpointDigest(filepath.Join(d, "images"), tracked)
+	sum, err := t.checkpointDigest(filepath.Join(d, "images"))
 	if err != nil || sum != strings.TrimSpace(string(seal)) {
 		return errors.New("checkpoint digest mismatch")
 	}

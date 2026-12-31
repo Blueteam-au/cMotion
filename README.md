@@ -64,6 +64,8 @@ A [native planner and restore-only RuntimeClass](kubernetes/runtime/README.md) e
 
 In [22 dedicated EC2 trials](kubernetes/runtime/ec2.md), the native runtime completed 216 moves and 68 intentional rollbacks with 558,842 verified writes. Eighteen moves traced back to pre-existing Pods, including Deployment and StatefulSet members. Median hold was 5.43 seconds and the fastest was 872.7 ms. The qualification runner requires disposable workers.
 
+In the [standalone Pod speed trials](kubernetes/runtime/speed.md), 1 GiB Redis workloads stayed below one second on 21 of 25 completed moves. One more attempt stopped before holding traffic. The final six had a median client gap of 974 ms and a worst gap of 983 ms. None of the 1 GiB moves reached 500 ms. Four smaller tuned Redis and Memcached trials reached that target on all 80 moves. These experiments used a relay and dedicated workers without PVCs.
+
 A separate [two-worker K3s lab](kubernetes/native/README.md) moves a synthetic process between Kubernetes-managed Pods and can replicate an append-only ledger and SQLite database between two dedicated local PVCs. It requires a purpose-built supervisor and elevated privileges. Existing applications and arbitrary claims are outside this experiment. See the [runtime decision](kubernetes/native/architecture.md) and [native measurements](kubernetes/native/validation.md).
 
 ## Build the CLI

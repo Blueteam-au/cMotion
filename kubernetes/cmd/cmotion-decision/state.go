@@ -14,6 +14,7 @@ import (
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/csifence"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/csistatus"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/mountstate"
+	"github.com/Blueteam-au/cMotion/kubernetes/internal/native"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/nativejob"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/plan"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/tasktree"
@@ -52,6 +53,7 @@ func (s sessionService) target() string {
 }
 
 type witness struct {
+	MemorySHA256                          string `json:",omitempty"`
 	PrefixSHA256                          string `json:",omitempty"`
 	ResidentSHA256                        string `json:",omitempty"`
 	BackendPID, PostmasterUS              int64  `json:",omitempty"`
@@ -84,6 +86,7 @@ type layer struct {
 	Bytes                                    int64
 	Method, ParentDigest                     string
 	PageBytes                                int64
+	FSVerity, Packed, Primed                 bool
 }
 type state struct {
 	HTTPStream    *progress        `json:"httpStream,omitempty"`
@@ -104,6 +107,10 @@ type state struct {
 	Retirement                             *retirement          `json:",omitempty"`
 	SourceSpec, DestinationSpec, FinalSpec string               `json:",omitempty"`
 	Origin                                 origin               `json:",omitzero"`
+	BenchmarkMiB                           int                  `json:",omitempty"`
+	BenchmarkSHA256                        string               `json:",omitempty"`
+	BenchmarkVerifiedSHA256                string               `json:",omitempty"`
+	BenchmarkScanMs                        float64              `json:",omitempty"`
 	DirtyPages                             bool
 	localJournal
 	MountScope                                                    *mountScope
@@ -153,6 +160,33 @@ type state struct {
 	GrantReceipt                                                   *grantReceipt
 	DirectTCP, SessionFenced, SessionRouted                        bool
 	SessionService                                                 sessionService
+}
+
+// The speed fixture adds a fixed amount of random data. It is
+// independent of catalog adoption and does not change import policy.
+func (s state) benchmarkMatches(w witness) bool {
+	return s.validBenchmark() && w.MemorySHA256 == s.BenchmarkSHA256
+}
+
+func (s state) validBenchmark() bool {
+	bulk := s.BenchmarkMiB == 512 || s.BenchmarkMiB == 1024
+	// Large trials use a marker and the last modified page while held.
+	// A successful transaction additionally requires a complete readback
+	// from the new Service owner after the writer resumes.
+	if bulk && s.Phase == "Committed" {
+		if s.BenchmarkVerifiedSHA256 != s.BenchmarkSHA256 || !(s.BenchmarkScanMs > 0 && s.BenchmarkScanMs < s.DurationMs) {
+			return false
+		}
+	} else if s.BenchmarkVerifiedSHA256 != "" || s.BenchmarkScanMs != 0 {
+		return false
+	}
+	if s.BenchmarkSHA256 == "" {
+		return s.BenchmarkMiB == 0
+	}
+	// The first 4 MiB runs predate the explicit size field.
+	return (s.BenchmarkMiB == 0 || s.BenchmarkMiB == 4 || s.BenchmarkMiB == 16 || bulk) && s.Storage == "none" && s.Kind == "Pod" && s.App == "solo" && s.Source.Container == "redis" &&
+		s.Origin == (origin{}) && s.ServiceIsolation && s.RuntimeFirst && s.DirectCRI && s.DirtyPages &&
+		txID.MatchString(s.BenchmarkSHA256)
 }
 
 func (s state) lateSandbox() bool { return s.Kind != "Pod" || s.Storage == "local" }
@@ -338,7 +372,7 @@ func (s state) recovery() (string, error) {
 // the complete retirement of the waiting Pod and a separate rollback permit.
 func (s state) inspectable() bool {
 	c := s.Candidate
-	if !s.validReservation() || !s.isolatedBeforeRestore() || !s.validTracking() || !s.validOrigin() || !s.residentMatches(s.Before) {
+	if !s.validReservation() || !s.isolatedBeforeRestore() || !s.validTracking() || !s.validOrigin() || !s.benchmarkMatches(s.Before) || !s.residentMatches(s.Before) {
 		return false
 	}
 	if !s.sealedConfig() || s.Group != nil || s.DirectTCP || s.VerificationGated || s.RouteVerified ||
@@ -377,14 +411,32 @@ func (s state) validTracking() bool {
 	parent := ""
 	seen := map[string]bool{}
 	for i, r := range s.Rounds {
+		if r.FSVerity || r.Packed || r.Primed {
+			if !s.DirtyPages || !s.validBenchmark() || s.BenchmarkMiB < 512 || r.FSVerity && i != 0 ||
+				r.Packed && (i != 2 || !s.Rounds[0].FSVerity) || r.Primed && !r.Packed {
+				return false
+			}
+		}
 		if !s.DirtyPages {
 			if r.Method != "" || r.ParentDigest != "" || r.PageBytes != 0 {
 				return false
 			}
 			continue
 		}
+		limit := int64(native.MaxImage)
+		if i == 0 && s.BenchmarkSHA256 != "" && s.validBenchmark() {
+			limit = 36 << 20
+			if s.BenchmarkMiB == 16 {
+				limit = native.MaxInitialPages
+			} else if s.BenchmarkMiB >= 512 {
+				limit = native.MaxBulkPages
+				if r.PageBytes < int64(s.BenchmarkMiB)<<20 || r.Bytes <= r.PageBytes || r.Bytes > r.PageBytes+(9<<20) {
+					return false
+				}
+			}
+		}
 		if r.Method != []string{"pre-dump", "pre-dump", "incremental"}[i] || r.Layer != []string{"initial", "delta", "final"}[i] ||
-			r.ParentDigest != parent || !txID.MatchString(r.Digest) || seen[r.Digest] || r.PageBytes <= 0 || r.PageBytes > 24<<20 ||
+			r.ParentDigest != parent || !txID.MatchString(r.Digest) || seen[r.Digest] || r.PageBytes <= 0 || r.PageBytes > limit ||
 			r.PageBytes%4096 != 0 || r.Bytes < 0 || r.Bytes == 0 && i != 1 {
 			return false
 		}
@@ -418,6 +470,9 @@ func (s state) start() error {
 	}
 	if !s.validOrigin() || s.Before.ResidentSHA256 != "" || s.After.ResidentSHA256 != "" {
 		return errors.New("invalid initial Pod origin")
+	}
+	if !s.validBenchmark() || s.Before.MemorySHA256 != "" || s.After.MemorySHA256 != "" {
+		return errors.New("invalid initial benchmark witness")
 	}
 	if !s.validTracking() {
 		return errors.New("unsupported incremental checkpoint profile")
@@ -602,7 +657,7 @@ func (s state) advance(n state) error {
 	if s.Origin != n.Origin || !n.validOrigin() {
 		return errors.New("pre-existing Pod origin changed")
 	}
-	if n.DirtyPages != s.DirtyPages || !n.validTracking() {
+	if n.BenchmarkMiB != s.BenchmarkMiB || n.BenchmarkSHA256 != s.BenchmarkSHA256 || !n.validBenchmark() || n.DirtyPages != s.DirtyPages || !n.validTracking() {
 		return errors.New("changed pre-copy mode or invalid CRIU ancestry")
 	}
 	if !s.checkLocal(n) {
@@ -708,13 +763,13 @@ func (s state) advance(n state) error {
 		}
 	case "Freezing":
 		w := n.Before
-		if !n.residentMatches(w) || !token.MatchString(w.RunID) || w.Hostname == "" || w.Count != n.Held.Count || w.Chain != n.Held.Chain ||
+		if !n.benchmarkMatches(w) || !n.residentMatches(w) || !token.MatchString(w.RunID) || w.Hostname == "" || w.Count != n.Held.Count || w.Chain != n.Held.Chain ||
 			n.Storage != "none" && (w.FD < 3 || w.Offset <= 0 || !txID.MatchString(w.StorageSHA256)) {
 			return errors.New("incomplete application or file witness")
 		}
 	case "Commit":
 		d := n.Destination
-		if !n.residentMatches(n.After) || !n.VerificationGated || d.QoS != n.Source.QoS || d.QoS != n.DestinationRuntime.QoS ||
+		if !n.benchmarkMatches(n.After) || !n.residentMatches(n.After) || !n.VerificationGated || d.QoS != n.Source.QoS || d.QoS != n.DestinationRuntime.QoS ||
 			d.UID != n.Candidate.UID || d.ID != n.Candidate.ID || d.Name != n.Candidate.Name ||
 			d.Node != n.Target || d.Image != n.Source.Image || d.Container != n.Source.Container || d.IP == "" || n.Before != n.After {
 			return errors.New("execution continuity or destination identity unproven")

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"io"
 	"os"
@@ -42,17 +43,24 @@ func preDumpFixture(t *testing.T) (string, string) {
 }
 
 func TestTransferPreDumps(t *testing.T) {
+	t.Run("default", func(t *testing.T) { testTransferPreDumps(t, "-tracked", "-tracked-pages") })
+	t.Run("pages", func(t *testing.T) { testTransferPreDumps(t, "-tracked-pages", "-tracked") })
+}
+
+func testTransferPreDumps(t *testing.T, mode, other string) {
 	src, dst := preDumpFixture(t)
 	var prior string
 	var frames [][]byte
 	for i, round := range rounds {
 		var data, ack bytes.Buffer
-		if err := layer(src, "cmotion-send-tracked", round, nil, &data); err != nil {
+		if err := layer(src, "cmotion-send"+mode, round, nil, &data); err != nil {
 			t.Fatal(err)
 		}
 		frames = append(frames, data.Bytes())
-		if layer(dst, "cmotion-receive", round, bytes.NewReader(data.Bytes()), io.Discard) == nil {
-			t.Fatal("implicit format switch")
+		for _, wrong := range []string{"", "-pages", other} {
+			if layer(dst, "cmotion-receive"+wrong, round, bytes.NewReader(data.Bytes()), io.Discard) == nil {
+				t.Fatal("implicit format switch", mode, wrong)
+			}
 		}
 		msg, err := native.Receive(bytes.NewReader(data.Bytes()))
 		if err != nil {
@@ -70,10 +78,10 @@ func TestTransferPreDumps(t *testing.T) {
 		if err = native.Send(&invalid, msg); err != nil {
 			t.Fatal(err)
 		}
-		if layer(dst, "cmotion-receive-tracked", round, &invalid, io.Discard) == nil {
+		if layer(dst, "cmotion-receive"+mode, round, &invalid, io.Discard) == nil {
 			t.Fatal("wrong descriptor set")
 		}
-		if err = layer(dst, "cmotion-receive-tracked", round, &data, &ack); err != nil {
+		if err = layer(dst, "cmotion-receive"+mode, round, &data, &ack); err != nil {
 			t.Fatal(err)
 		}
 		var r trackedReceipt
@@ -95,14 +103,17 @@ func TestTransferPreDumps(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "digest"), []byte(prior), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if verifySeal(dir) == nil || verifyCheckpoint(dir, true) != nil {
+	tk := ticket{DirtyPages: true, PageBlocks: mode == "-tracked-pages"}
+	wrong := tk
+	wrong.PageBlocks = !tk.PageBlocks
+	if verifySeal(dir) == nil || tk.verifyCheckpoint(dir) != nil || wrong.verifyCheckpoint(dir) == nil {
 		t.Fatal("missing mode isolation")
 	}
 	parent := filepath.Join(dir, "images", "parent", "parent")
 	if err := os.WriteFile(filepath.Join(parent, "pagemap-1.img"), []byte("changed"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if verifyCheckpoint(dir, true) == nil {
+	if tk.verifyCheckpoint(dir) == nil {
 		t.Fatal("corrupt ancestor")
 	}
 	// Restore a lost staging area from the same three private frames.
@@ -110,11 +121,11 @@ func TestTransferPreDumps(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i, frame := range frames {
-		if err := layer(dst, "cmotion-receive-tracked", rounds[i], bytes.NewReader(frame), io.Discard); err != nil {
+		if err := layer(dst, "cmotion-receive"+mode, rounds[i], bytes.NewReader(frame), io.Discard); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if got, err := checkpointDigest(filepath.Join(dst, "final"), true); err != nil || got != prior {
+	if got, err := tk.checkpointDigest(filepath.Join(dst, "final")); err != nil || got != prior {
 		t.Fatal("changed replay", err)
 	}
 }
@@ -145,5 +156,103 @@ func TestRefuseUntrustedParent(t *testing.T) {
 	}
 	if layer(src, "cmotion-send-tracked", "initial", nil, io.Discard) == nil {
 		t.Fatal("mixed full and partial")
+	}
+}
+
+func TestNoUnverifiedPreDumpLinks(t *testing.T) {
+	for _, kind := range []string{"extra", "page-link", "directory-link", "unexpected-parent", "corrupt-page", "corrupt-map"} {
+		t.Run(kind, func(t *testing.T) {
+			src, dst := preDumpFixture(t)
+			for _, name := range rounds[:2] {
+				var data bytes.Buffer
+				if err := layer(src, "cmotion-send-tracked", name, nil, &data); err != nil {
+					t.Fatal(err)
+				}
+				if err := layer(dst, "cmotion-receive-tracked", name, &data, io.Discard); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var data, ack bytes.Buffer
+			if err := layer(src, "cmotion-send-tracked", "final", nil, &data); err != nil {
+				t.Fatal(err)
+			}
+			prior := filepath.Join(dst, "delta", "parent")
+			page := filepath.Join(prior, "pages-1.img")
+			check := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			switch kind {
+			case "extra":
+				check(os.WriteFile(filepath.Join(prior, "stray"), []byte("file"), 0600))
+			case "page-link":
+				check(os.Remove(page))
+				check(os.Symlink(filepath.Join(src, "initial", "pages-1.img"), page))
+			case "directory-link":
+				check(os.Rename(prior, prior+".old"))
+				check(os.Symlink(prior+".old", prior))
+			case "unexpected-parent":
+				check(os.Mkdir(filepath.Join(prior, "parent"), 0700))
+			case "corrupt-page":
+				check(os.WriteFile(page, bytes.Repeat([]byte("x"), os.Getpagesize()), 0600))
+			case "corrupt-map":
+				check(os.WriteFile(filepath.Join(prior, "pagemap-1.img"), []byte("other"), 0600))
+			}
+			if err := layer(dst, "cmotion-receive-tracked", "final", &data, &ack); err == nil || ack.Len() != 0 || !absent(filepath.Join(dst, "final")) {
+				t.Fatal("invalid ancestor was published or acknowledged")
+			}
+		})
+	}
+}
+
+func TestPageSealOrderLengthAndTamper(t *testing.T) {
+	var contents, want bytes.Buffer
+	for i := range 9 {
+		n := extentSize
+		if i == 8 {
+			n = os.Getpagesize()
+		}
+		data := bytes.Repeat([]byte{byte(i)}, n)
+		contents.Write(data)
+		h := sha256.Sum256(data)
+		want.Write(h[:])
+	}
+	src, _ := preDumpFixture(t)
+	path := filepath.Join(src, "initial", "pages-1.img")
+	if err := os.WriteFile(path, contents.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	var got bytes.Buffer
+	size := int64(contents.Len())
+	if err := writePageDigests(&got, f, size); err != nil || !bytes.Equal(got.Bytes(), want.Bytes()) {
+		t.Fatal("missing or reordered checksum", err)
+	}
+	for _, wrong := range []int64{0, -1, size - 1, size + 1, native.MaxInitialPages + 1} {
+		if writePageDigests(io.Discard, f, wrong) == nil {
+			t.Fatal("accepted length", wrong)
+		}
+	}
+	final := filepath.Join(src, "final")
+	old, err := trackedSeal(final, 2, true, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, at := range []int{0, extentSize, 3*extentSize - 1, contents.Len() - 1} {
+		contents.Bytes()[at] ^= 1
+		if err := os.WriteFile(path, contents.Bytes(), 0600); err != nil {
+			t.Fatal(err)
+		}
+		next, err := trackedSeal(final, 2, true, true)
+		if err != nil || old.Digest == next.Digest || old.Parent == next.Parent {
+			t.Fatal("mutated page history", err)
+		}
+		contents.Bytes()[at] ^= 1
 	}
 }

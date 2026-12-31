@@ -214,6 +214,11 @@ func TestNoFallback(t *testing.T) {
 }
 
 func TestLayers(t *testing.T) {
+	t.Run("blocks", func(t *testing.T) { testLayers(t, "") })
+	t.Run("pages", func(t *testing.T) { testLayers(t, "-pages") })
+}
+
+func testLayers(t *testing.T, suffix string) {
 	base := t.TempDir()
 	src, dst := filepath.Join(base, "a", cid), filepath.Join(base, "b", cid)
 	if err := os.MkdirAll(dst, 0700); err != nil {
@@ -232,11 +237,14 @@ func TestLayers(t *testing.T) {
 			}
 		}
 		var frame, reply bytes.Buffer
-		if err := layer(src, "cmotion-send", round, nil, &frame); err != nil {
+		if err := layer(src, "cmotion-send"+suffix, round, nil, &frame); err != nil {
 			t.Fatal(err)
 		}
 		raw := frame.Bytes()
-		if layer(dst, "cmotion-receive", round, io.MultiReader(bytes.NewReader(raw), bytes.NewReader(raw)), io.Discard) == nil {
+		if suffix != "" && layer(dst, "cmotion-receive", round, bytes.NewReader(raw), io.Discard) == nil {
+			t.Fatal("accepted a page-indexed frame under the original format")
+		}
+		if layer(dst, "cmotion-receive"+suffix, round, io.MultiReader(bytes.NewReader(raw), bytes.NewReader(raw)), io.Discard) == nil {
 			t.Fatal("concatenated frames accepted")
 		}
 		message, err := native.Receive(bytes.NewReader(raw))
@@ -249,7 +257,7 @@ func TestLayers(t *testing.T) {
 		if err = native.Send(&corrupt, message); err != nil {
 			t.Fatal(err)
 		}
-		if layer(dst, "cmotion-receive", round, &corrupt, io.Discard) == nil {
+		if layer(dst, "cmotion-receive"+suffix, round, &corrupt, io.Discard) == nil {
 			t.Fatal("corrupt layer accepted")
 		}
 		message.ImageDigest = digest
@@ -258,10 +266,10 @@ func TestLayers(t *testing.T) {
 		if err = native.Send(&corrupt, message); err != nil {
 			t.Fatal(err)
 		}
-		if layer(dst, "cmotion-receive", round, &corrupt, io.Discard) == nil {
+		if layer(dst, "cmotion-receive"+suffix, round, &corrupt, io.Discard) == nil {
 			t.Fatal("invalid receipt accepted")
 		}
-		if err = layer(dst, "cmotion-receive", round, &frame, &reply); err != nil {
+		if err = layer(dst, "cmotion-receive"+suffix, round, &frame, &reply); err != nil {
 			t.Fatal(err)
 		}
 		var r receipt
@@ -273,14 +281,14 @@ func TestLayers(t *testing.T) {
 		} else if r.Bytes >= first {
 			t.Fatal("unchanged blocks sent again")
 		}
-		if layer(dst, "cmotion-receive", round, bytes.NewReader(raw), io.Discard) == nil {
+		if layer(dst, "cmotion-receive"+suffix, round, bytes.NewReader(raw), io.Discard) == nil {
 			t.Fatal("replay overwrote layer")
 		}
 	}
 	if err := os.Symlink("pages-1.img", filepath.Join(src, "initial", "alias.img")); err != nil {
 		t.Fatal(err)
 	}
-	if layer(src, "cmotion-send", "initial", nil, io.Discard) == nil {
+	if layer(src, "cmotion-send"+suffix, "initial", nil, io.Discard) == nil {
 		t.Fatal("checkpoint symlink accepted")
 	}
 }
