@@ -51,9 +51,15 @@ func (o owner) matchesStorage(p plan.PodPlan, to string) bool {
 	switch o.Storage {
 	case "local":
 		before, after := o.LocalBindings[p.From], o.LocalBindings[to]
+		retain := o.Origin.Local.RetainClaim
+		if retain != (o.LocalPlacement != nil) || retain && (!o.LocalPlacement.Valid() ||
+			o.LocalPlacement.Volume != before.PV || o.LocalPlacement.Claim != before.Claim || o.LocalPlacement.Node != p.From ||
+			o.LocalPlacement.Version != v.Volume.Version) {
+			return false
+		}
 		return len(o.LocalBindings) == 2 && before.PV == v.Volume.UID && before.Claim == v.Claim.UID &&
-			after.PV != "" && after.Claim != "" && before.PV != after.PV && before.Claim != after.Claim &&
-			v.Volume.Name == "cmotion-"+p.From && v.Claim.Name == v.Volume.Name &&
+			after.PV != "" && after.Claim != "" && (before.PV == after.PV) == retain && (before.Claim == after.Claim) == retain &&
+			v.Volume.Name == o.Origin.Local.pvName(p.From) && v.Claim.Name == v.Volume.Name &&
 			v.Driver == "" && v.AttachRequired == nil && len(v.Attachments) == 0 &&
 			v.Strategy == "local-replication" && v.AccessModes[0] == "ReadWriteOnce" &&
 			v.Blockers[0] == plan.LocalFence && clearPaths(v.PathAudit, "local")

@@ -73,3 +73,75 @@ func TestTwoRetainedLocalVolumes(t *testing.T) {
 		t.Fatal("missing list")
 	}
 }
+
+func retainedFixture() (LocalPair, cluster) {
+	q := LocalPair{RetainClaim: true, Namespace: "motion-runtime", Active: "cmotion-catalog", Standby: "cmotion-catalog",
+		Path: "/var/lib/cmotion-replica/active", PodUID: "running",
+		From: Identity{Kind: "Node", Name: "worker-a", UID: "node-worker-a"}, To: Identity{Kind: "Node", Name: "worker-b", UID: "node-worker-b"}}
+	_, ordinary := replicaFixture()
+	const pv = `{"apiVersion":"v1","kind":"PersistentVolume","metadata":{"name":"cmotion-catalog","uid":"disk","resourceVersion":"10"},"spec":{
+"capacity":{"storage":"1Gi"},"claimRef":{"namespace":"motion-runtime","name":"cmotion-catalog","uid":"claim"},
+"local":{"path":"/var/lib/cmotion-replica/active"},"volumeMode":"Filesystem","accessModes":["ReadWriteOnce"],
+"persistentVolumeReclaimPolicy":"Retain","nodeAffinity":{"required":{"nodeSelectorTerms":[{"matchExpressions":[
+{"key":"kubernetes.io/hostname","operator":"In","values":["worker-a"]}]}]}}},"status":{"phase":"Bound"}}`
+	c := cluster{
+		"persistentvolumes cmotion-catalog": pv,
+		"persistentvolumes":                 `{"items":[` + pv + `]}`,
+		"persistentvolumeclaims --all-namespaces": `{"items":[{"metadata":{"name":"cmotion-catalog","namespace":"motion-runtime","uid":"claim","resourceVersion":"11"},
+"spec":{"resources":{"requests":{"storage":"1Gi"}},"accessModes":["ReadWriteOnce"],"volumeMode":"Filesystem","volumeName":"cmotion-catalog"},
+"status":{"phase":"Bound","capacity":{"storage":"1Gi"},"accessModes":["ReadWriteOnce"]}}]}`,
+		"volumeattachments.storage.k8s.io": `{"items":[]}`,
+		"pods --all-namespaces": `{"items":[{"metadata":{"namespace":"motion-runtime","uid":"running"},"spec":{"nodeName":"worker-a",
+"volumes":[{"persistentVolumeClaim":{"claimName":"cmotion-catalog"}}]},"status":{"phase":"Running"}}]}`,
+	}
+	for _, w := range []string{"a", "b"} {
+		c["node worker-"+w] = strings.NewReplacer(`"`+w+`"`, `"worker-`+w+`"`, "node-"+w, "node-worker-"+w).Replace(ordinary["node "+w])
+	}
+	return q, c
+}
+
+func TestRetainOneClaimRequiresExplicitStrategyAndSoleWriter(t *testing.T) {
+	const users = "pods --all-namespaces"
+	const pv = "persistentvolumes cmotion-catalog"
+	q, c := retainedFixture()
+	pair, p, err := q.bindings(t.Context(), c)
+	if err != nil || p == nil || p.Volume != "disk" || p.Node != "worker-a" || p.Version != "10" || p.Marker != "" ||
+		pair == nil || pair[0] != pair[1] || pair[0].Claim.UID != p.Claim {
+		t.Fatal(pair, p, err)
+	}
+	const pending = `{"metadata":{"name":"copy-aaaaaaaaaaaa","uid":"gated","namespace":"motion-runtime","resourceVersion":"123"},
+"spec":{"runtimeClassName":"cmotion","nodeSelector":{"kubernetes.io/hostname":"worker-b"},
+"schedulingGates":[{"name":"cmotion.blueteam.au/staged"}],"volumes":[{"name":"data","persistentVolumeClaim":{"claimName":"cmotion-catalog"}}]},
+"status":{"phase":"Pending"}}`
+	c[users] = strings.TrimSuffix(c[users], "]}") + "," + pending + "]}"
+	if _, _, err := q.bindings(t.Context(), c); err == nil {
+		t.Fatal("unknown second consumer")
+	}
+	q.Pending = &Identity{Kind: "Pod", Name: "copy-aaaaaaaaaaaa", Namespace: q.Namespace, UID: "gated", Version: "123"}
+	if _, _, err := q.bindings(t.Context(), c); err != nil {
+		t.Fatal(err)
+	}
+	for i, mutate := range []func(*LocalPair, cluster){
+		func(q *LocalPair, c cluster) { q.RetainClaim = false },
+		func(q *LocalPair, c cluster) { q.Standby = "other" },
+		func(q *LocalPair, c cluster) { q.Path = "/somewhere" },
+		func(q *LocalPair, c cluster) { c[pv] = strings.ReplaceAll(c[pv], "worker-a", "worker-b") },
+		func(q *LocalPair, c cluster) { c[pv] = strings.ReplaceAll(c[pv], `"10"`, `"12"`) },
+		func(q *LocalPair, c cluster) { c[users] = strings.ReplaceAll(c[users], "staged", "changed") },
+		func(q *LocalPair, c cluster) { c[users] = strings.ReplaceAll(c[users], "Pending", "Running") },
+		func(q *LocalPair, c cluster) { c[users] = strings.ReplaceAll(c[users], "gated", "other") },
+		func(q *LocalPair, c cluster) { c[users] = strings.ReplaceAll(c[users], "123", "124") },
+		func(q *LocalPair, c cluster) { c["persistentvolumes"] = `{"items":[` + c[pv] + "," + c[pv] + "]}" },
+		func(q *LocalPair, c cluster) { c["volumeattachments.storage.k8s.io"] = `{"items":[{}]}` },
+	} {
+		other := q
+		copy := cluster{}
+		for k, v := range c {
+			copy[k] = v
+		}
+		mutate(&other, copy)
+		if _, _, err := other.bindings(t.Context(), copy); err == nil {
+			t.Fatal("unsafe single binding", i)
+		}
+	}
+}

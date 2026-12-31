@@ -6,7 +6,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"reflect"
 
+	"github.com/Blueteam-au/cMotion/kubernetes/internal/localproof"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/replacement"
 )
 
@@ -24,6 +26,7 @@ type ReplicaBinding struct {
 }
 
 type AdmissionAudit struct {
+	LocalAffinity *localproof.Placement   `json:"localAffinity,omitempty"`
 	Replica       *[2]ReplicaBinding      `json:"replica,omitempty"`
 	RestartPolicy string                  `json:"restartPolicy,omitempty"`
 	Source        Identity                `json:"source"`
@@ -78,18 +81,23 @@ func (i inventory) preview(ctx context.Context, k reader, selected []pod, r *Rep
 	var candidate replacement.Candidate
 	var err error
 	var pair LocalPair
-	if i.StandbyClaim == "" {
+	if i.StandbyClaim == "" && !i.RetainLocalClaim {
 		candidate, err = replacement.Build(raw, src, i.To, name)
 	} else {
 		pair, err = i.localProposal(*row)
 		if err != nil {
 			return block(errReplica.Error())
 		}
-		check.Replica, err = pair.bindings(ctx, k)
+		check.Replica, check.LocalAffinity, err = pair.bindings(ctx, k)
 		if err != nil || check.Replica[0].Claim != row.Volumes[0].Claim || check.Replica[0].Volume != row.Volumes[0].Volume {
 			return block(errReplica.Error())
 		}
-		candidate, err = replacement.BuildLocal(raw, src, i.To, name, pair.Active, pair.Standby)
+		if pair.RetainClaim {
+			r.Requirements = append(r.Requirements, "the lab must verify MutablePVNodeAffinity, retire the old mount and confirm conditional PV placement before releasing this Pod")
+			candidate, err = replacement.KeepLocal(raw, src, i.To, name, pair.Active)
+		} else {
+			candidate, err = replacement.BuildLocal(raw, src, i.To, name, pair.Active, pair.Standby)
+		}
 	}
 	if err != nil {
 		return block(err.Error())
@@ -156,8 +164,8 @@ func (i inventory) preview(ctx context.Context, k reader, selected []pod, r *Rep
 		}
 	}
 	if check.Replica != nil {
-		current, err := pair.bindings(ctx, k)
-		if err != nil || *current != *check.Replica ||
+		current, placement, err := pair.bindings(ctx, k)
+		if err != nil || *current != *check.Replica || !reflect.DeepEqual(placement, check.LocalAffinity) ||
 			check.Reservation != nil && (pair.Pending == nil || *pair.Pending != *check.Reservation) {
 			check.Result = "stale"
 			return block("local claim, retained PV or gated Pod changed during admission inspection")

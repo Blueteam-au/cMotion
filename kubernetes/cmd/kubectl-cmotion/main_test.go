@@ -320,12 +320,36 @@ func TestOptInNativeRequest(t *testing.T) {
 	}
 }
 
+func TestNativeRetainedClaimOptions(t *testing.T) {
+	for _, subject := range []string{"move pod/cache -n motion-runtime", "evacuate node/worker-a --all-namespaces"} {
+		base := subject + " --native-lab --to worker-b --retain-local-claim"
+		if _, err := parse(strings.Fields(base)); err == nil {
+			t.Fatal("implicit claim mutation", subject)
+		}
+		if o, err := parse(strings.Fields(base + " --include-volumes")); err != nil || !o.retainLocal || !o.nativeLab {
+			t.Fatal(subject, err)
+		}
+	}
+	for _, subject := range []string{"move statefulset/store", "move deployment/web"} {
+		if _, err := parse(strings.Fields(subject + " -n motion-runtime --native-lab --to worker-b --retain-local-claim --include-volumes")); err == nil {
+			t.Fatal("unsupported retained controller volume", subject)
+		}
+	}
+}
+
 func TestExplicitStandbyClaimIsPreviewOnly(t *testing.T) {
 	for _, command := range []string{
 		"plan pod/cache -n app --audit-volumes --audit-admission",
 		"move pod/cache -n app --dry-run --include-volumes --compare-reservation copy-0123456789ab",
 		"check pod/cache -n app --include-volumes --audit-admission",
 	} {
+		kept, err := parse(strings.Fields(command + " --to b --retain-local-claim"))
+		if err != nil || kept.inspect == nil || !kept.inspect.RetainLocalClaim || kept.inspect.StandbyClaim != "" {
+			t.Fatal(command, err)
+		}
+		if _, err := parse(strings.Fields(command + " --to b --retain-local-claim --standby-claim standby")); err == nil {
+			t.Fatal("two strategies")
+		}
 		opts, err := parse(strings.Fields(command + " --to b --standby-claim standby"))
 		if err != nil || opts.inspect == nil || opts.inspect.StandbyClaim != "standby" || !opts.inspect.AuditVolumes {
 			t.Fatal(command, err)
@@ -336,6 +360,9 @@ func TestExplicitStandbyClaimIsPreviewOnly(t *testing.T) {
 		"move pod/cache --native-lab --include-volumes", "move pod/cache --journal /private",
 		"move cache", "evacuate node/a --dry-run --audit-volumes",
 	} {
+		if opts, err := parse(strings.Fields(command + " --to worker-b -n motion-runtime --retain-local-claim")); (err == nil) != (command == "move pod/cache --native-lab --include-volumes") || err == nil && !opts.retainLocal {
+			t.Fatal(command)
+		}
 		if _, err := parse(strings.Fields(command + " --to worker-b -n motion-runtime --standby-claim standby")); err == nil {
 			t.Fatal(command)
 		}

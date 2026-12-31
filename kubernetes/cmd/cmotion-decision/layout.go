@@ -35,7 +35,7 @@ func (s state) validLayout() bool {
 		frozen = false
 	case "Reserved", "SandboxReady":
 		frozen = s.lateSandbox()
-	case "RevokingLocal", "LocalRevoked", "ActivatingLocal":
+	case "RevokingLocal", "LocalRevoked", "RelocatingPV", "ActivatingLocal":
 		if s.Storage != "local" || s.Origin.Local == (importedLocal{}) {
 			return false
 		}
@@ -61,7 +61,7 @@ func (s state) validLayout() bool {
 	}
 	d := s.Destination
 	expected := executionComparison{ProcessLayout: "match", ApplicationContinuity: "unverified"}
-	if s.Origin.Local != (importedLocal{}) {
+	if s.Origin.Local != (importedLocal{}) && !s.Origin.Local.RetainClaim {
 		expected.SourceLocalPV, expected.TargetLocalPV = "cmotion-"+s.Source.Node, "cmotion-"+s.Target
 	}
 	return s.LayoutComparison != nil && *s.LayoutComparison == expected &&

@@ -25,7 +25,7 @@ func Read(ctx context.Context, k Client, name string) (Object, error) {
 
 // Run submits a single intent. Never retry an ambiguous create as a second
 // job. Print its name before the first write so a lost response is recoverable.
-func Run(ctx context.Context, k Client, cmd kube.Command, include bool, out, log io.Writer) error {
+func Run(ctx context.Context, k Client, cmd kube.Command, include VolumeOptions, out, log io.Writer) error {
 	s, err := prepare(ctx, k, cmd.Name, cmd.To, include)
 	if err != nil {
 		return err

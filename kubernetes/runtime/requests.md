@@ -58,6 +58,19 @@ kubectl describe nativemigration "$name" -n motion-runtime
 * Use `--include-volumes` only when the selected member or batch includes storage. The two qualified storage layouts are one retained local PV and PVC per worker for a standalone Pod, or one backend-fenced NFS CSI claim for a single StatefulSet ordinal. Local replication requires the source and destination claim and volume UIDs, disjoint node affinity, empty standby, a complete mount audit and the verified final delta. NFS requires the same claim and volume, driver and node observations and exclusive backend access. Temporary storage access is controlled by the storage protocol regardless of the request.
 * Every status result includes the source and replacement Pod UIDs for each confirmed move and whole milliseconds rounded up. An evacuation reports `evacuationClear` only after the final cordoned inventory. It never authorizes worker termination. Private execution identifiers, checksums and credentials stay out of the CRD.
 
+### Keep the binding of a local claim
+
+Only the [mutable affinity experiment](affinity.md) can request a change of local PV placement. It still requires the original `--include-volumes` opt-in. The additional `--retain-local-claim` flag selects one retained local filesystem. It cannot be combined with a standby or used on controllers. For a dry run of the immutable request, run the following on the isolated cluster with a matching lab identity.
+
+```sh
+kubectl cmotion move pod/inventory-cache -n motion-runtime --to worker-b \
+  --native-lab --dry-run --include-volumes --retain-local-claim
+kubectl cmotion evacuate node/worker-b --all-namespaces --to worker-a \
+  --native-lab --dry-run --include-volumes --retain-local-claim
+```
+
+The second example assumes a complete outward move of the enrolled workloads and a cordoned worker B. A retained request fixes both original binding UIDs and both resource versions. The coordinator must see the same placement as the previous committed owner, then the exact new placement after activation. A different version or marker prevents public success even when a Pod appears Ready. The short-lived identity for changing placement is separate from the requester and reporter.
+
 ## Permissions and recovery
 
 The lab requests [short-lived ServiceAccount tokens](https://kubernetes.io/docs/reference/kubectl/generated/kubectl_create/kubectl_create_token/) for the submitter and status coordinator. Each gets separate local client configuration. The submitter may create, read and list requests. The coordinator may read requests and patch their status. Both need global workload and storage visibility for evacuation and alias checks. The [authorization tests](https://kubernetes.io/docs/reference/kubectl/generated/kubectl_auth/kubectl_auth_can-i/) include denials for Pod creation, eviction, status changes to Pods, Node and PV changes and Secret reads. Keep this access on disposable clusters. The separate test driver still requires cluster administration and privileged access to the workers.

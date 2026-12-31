@@ -7,9 +7,17 @@ import (
 // Both claims and the initial active directory predate installation of
 // the restore handler. Only the current owner can advance the active root.
 type importedLocal struct {
+	RetainClaim              bool `json:",omitempty"`
 	Node, Root, PrefixSHA256 string
 	FD, Offset               int64
 	Active, Standby          localBinding
+}
+
+func (d importedLocal) pvName(node string) string {
+	if d.RetainClaim {
+		return localproof.Catalog
+	}
+	return "cmotion-" + node
 }
 
 func (s state) validImportedLocal() bool {
@@ -17,11 +25,19 @@ func (s state) validImportedLocal() bool {
 	d := o.Local
 	if s.Kind != "Pod" || s.App != "solo" || s.Storage != "local" || s.Source.Container != "catalog" ||
 		s.restartPolicy() != "Never" || s.Group != nil || s.GuardedRestore || s.DirectTCP || s.SupervisedRelay ||
-		s.ServiceIsolation || s.DirtyPages || s.MountScope == nil || s.ClaimState == nil || s.Profile.LocalPV != "cmotion-"+s.Source.Node ||
+		s.ServiceIsolation || s.DirtyPages || s.MountScope == nil || s.ClaimState == nil || s.Profile.LocalPV != d.pvName(s.Source.Node) ||
 		!s.DirectCRI || !s.LayoutAudited || !txID.MatchString(o.Layout) || o.ResidentBytes != 0 ||
 		o.Single != (importedController{}) || o.Template != (templateBinding{}) || o.HTTP != (httpWitness{}) ||
 		o.ControllerUID != "" || o.ParentUID != "" || p == nil || p.RestartPolicy != "Never" || p.Replica == nil ||
 		!txID.MatchString(d.Root) || d.FD < 3 || d.Offset != int64(localproof.CatalogOffset) || !txID.MatchString(d.PrefixSHA256) {
+		return false
+	}
+	if (p.LocalAffinity != nil) != d.RetainClaim || (d.Active == d.Standby) != d.RetainClaim {
+		return false
+	}
+	if a := p.LocalAffinity; a != nil && (!a.Valid() || a.Node != s.Source.Node || a.Volume != d.Active.PV ||
+		a.Claim != d.Active.Claim || a.Version != p.Replica[0].Volume.Version || p.Replica[0] != p.Replica[1] ||
+		p.Source.Namespace != "motion-runtime" || s.Target != "worker-a" && s.Target != "worker-b") {
 		return false
 	}
 	refs := s.localBindings()
@@ -31,7 +47,7 @@ func (s state) validImportedLocal() bool {
 	}
 	for n, worker := range []string{s.Source.Node, s.Target} {
 		v, link := p.Replica[n], refs[worker]
-		name := "cmotion-" + worker
+		name := d.pvName(worker)
 		if worker != d.Node && link != d.Standby ||
 			v.Claim.Kind != "PersistentVolumeClaim" || v.Claim.Namespace != p.Source.Namespace ||
 			v.Claim.Name != name || v.Claim.UID != link.Claim || v.Claim.Version == "" ||

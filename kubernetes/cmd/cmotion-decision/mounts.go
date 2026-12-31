@@ -45,7 +45,7 @@ func (s state) beginMounts() bool {
 		}
 		for _, name := range []string{a, b} {
 			ref := pair[name]
-			if m.Volumes[name] != (volumeIdentity{"cmotion-" + name, ref.PV, ref.Claim}) {
+			if m.Volumes[name] != (volumeIdentity{s.Origin.Local.pvName(name), ref.PV, ref.Claim}) {
 				return false
 			}
 		}
@@ -63,7 +63,7 @@ func (s state) expectedMount() (worker, uid string, needed bool) {
 		return s.Source.Node, s.Source.UID, true
 	case "ReleasedStorage":
 		return "", "", s.Storage == "local"
-	case "RevokingLocal", "LocalRevoked", "ActivatingLocal", "StorageStopped", "StartingStorage", "Detached", "AllowingAttach":
+	case "RevokingLocal", "LocalRevoked", "RelocatingPV", "ActivatingLocal", "StorageStopped", "StartingStorage", "Detached", "AllowingAttach":
 		return "", "", true
 	case "Restoring":
 		return s.Target, s.Candidate.UID, true

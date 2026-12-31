@@ -151,7 +151,7 @@ func TestProjection(t *testing.T) {
 	p := plan.PodPlan{Identity: id("Pod", j.Spec.Members[0].Ref), From: j.Spec.Source.Name, FromUID: j.Spec.Source.UID, Containers: []plan.ContainerPlan{{Ready: true}}}
 	r := plan.Report{Subject: p.Identity, Scope: Namespace, Destination: id("Node", j.Spec.Destination), Pods: []plan.PodPlan{p}}
 	read := func(include bool) (Spec, error) {
-		return project(r, j.Spec.NamespaceUID, j.Spec.RuntimeClassUID, include, nil)
+		return project(r, j.Spec.NamespaceUID, j.Spec.RuntimeClassUID, VolumeOptions{Include: include}, nil)
 	}
 	if s, err := read(false); err != nil || !s.Equal(j.Spec) {
 		t.Fatal(err)
@@ -226,5 +226,79 @@ func TestLocalIntentNeedsTwoDistinctPairs(t *testing.T) {
 	s.Subject = Subject{"StatefulSet", Ref{"db", identity(14)}}
 	if s.Valid() {
 		t.Fatal("unsafe controller replica")
+	}
+}
+
+func TestRetainedClaimNeedsTwoVersionsAndNoStandby(t *testing.T) {
+	s := example().Spec
+	s.IncludeVolumes = true
+	p := &s.Members[0]
+	p.ClaimUID, p.VolumeUID = identity(10), identity(11)
+	p.RetainedClaimVersion, p.RetainedVolumeVersion = "unchanged", "other-1"
+	if !s.Valid() || !s.Local() || !s.RetainsLocalClaim() {
+		t.Fatal("explicit retained local claim refused")
+	}
+	original := *p
+	for i, invalid := range []func(*Member){
+		func(p *Member) { p.ClaimUID = "" },
+		func(p *Member) { p.VolumeUID = "" },
+		func(p *Member) { p.RetainedClaimVersion = "" },
+		func(p *Member) { p.RetainedVolumeVersion = "" },
+		func(p *Member) { p.RetainedVolumeVersion = " " },
+		func(p *Member) { p.RetainedClaimVersion = strings.Repeat("1", 129) },
+		func(p *Member) { p.TargetClaimUID = identity(15); p.TargetVolumeUID = identity(16) },
+	} {
+		*p = original
+		invalid(p)
+		if s.Valid() {
+			t.Fatal("unsafe intent", i)
+		}
+	}
+	*p = original
+	s.Subject = Subject{"StatefulSet", Ref{"db", identity(15)}}
+	if s.Valid() {
+		t.Fatal("controller retained claim not qualified")
+	}
+	s.Subject = Subject{"Node", s.Source}
+	s.Action = "Evacuate"
+	if !s.Valid() {
+		t.Fatal("worker request refused")
+	}
+	s.IncludeVolumes = false
+	if s.Valid() {
+		t.Fatal("silent storage mutation")
+	}
+}
+
+func TestRetainedProjectionBindsOnlyExplicitVersions(t *testing.T) {
+	s := example().Spec
+	p := plan.PodPlan{Identity: plan.Identity{Kind: "Pod", Namespace: Namespace, Name: s.Subject.Name, UID: s.Subject.UID},
+		From: s.Source.Name, FromUID: s.Source.UID, Containers: []plan.ContainerPlan{{Ready: true}}}
+	v := plan.VolumePlan{Claim: plan.Identity{Kind: "PersistentVolumeClaim", Name: "cmotion-catalog", Namespace: Namespace, UID: identity(9), Version: "opaque-A"},
+		Volume:   plan.Identity{Kind: "PersistentVolume", Name: "cmotion-catalog", UID: identity(10), Version: "opaque-B"},
+		Strategy: "local-replication", Blockers: []string{plan.LocalFence}, PathAudit: &plan.PathAudit{Family: "local"}, AliasesAudited: true,
+		ClaimState: &plan.ClaimState{RequestedBytes: 1, ReportedBytes: 1, VolumeBytes: 1, AccessModesMatch: true, ConditionsClear: true, ResizeClear: true, ModificationClear: true, Attributes: "none", Health: "unreported"}}
+	p.Volumes = []plan.VolumePlan{v}
+	r := plan.Report{Scope: Namespace, Subject: p.Identity, Destination: plan.Identity{Kind: "Node", Name: s.Destination.Name, UID: s.Destination.UID}, Pods: []plan.PodPlan{p}}
+	both := VolumeOptions{Include: true, RetainLocalClaim: true}
+	bindings := &[2]plan.VolumePlan{v, v}
+	current, err := project(r, s.NamespaceUID, s.RuntimeClassUID, both, bindings)
+	if err != nil || current.Members[0].RetainedClaimVersion != "opaque-A" || current.Members[0].RetainedVolumeVersion != "opaque-B" {
+		t.Fatal("wrong projection", err)
+	}
+	for _, options := range []VolumeOptions{{Include: true}, {RetainLocalClaim: true}, {}} {
+		if _, err := project(r, s.NamespaceUID, s.RuntimeClassUID, options, bindings); err == nil {
+			t.Fatal("implicit retention")
+		}
+	}
+	bindings[1].Volume.Version = "new"
+	if _, err := project(r, s.NamespaceUID, s.RuntimeClassUID, both, bindings); err == nil {
+		t.Fatal("inconsistent versions")
+	}
+	bindings[0].Volume.Version = "new"
+	r.Pods[0].Volumes[0].Volume.Version = "new"
+	updated, err := project(r, s.NamespaceUID, s.RuntimeClassUID, both, bindings)
+	if err != nil || updated.Equal(current) {
+		t.Fatal("reused an earlier intent", err)
 	}
 }

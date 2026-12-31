@@ -387,3 +387,29 @@ func TestLocalPreDumpRequiresQualifiedAOF(t *testing.T) {
 		}
 	}
 }
+
+func TestRetainedCatalogVolumeCannotSwitchNames(t *testing.T) {
+	catalog := func(uid, pv string) string {
+		raw := strings.Replace(bundle(uid), "kubernetes.io~csi/disk/mount", "kubernetes.io~local-volume/"+pv, 1)
+		return strings.Replace(raw, `"io.kubernetes.cri.container-name":"server"`, `"io.kubernetes.cri.container-name":"catalog"`, 1)
+	}
+	src, err := contract(catalog(srcUID, "cmotion-catalog"))
+	if err != nil || src.LocalPV != "cmotion-catalog" || src.CSI {
+		t.Fatal(src, err)
+	}
+	dest, err := contract(catalog(dstUID, "cmotion-catalog"))
+	if err != nil || src.Digest != dest.Digest {
+		t.Fatal("same binding rejected", err)
+	}
+	other, err := contract(catalog(dstUID, "cmotion-worker-b"))
+	if err != nil || src.Digest == other.Digest {
+		t.Fatal("retained PV alias", err)
+	}
+	src.UID, src.LocalPV = dstUID, other.LocalPV
+	if (ticket{SourceUID: srcUID, Target: src}).validate(other) == nil {
+		t.Fatal("retargeted a same-claim restore")
+	}
+	if _, err := contract(strings.Replace(bundle(srcUID), "kubernetes.io~csi/disk/mount", "kubernetes.io~local-volume/cmotion-catalog", 1)); err == nil {
+		t.Fatal("non-catalog retained PV accepted")
+	}
+}

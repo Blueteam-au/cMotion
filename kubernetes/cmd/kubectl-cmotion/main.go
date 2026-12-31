@@ -25,6 +25,7 @@ import (
 )
 
 type options struct {
+	retainLocal       bool
 	nativeLab         bool
 	runtimeInventory  string
 	workerEvidence    string
@@ -78,6 +79,7 @@ Use kubectl get motionworkloads,migrations -n cmotion-system for status.`)
 	f.StringVar(&o.mountEvidence, "mount-evidence", "", "compare fresh cmotion-mounts output for all selected workers from a regular file or - and audit volume aliases")
 	f.StringVar(&o.ebsEvidence, "ebs-evidence", "", "compare EC2 DescribeVolumes JSON from a regular file or - and audit volume aliases")
 	f.StringVar(&o.evidence, "cri-evidence", "", "compare trusted cmotion-cri JSON receipts from a regular file or - for stdin")
+	f.BoolVar(&o.retainLocal, "retain-local-claim", false, "keep the sole experimental local PVC in an admission check or explicit --native-lab volume request")
 	f.StringVar(&standby, "standby-claim", "", "audit a retained local PVC pair for a gated standalone Pod (requires volume auditing)")
 	f.StringVar(&reservation, "compare-reservation", "", "compare an existing unscheduled copy Pod with the original by name (read-only)")
 	f.BoolVar(&auditEvictions, "audit-evictions", false, "test each selected running Pod through the Eviction API with dryRun=All (requires create pods/eviction)")
@@ -118,7 +120,7 @@ Use kubectl get motionworkloads,migrations -n cmotion-system for status.`)
 	f.Visit(func(opt *flag.Flag) {
 		if o.nativeLab {
 			switch opt.Name {
-			case "native-lab", "to", "n", "namespace", "context", "kubeconfig", "all-namespaces", "include-volumes", "wait", "timeout", "dry-run":
+			case "native-lab", "to", "n", "namespace", "context", "kubeconfig", "all-namespaces", "include-volumes", "retain-local-claim", "wait", "timeout", "dry-run":
 			default:
 				invalid = opt.Name
 			}
@@ -157,6 +159,9 @@ Use kubectl get motionworkloads,migrations -n cmotion-system for status.`)
 		}
 		individual := o.cmd.Action == "move" && workload && opts.Namespace == nativejob.Namespace && !all
 		node := o.cmd.Action == "evacuate" && kind == "node" && all && !explicitNS && nativejob.Worker(strings.TrimPrefix(o.cmd.Name, "node/"))
+		if o.retainLocal && (!o.volumes || !node && kind != "pod") {
+			return o, errors.New("--retain-local-claim needs --include-volumes and a lab Pod or whole worker")
+		}
 		if f.NArg() != 0 || o.timeout <= 0 || !nativejob.Worker(o.cmd.To) || !(individual || node) || opts.Validate() != nil {
 			return o, errors.New("--native-lab requires an explicit move in motion-runtime or all-namespace node evacuation between lab workers")
 		}
@@ -177,7 +182,7 @@ Use kubectl get motionworkloads,migrations -n cmotion-system for status.`)
 		o.inspect = &plan.Options{
 			Resource: o.cmd.Name, To: o.cmd.To, AllNamespaces: all,
 			Snapshots: snapshots || auditSnapshots, AuditSnapshots: auditSnapshots,
-			AuditRoutes: routes, AuditPlacement: placement, AuditOCI: auditOCI, AuditAdmission: auditAdmission, Reservation: reservation, StandbyClaim: standby, AuditEvictions: auditEvictions,
+			AuditRoutes: routes, AuditPlacement: placement, AuditOCI: auditOCI, AuditAdmission: auditAdmission, Reservation: reservation, StandbyClaim: standby, RetainLocalClaim: o.retainLocal, AuditEvictions: auditEvictions,
 			AuditVolumes: audit || auditSnapshots || o.volumes || o.ebsEvidence != "" || o.csiEvidence != "" || o.mountEvidence != "",
 		}
 		if explicitNS {
@@ -192,7 +197,7 @@ Use kubectl get motionworkloads,migrations -n cmotion-system for status.`)
 		}
 		return o, o.inspect.Validate()
 	}
-	if all || auditEvictions || auditAdmission || standby != "" || reservation != "" || snapshots || auditSnapshots || audit || routes || placement || o.workerEvidence != "" || o.evidence != "" || o.ebsEvidence != "" || o.csiEvidence != "" || o.mountEvidence != "" {
+	if all || auditEvictions || auditAdmission || o.retainLocal || standby != "" || reservation != "" || snapshots || auditSnapshots || audit || routes || placement || o.workerEvidence != "" || o.evidence != "" || o.ebsEvidence != "" || o.csiEvidence != "" || o.mountEvidence != "" {
 		return o, errors.New("use inventory options with a native plan, check or dry run")
 	}
 	pod := strings.HasPrefix(o.cmd.Name, "pod/")
@@ -231,7 +236,7 @@ func main() {
 			client, err = o.client.SelectedNamespace(ctx)
 			if err == nil {
 				client.Namespace = nativejob.Namespace
-				err = nativejob.Run(ctx, client, o.cmd, o.volumes, os.Stdout, os.Stderr)
+				err = nativejob.Run(ctx, client, o.cmd, nativejob.VolumeOptions{Include: o.volumes, RetainLocalClaim: o.retainLocal}, os.Stdout, os.Stderr)
 			}
 		} else if o.inspect != nil {
 			err = o.inspectWorkload(ctx, os.Stdout)

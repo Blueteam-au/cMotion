@@ -137,6 +137,21 @@ func TestRetargetLocalClaim(t *testing.T) {
 	if _, err := Build(in, s, "worker-b", copyName); err == nil {
 		t.Fatal("implicitly switched to local storage")
 	}
+	kept, err := KeepLocal(in, s, "worker-b", copyName, "data-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := kept.Request()
+	_, reserved, ok := decode(manifest)
+	if err != nil || !ok || reserved["nodeName"] != nil || !bytes.Contains(manifest, []byte("data-a")) ||
+		reserved["nodeSelector"].(object)[Hostname] != "worker-b" || reserved["schedulingGates"] == nil {
+		t.Fatal("lost original claim or gate")
+	}
+	for _, other := range []string{"", "data-b"} {
+		if _, err := KeepLocal(in, s, "worker-b", copyName, other); err == nil {
+			t.Fatal("unbound retained claim")
+		}
+	}
 	c, err := BuildLocal(in, s, "worker-b", copyName, "data-a", "data-b")
 	if err != nil {
 		t.Fatal(err)

@@ -20,8 +20,9 @@ const (
 )
 
 var (
-	id      = regexp.MustCompile("^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$")
-	jobName = regexp.MustCompile("^native-[a-f0-9]{32}$")
+	id         = regexp.MustCompile("^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$")
+	versionKey = regexp.MustCompile(`^[!-~]{1,128}$`)
+	jobName    = regexp.MustCompile("^native-[a-f0-9]{32}$")
 )
 
 type Object struct {
@@ -44,10 +45,12 @@ type Subject struct {
 
 type Member struct {
 	Ref
-	ClaimUID        string `json:"claimUID,omitempty"`
-	VolumeUID       string `json:"volumeUID,omitempty"`
-	TargetClaimUID  string `json:"targetClaimUID,omitempty"`
-	TargetVolumeUID string `json:"targetVolumeUID,omitempty"`
+	RetainedClaimVersion  string `json:"retainedClaimVersion,omitempty"`
+	RetainedVolumeVersion string `json:"retainedVolumeVersion,omitempty"`
+	ClaimUID              string `json:"claimUID,omitempty"`
+	VolumeUID             string `json:"volumeUID,omitempty"`
+	TargetClaimUID        string `json:"targetClaimUID,omitempty"`
+	TargetVolumeUID       string `json:"targetVolumeUID,omitempty"`
 }
 
 type Spec struct {
@@ -90,9 +93,13 @@ func (s Spec) Member(uid string) (Member, bool) {
 	return Member{}, false
 }
 
+func (s Spec) RetainsLocalClaim() bool {
+	return slices.ContainsFunc(s.Members, func(m Member) bool { return m.RetainedVolumeVersion != "" })
+}
+
 func (s Spec) Local() bool {
 	for _, m := range s.Members {
-		if m.TargetClaimUID != "" {
+		if m.TargetClaimUID != "" || m.RetainedVolumeVersion != "" {
 			return true
 		}
 	}
@@ -158,6 +165,12 @@ func (s Spec) Valid() bool {
 		}
 		seen[p.UID] = true
 		last = p.Name
+		if p.RetainedClaimVersion != "" || p.RetainedVolumeVersion != "" {
+			if !versionKey.MatchString(p.RetainedClaimVersion) || !versionKey.MatchString(p.RetainedVolumeVersion) ||
+				p.ClaimUID == "" || p.TargetClaimUID != "" || p.TargetVolumeUID != "" {
+				return false
+			}
+		}
 		if p.TargetClaimUID != "" || p.TargetVolumeUID != "" {
 			if p.ClaimUID == "" || !id.MatchString(p.TargetClaimUID) || !id.MatchString(p.TargetVolumeUID) ||
 				p.TargetClaimUID == p.TargetVolumeUID || seen[p.TargetClaimUID] || seen[p.TargetVolumeUID] {

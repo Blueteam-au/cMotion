@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"slices"
 
+	"github.com/Blueteam-au/cMotion/kubernetes/internal/localproof"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/nativejob"
 )
 
@@ -144,6 +145,10 @@ func requestMounts(s nativejob.Spec, m nativejob.Member, mounts *mountScope, sto
 	if a.ClaimUID != m.ClaimUID || a.UID != m.VolumeUID {
 		return false
 	}
+	if m.RetainedVolumeVersion != "" {
+		return storage == "local" && mounts.Stats == nil && a == b && a.Name == localproof.Catalog &&
+			m.TargetClaimUID == "" && m.TargetVolumeUID == "" && m.RetainedClaimVersion != ""
+	}
 	if m.TargetClaimUID != "" {
 		return storage == "local" && mounts.Stats == nil && b.ClaimUID == m.TargetClaimUID && b.UID == m.TargetVolumeUID
 	}
@@ -164,6 +169,15 @@ func (l *ledger) recordRequest(n state) error {
 		n.Target != s.Destination.Name || *n.NativeRequest != (nativejob.Scope{UID: r.Object.Metadata.UID, SourceUID: s.Source.UID,
 		DestinationUID: s.Destination.UID, RuntimeClassUID: s.RuntimeClassUID}) {
 		return errRequest
+	}
+	if (m.RetainedVolumeVersion != "") != n.Origin.Local.RetainClaim {
+		return errRequest
+	}
+	if n.Origin.Local.RetainClaim {
+		if !n.validImportedLocal() || n.initialPlacement().Version != m.RetainedVolumeVersion ||
+			n.PodPreview.Replica[0].Claim.Version != m.RetainedClaimVersion {
+			return errRequest
+		}
 	}
 	if !requestMounts(s, m, n.MountScope, n.Storage) {
 		return errRequest
@@ -286,6 +300,12 @@ func (l *ledger) requestResult() (nativejob.Progress, error) {
 		}
 		if g := o.Group; g != nil {
 			owner.Containers[g.Task.Container] = g.Task.ID
+		}
+		if o.LocalPlacement != nil {
+			if p.Placement != nil || !s.RetainsLocalClaim() || o.Task.Node != o.LocalPlacement.Node || !o.LocalPlacement.Valid() {
+				return p, errRequest
+			}
+			p.Placement = o.LocalPlacement
 		}
 		p.Owners = append(p.Owners, owner)
 		delete(expected, o.Task.UID)

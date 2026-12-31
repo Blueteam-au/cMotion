@@ -2,16 +2,20 @@ package plan
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 
+	"github.com/Blueteam-au/cMotion/kubernetes/internal/localproof"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/replacement"
 )
 
 // LocalPair describes two independently bound, retained lab filesystems.
 // Active and Standby are claim names. A fixed path may occur on both
-// workers only with exact, disjoint node affinity.
+// workers only with exact, disjoint node affinity. RetainClaim is a
+// separate, explicit experiment with one binding and mutable PV affinity.
 type LocalPair struct {
+	RetainClaim                              bool
 	Namespace, Active, Standby, Path, PodUID string
 	Pending                                  *Identity
 	From, To                                 Identity
@@ -23,9 +27,17 @@ var errReplica = errors.New("unverified local claim pair, affinity, path, attach
 // replaces the separate host mount and directory identity checks.
 func (q LocalPair) Inspect(ctx context.Context, k reader) ([2]VolumePlan, error) {
 	var empty [2]VolumePlan
-	if !validName(q.Namespace) || !validName(q.Active) || !validName(q.Standby) || q.Active == q.Standby ||
+	if !validName(q.Namespace) || !validName(q.Active) || !validName(q.Standby) || (q.Active == q.Standby) != q.RetainClaim ||
 		q.PodUID == "" || q.From.Name == q.To.Name || q.From.UID == q.To.UID || q.Path == "" {
 		return empty, errReplica
+	}
+	count := 2
+	if q.RetainClaim {
+		if q.Namespace != "motion-runtime" || q.Active != localproof.Catalog || q.Path != localproof.Path ||
+			(q.From.Name != "worker-a" && q.From.Name != "worker-b") || (q.To.Name != "worker-a" && q.To.Name != "worker-b") {
+			return empty, errReplica
+		}
+		count = 1
 	}
 	i := inventory{Options: Options{AuditVolumes: true, Namespace: q.Namespace, To: q.To.Name}, nodes: map[string]node{}}
 	for _, worker := range []Identity{q.From, q.To} {
@@ -41,7 +53,7 @@ func (q LocalPair) Inspect(ctx context.Context, k reader) ([2]VolumePlan, error)
 	if list(ctx, k, true, "pods", &i.pods) != nil || list(ctx, k, true, "persistentvolumeclaims", &i.claims) != nil ||
 		list(ctx, k, false, "persistentvolumes", &volumes) != nil ||
 		list(ctx, k, false, "volumeattachments.storage.k8s.io", &i.attachments) != nil ||
-		len(i.claims) != 2 || len(volumes) != 2 || len(i.attachments) != 0 {
+		len(i.claims) != count || len(volumes) != count || len(i.attachments) != 0 {
 		return empty, errReplica
 	}
 	i.volumes = map[string]persistentVolume{}
@@ -108,6 +120,12 @@ func (q LocalPair) compare(i inventory) ([2]VolumePlan, error) {
 		if !v.AliasesAudited || len(v.Blockers) > 0 || v.PathAudit == nil || v.PathAudit.Family != "local" {
 			return empty, errReplica
 		}
+		if q.RetainClaim {
+			if name != v.Volume.Name || v.Volume.UID == v.Claim.UID || v.Volume.Version == "" || v.Claim.Version == "" {
+				return empty, errReplica
+			}
+			return [2]VolumePlan{v, v}, nil
+		}
 		result[n] = v
 	}
 	a, b := result[0], result[1]
@@ -153,6 +171,9 @@ func (i inventory) localProposal(row PodPlan) (LocalPair, error) {
 	q := LocalPair{Namespace: i.Namespace, PodUID: row.UID, Active: v.Claim.Name,
 		Standby: i.StandbyClaim, Path: pv.Spec.Local.Path,
 		From: ref("Node", i.nodes[row.From].Metadata), To: ref("Node", i.nodes[i.To].Metadata)}
+	if i.RetainLocalClaim {
+		q.RetainClaim, q.Standby = true, q.Active
+	}
 	if i.Reservation != "" {
 		for _, p := range i.pods {
 			if p.Metadata.Name == i.Reservation && p.Metadata.Namespace == i.Namespace {
@@ -170,17 +191,40 @@ func (i inventory) localProposal(row PodPlan) (LocalPair, error) {
 	return q, nil
 }
 
-func (q LocalPair) bindings(ctx context.Context, k reader) (*[2]ReplicaBinding, error) {
+func (q LocalPair) bindings(ctx context.Context, k reader) (*[2]ReplicaBinding, *localproof.Placement, error) {
 	volumes, err := q.Inspect(ctx, k)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var pair [2]ReplicaBinding
 	for n, v := range volumes {
 		if v.Claim.Version == "" || v.Volume.Version == "" {
-			return nil, errReplica
+			return nil, nil, errReplica
 		}
 		pair[n] = ReplicaBinding{Claim: v.Claim, Volume: v.Volume}
 	}
-	return &pair, nil
+	if !q.RetainClaim {
+		return &pair, nil, nil
+	}
+	p, err := q.Placement(ctx, k, pair[0])
+	if err != nil {
+		return nil, nil, err
+	}
+	return &pair, &p, nil
+}
+
+// Placement adds the exact affinity and object fingerprint to a recently
+// inspected same-claim binding. Presence of an object is not a write permit.
+func (q LocalPair) Placement(ctx context.Context, k reader, v ReplicaBinding) (localproof.Placement, error) {
+	var raw json.RawMessage
+	if !q.RetainClaim || q.Active != localproof.Catalog || q.Active != q.Standby || q.Namespace != "motion-runtime" ||
+		get(ctx, k, "persistentvolumes", q.Active, &raw) != nil {
+		return localproof.Placement{}, errReplica
+	}
+	p, err := localproof.ObservePV(raw)
+	if err != nil || p.Node != q.From.Name || p.Claim != v.Claim.UID || p.Volume != v.Volume.UID ||
+		p.Version != v.Volume.Version || v.Claim.Name != q.Active || v.Volume.Name != q.Active {
+		return localproof.Placement{}, errReplica
+	}
+	return p, nil
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/Blueteam-au/cMotion/internal/migration"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/cristatus"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/csifence"
+	"github.com/Blueteam-au/cMotion/kubernetes/internal/localproof"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/nativejob"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/plan"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/postexit"
@@ -24,6 +25,7 @@ import (
 )
 
 type owner struct {
+	LocalPlacement                   *localproof.Placement   `json:",omitempty"`
 	ClaimState                       *plan.ClaimState        `json:",omitempty"`
 	CatalogDigest                    string                  `json:",omitempty"`
 	RestartPolicy                    string                  `json:",omitempty"`
@@ -123,6 +125,9 @@ func (l *ledger) record(next json.RawMessage) error {
 		if l.Seen[n.Tx] {
 			return errors.New("reused transaction")
 		}
+		if !n.continuesPlacement(previous, exists) {
+			return localproof.ErrAffinity
+		}
 		if !exists && n.Origin != (origin{}) && n.Origin.UID != n.Source.UID {
 			return errors.New("missing pre-existing Pod owner")
 		}
@@ -184,7 +189,7 @@ func (l *ledger) record(next json.RawMessage) error {
 		if postexit.Enabled && n.Phase == "Committed" && n.restartPolicy() == "Always" && n.Source.Container == "catalog" && n.SourceRetired {
 			catalogDigest = n.Profile.Digest
 		}
-		l.Owners[n.App] = owner{ClaimState: n.ClaimState, CatalogDigest: catalogDigest, RestartPolicy: n.restartPolicy(), PodRuntimeClass: n.reservationClass(), Origin: n.Origin, LocalRoot: localRoot, LocalBindings: n.localBindings(), MountScope: n.MountScope, Routes: n.sourceBinding(), SystemdCgroup: n.SourceRuntime.SystemdCgroup, CRI: identity, Task: current, Service: n.Service, Control: n.Control, Pool: n.pool(), Kind: n.Kind, SubjectUID: n.SubjectUID,
+		l.Owners[n.App] = owner{LocalPlacement: n.committedPlacement(), ClaimState: n.ClaimState, CatalogDigest: catalogDigest, RestartPolicy: n.restartPolicy(), PodRuntimeClass: n.reservationClass(), Origin: n.Origin, LocalRoot: localRoot, LocalBindings: n.localBindings(), MountScope: n.MountScope, Routes: n.sourceBinding(), SystemdCgroup: n.SourceRuntime.SystemdCgroup, CRI: identity, Task: current, Service: n.Service, Control: n.Control, Pool: n.pool(), Kind: n.Kind, SubjectUID: n.SubjectUID,
 			Storage: n.Storage, RunID: n.Before.RunID, Writes: n.Resumed.Count, Publication: publication, Share: share,
 			Session: n.Before.Session, SessionService: n.SessionService, Group: n.groupOwner(), Policy: n.OriginalPolicy, Placement: n.OriginalPlacement,
 			Tree: n.SourceRuntime.Tree, Config: n.OriginalConfig}
@@ -195,10 +200,10 @@ func (l *ledger) record(next json.RawMessage) error {
 
 func run(args []string, in io.Reader, out io.Writer) error {
 	observing := len(args) == 2 && (args[0] == "record" || args[0] == "evacuate" || postexit.Enabled && args[0] == "after-exit")
-	addressed := len(args) == 3 && (args[0] == "recover" || args[0] == "witness-eviction" || args[0] == "prepare-pod" || args[0] == "audit-service") && txID.MatchString(args[2])
+	addressed := len(args) == 3 && (args[0] == "recover" || args[0] == "witness-eviction" || args[0] == "pv-affinity" || args[0] == "prepare-pod" || args[0] == "audit-service") && txID.MatchString(args[2])
 	requesting := len(args) == 3 && (args[0] == "start-request" || args[0] == "finish-request") && nativejob.ValidName(args[2])
 	if !observing && !addressed && !requesting || !filepath.IsAbs(args[1]) {
-		return errors.New("expected record DIR, evacuate DIR, start-request DIR NAME, finish-request DIR NAME, prepare-pod DIR TX, audit-service DIR TX, recover DIR TX or witness-eviction DIR TX")
+		return errors.New("expected record DIR, evacuate DIR, start-request DIR NAME, finish-request DIR NAME, prepare-pod DIR TX, pv-affinity DIR TX, audit-service DIR TX, recover DIR TX or witness-eviction DIR TX")
 	}
 	dir := args[1]
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -230,6 +235,9 @@ func run(args []string, in io.Reader, out io.Writer) error {
 	}
 	if args[0] == "audit-service" {
 		return l.auditService(args[2], in, out)
+	}
+	if args[0] == "pv-affinity" {
+		return l.affinity(args[2], in, out)
 	}
 	if args[0] == "prepare-pod" {
 		return l.preparePod(args[2], in, out)

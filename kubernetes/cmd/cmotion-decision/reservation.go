@@ -21,11 +21,14 @@ func (o owner) retainsReservation(s state) bool {
 // observations. Never use a simulated UID to release a scheduling gate.
 func (s state) validReservation() bool {
 	dry, live := s.PodPreview, s.PodReservation
+	if !s.validAffinity() {
+		return false
+	}
 	if dry == nil {
 		return live == nil && s.Origin.Local == (importedLocal{})
 	}
 	local := s.Storage == "local"
-	if local && !s.validImportedLocal() || !local && (s.Storage != "none" || dry.Replica != nil) {
+	if local && !s.validImportedLocal() || !local && (s.Storage != "none" || dry.Replica != nil || dry.LocalAffinity != nil) {
 		return false
 	}
 	src, class := dry.Source, dry.Class

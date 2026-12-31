@@ -4,6 +4,8 @@ The plugin can inspect an existing Kubernetes workload using read-only API calls
 
 Read about [plugin-driven lab requests](requests.md), the [first-write recovery protocol](publication.md), [architecture and compatibility matrix](architecture.md#compatibility-and-next-steps), [two-worker EC2 results](ec2.md), [local validation series](validation.md) and [controller and storage timings](local-native.md). The dedicated Debian pair exercised 216 committed moves through containerd, including 18 moves tracing back to applications that were Ready before the Kubernetes RuntimeClass existed.
 
+For an existing standalone Redis Pod with local storage, see [two retained claims](local-import.md) and the opt-in [single binding with mutable placement](affinity.md). These paths have different API and worker requirements.
+
 ## Inspect an existing workload
 
 Build the plugin with Go 1.25 or later. Use a trusted kubectl and kubeconfig. Review the current context before reading an inventory.

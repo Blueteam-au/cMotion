@@ -211,6 +211,11 @@ func (s state) next() []string {
 	case "RevokingLocal":
 		return []string{"LocalRevoked"}
 	case "LocalRevoked":
+		if s.Origin.Local.RetainClaim {
+			return []string{"RelocatingPV"}
+		}
+		return []string{"ActivatingLocal"}
+	case "RelocatingPV":
 		return []string{"ActivatingLocal"}
 	case "ReleasingStorage":
 		return []string{"StorageStopped"}
@@ -284,7 +289,7 @@ func (s state) recovery() (string, error) {
 		}
 	case "StorageStopped", "AwaitingDetach", "Detached":
 		return "complete-eviction", nil
-	case "RevokingLocal", "ActivatingLocal":
+	case "RevokingLocal", "RelocatingPV", "ActivatingLocal":
 		if s.inspectLocal() {
 			return "inspect-local", nil
 		}

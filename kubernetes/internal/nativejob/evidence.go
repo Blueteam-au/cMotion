@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/kube"
+	"github.com/Blueteam-au/cMotion/kubernetes/internal/localproof"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/plan"
 )
 
@@ -20,10 +21,11 @@ type Scope struct {
 }
 
 type Progress struct {
-	Retained  map[string]string `json:"retained,omitempty"`
-	Status    Status            `json:"status"`
-	Confirmed bool              `json:"confirmed"`
-	Owners    []Owner           `json:"owners,omitempty"`
+	Placement *localproof.Placement `json:"placement,omitempty"`
+	Retained  map[string]string     `json:"retained,omitempty"`
+	Status    Status                `json:"status"`
+	Confirmed bool                  `json:"confirmed"`
+	Owners    []Owner               `json:"owners,omitempty"`
 }
 
 // Private input to the final kubelet comparison, never published in status.

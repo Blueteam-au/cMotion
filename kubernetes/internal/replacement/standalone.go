@@ -98,7 +98,16 @@ func BuildLocal(raw json.RawMessage, s Source, target, name, active, standby str
 	return build(raw, s, target, name, &[2]string{active, standby})
 }
 
-var ErrStorage = errors.New("expected a single writable /data PVC and a distinct standby claim on a Never Pod")
+// KeepLocal preserves a writable PVC reference in a gated, unscheduled
+// replacement. A separate placement decision must fence the old owner.
+func KeepLocal(raw json.RawMessage, s Source, target, name, claim string) (Candidate, error) {
+	if !label.MatchString(claim) {
+		return Candidate{}, ErrStorage
+	}
+	return build(raw, s, target, name, &[2]string{claim, claim})
+}
+
+var ErrStorage = errors.New("expected an explicit local claim strategy and a single writable /data PVC on a Never Pod")
 
 func build(raw json.RawMessage, s Source, target, name string, claims *[2]string) (Candidate, error) {
 	meta, spec, ok := decode(raw)

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/kube"
+	"github.com/Blueteam-au/cMotion/kubernetes/internal/localproof"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/plan"
 )
 
@@ -39,7 +40,8 @@ func ref(i plan.Identity) Ref { return Ref{i.Name, i.UID} }
 
 // Project only the identity of the requested set. The planner lists
 // blockers independently. No planner result authorizes a transaction.
-func project(r plan.Report, ns, rc string, include bool, replica *[2]plan.VolumePlan) (Spec, error) {
+func project(r plan.Report, ns, rc string, options VolumeOptions, replica *[2]plan.VolumePlan) (Spec, error) {
+	include := options.Include
 	var empty Spec
 	s := Spec{Action: "Move", NamespaceUID: ns, RuntimeClassUID: rc, Subject: Subject{r.Subject.Kind, ref(r.Subject)},
 		Destination: ref(r.Destination), IncludeVolumes: include}
@@ -121,7 +123,15 @@ func project(r plan.Report, ns, rc string, include bool, replica *[2]plan.Volume
 					*replica[0].ClaimState != *v.ClaimState {
 					return empty, errScope
 				}
-				m.TargetClaimUID, m.TargetVolumeUID = replica[1].Claim.UID, replica[1].Volume.UID
+				if options.RetainLocalClaim {
+					if replica[0].Claim != replica[1].Claim || replica[0].Volume != replica[1].Volume ||
+						replica[0].Claim.Name != localproof.Catalog || replica[0].Volume.Name != localproof.Catalog {
+						return empty, errScope
+					}
+					m.RetainedClaimVersion, m.RetainedVolumeVersion = v.Claim.Version, v.Volume.Version
+				} else {
+					m.TargetClaimUID, m.TargetVolumeUID = replica[1].Claim.UID, replica[1].Volume.UID
+				}
 			default:
 				return empty, errScope
 			}
@@ -131,13 +141,14 @@ func project(r plan.Report, ns, rc string, include bool, replica *[2]plan.Volume
 		delete(remaining, p.UID)
 	}
 	slices.SortFunc(s.Members, func(a, b Member) int { return strings.Compare(a.Name, b.Name) })
-	if len(remaining) != 0 || !s.Valid() {
+	if len(remaining) != 0 || !s.Valid() || s.RetainsLocalClaim() != options.RetainLocalClaim {
 		return empty, errScope
 	}
 	return s, nil
 }
 
-func prepare(ctx context.Context, k Client, resource, to string, include bool) (Spec, error) {
+func prepare(ctx context.Context, k Client, resource, to string, options VolumeOptions) (Spec, error) {
+	include := options.Include
 	opts := plan.Options{Resource: resource, To: to, Namespace: Namespace, AuditVolumes: include, AuditRoutes: true}
 	if strings.HasPrefix(resource, "node/") {
 		opts.AllNamespaces = true
@@ -157,14 +168,14 @@ func prepare(ctx context.Context, k Client, resource, to string, include bool) (
 	}
 	for _, p := range r.Pods {
 		if include && len(p.Volumes) == 1 && p.Volumes[0].Strategy == "local-replication" {
-			replica, err := localPair(ctx, k, Ref{p.From, p.FromUID}, ref(r.Destination), p.UID)
+			replica, _, err := localPair(ctx, k, Ref{p.From, p.FromUID}, ref(r.Destination), p.UID, options.RetainLocalClaim)
 			if err != nil {
 				return Spec{}, err
 			}
-			return project(r, ns, rc, include, &replica)
+			return project(r, ns, rc, options, &replica)
 		}
 	}
-	return project(r, ns, rc, include, nil)
+	return project(r, ns, rc, options, nil)
 }
 
 func (j Object) Recheck(ctx context.Context, k Client) error {
@@ -172,7 +183,7 @@ func (j Object) Recheck(ctx context.Context, k Client) error {
 		return errScope
 	}
 	s := j.Spec
-	current, err := prepare(ctx, k, strings.ToLower(s.Subject.Kind)+"/"+s.Subject.Name, s.Destination.Name, s.IncludeVolumes)
+	current, err := prepare(ctx, k, strings.ToLower(s.Subject.Kind)+"/"+s.Subject.Name, s.Destination.Name, VolumeOptions{Include: s.IncludeVolumes, RetainLocalClaim: s.RetainsLocalClaim()})
 	if err != nil || !current.Equal(s) || j.checkWorkers(ctx, k) != nil {
 		return errScope
 	}

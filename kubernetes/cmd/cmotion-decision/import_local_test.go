@@ -69,8 +69,8 @@ func TestLocalCatalogReservation(t *testing.T) {
 	}
 }
 
-func TestCatalogCommitRequiresEveryAcknowledgedExtent(t *testing.T) {
-	_, s := catalogStates()
+func catalogPasses(t *testing.T, s state) state {
+	t.Helper()
 	seed := localproof.AOFSeed{PrefixSHA256: s.Origin.Local.PrefixSHA256, ResidentSHA256: s.Origin.ResidentSHA256}
 	prior := 0
 	for i, name := range []string{"initial", "delta", "final"} {
@@ -106,6 +106,12 @@ func TestCatalogCommitRequiresEveryAcknowledgedExtent(t *testing.T) {
 		}
 		d.Bytes--
 	}
+	return s
+}
+
+func TestCatalogCommitRequiresEveryAcknowledgedExtent(t *testing.T) {
+	_, s := catalogStates()
+	s = catalogPasses(t, s)
 	for _, change := range []func(*state){
 		func(s *state) { s.Before.Offset++ }, func(s *state) { s.Before.FD++ },
 		func(s *state) { s.Before.PrefixSHA256 = tx }, func(s *state) { s.Held.Count++ },

@@ -96,7 +96,9 @@ func (l *ledger) preparePod(tx string, in io.Reader, out io.Writer) error {
 		UID: p.UID, Version: ref.Version, Node: p.Node, Container: p.Container, Image: p.Image,
 		RestartPolicy: s.restartPolicy()}
 	var candidate replacement.Candidate
-	if pair := s.PodPreview.Replica; pair != nil {
+	if s.Origin.Local.RetainClaim {
+		candidate, err = replacement.KeepLocal(raw, source, s.Target, "copy-"+tx[:12], s.Profile.LocalPV)
+	} else if pair := s.PodPreview.Replica; pair != nil {
 		candidate, err = replacement.BuildLocal(raw, source, s.Target, "copy-"+tx[:12], pair[0].Claim.Name, pair[1].Claim.Name)
 	} else {
 		candidate, err = replacement.Build(raw, source, s.Target, "copy-"+tx[:12])

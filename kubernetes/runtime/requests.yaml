@@ -94,6 +94,11 @@ spec:
                       volumeUID: *uid
                       targetClaimUID: *uid
                       targetVolumeUID: *uid
+                      retainedVolumeVersion: &resourceVersion {type: string, minLength: 1, maxLength: 128, pattern: '^[!-~]+$'}
+                      retainedClaimVersion: *resourceVersion
+                    x-kubernetes-validations:
+                      - rule: "has(self.retainedVolumeVersion) == has(self.retainedClaimVersion) && (!has(self.retainedVolumeVersion) || (has(self.volumeUID) && has(self.claimUID) && !has(self.targetVolumeUID) && !has(self.targetClaimUID)))"
+                        message: A retained local claim needs both versions and the original binding only.
             status:
               type: object
               required: [observedGeneration, phase, completed, continuityVerified, evacuationClear]

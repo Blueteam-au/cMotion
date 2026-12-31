@@ -24,6 +24,7 @@ type reader interface {
 // Options has no journal, approval or force switch. A namespace-scoped
 // inventory must never be confused with a whole-node evacuation.
 type Options struct {
+	RetainLocalClaim                                                                    bool
 	NodeRuntime                                                                         *cristatus.Inventory
 	Workers                                                                             []workerstatus.Receipt
 	CSI                                                                                 []csistatus.Receipt
@@ -65,6 +66,9 @@ func (o Options) Validate() error {
 	}
 	if o.AuditAdmission && kind != "pod" {
 		return fmt.Errorf("--audit-admission applies only to one standalone pod/NAME")
+	}
+	if o.RetainLocalClaim && (o.StandbyClaim != "" || !o.AuditVolumes || !o.AuditAdmission && o.Reservation == "") {
+		return fmt.Errorf("--retain-local-claim requires a Pod admission or reservation check with volume auditing and no standby claim")
 	}
 	if o.StandbyClaim != "" && (!validName(o.StandbyClaim) || !o.AuditVolumes || !o.AuditAdmission && o.Reservation == "") {
 		return fmt.Errorf("--standby-claim requires a Pod admission or reservation check with volume auditing")

@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Blueteam-au/cMotion/kubernetes/internal/localproof"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/ocistatus"
 )
 
@@ -255,6 +256,13 @@ func (s spec) fingerprint(id string) (profile, error) {
 			// Only these two dedicated local volumes may change PV name.
 			// The destination ticket pins the new, separately verified PV.
 			localDir := podDir + "volumes/kubernetes.io~local-volume/"
+			if src == localDir+localproof.Catalog && container == "catalog" {
+				// Keep the sole retained PV in the fingerprint even though
+				// ownership moves between the dedicated worker directories.
+				localPV = localproof.Catalog
+				m["source"] = strings.TrimPrefix(src, podDir)
+				continue
+			}
 			if src == localDir+"cmotion-worker-a" || src == localDir+"cmotion-worker-b" {
 				localPV = filepath.Base(src)
 				m["source"] = "volumes/kubernetes.io~local-volume/"

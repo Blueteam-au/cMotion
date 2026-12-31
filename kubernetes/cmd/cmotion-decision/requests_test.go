@@ -220,3 +220,23 @@ func TestRequestRequiresWholeQueueAndSourceRuntime(t *testing.T) {
 		t.Fatal("changed queue")
 	}
 }
+
+func TestRequestDistinguishesAffinityFromReplicatedClaimPair(t *testing.T) {
+	s := intent().Spec
+	m := s.Members[0]
+	m.VolumeUID, m.ClaimUID = uuid(8), uuid(9)
+	v := volumeIdentity{"cmotion-catalog", m.VolumeUID, m.ClaimUID}
+	scope := &mountScope{Workers: map[string]string{"worker-a": tx, "worker-b": strings.Repeat("a", 64)},
+		Volumes: map[string]volumeIdentity{"worker-a": v, "worker-b": v}}
+	if requestMounts(s, m, scope, "local") {
+		t.Fatal("retained implicitly")
+	}
+	m.RetainedClaimVersion, m.RetainedVolumeVersion = "v1", "v2"
+	if !requestMounts(s, m, scope, "local") || requestMounts(s, m, scope, "nfs") {
+		t.Fatal("incorrect retained profile")
+	}
+	scope.Volumes["worker-b"] = volumeIdentity{"cmotion-worker-b", uuid(10), uuid(11)}
+	if requestMounts(s, m, scope, "local") {
+		t.Fatal("standby instead of immutable claim")
+	}
+}

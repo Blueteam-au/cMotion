@@ -4,17 +4,32 @@ import (
 	"context"
 	"slices"
 
+	"github.com/Blueteam-au/cMotion/kubernetes/internal/localproof"
 	"github.com/Blueteam-au/cMotion/kubernetes/internal/plan"
 )
 
-func localPair(ctx context.Context, k Client, from, to Ref, podUID string) ([2]plan.VolumePlan, error) {
+// Requesting the same binding is opt-in. Include by itself keeps the
+// existing two-claim protocol for local storage.
+type VolumeOptions struct {
+	Include, RetainLocalClaim bool
+}
+
+func localPair(ctx context.Context, k Client, from, to Ref, podUID string, retain bool) ([2]plan.VolumePlan, *localproof.Placement, error) {
 	pair := plan.LocalPair{
 		Namespace: Namespace, Active: "cmotion-" + from.Name, Standby: "cmotion-" + to.Name,
-		Path: "/var/lib/cmotion-replica/active", PodUID: podUID,
+		Path: localproof.Path, PodUID: podUID,
 		From: plan.Identity{Kind: "Node", Name: from.Name, UID: from.UID},
 		To:   plan.Identity{Kind: "Node", Name: to.Name, UID: to.UID},
 	}
-	return pair.Inspect(ctx, k)
+	if retain {
+		pair.RetainClaim, pair.Active, pair.Standby = true, localproof.Catalog, localproof.Catalog
+	}
+	volumes, err := pair.Inspect(ctx, k)
+	if err != nil || !retain {
+		return volumes, nil, err
+	}
+	p, err := pair.Placement(ctx, k, plan.ReplicaBinding{Claim: volumes[0].Claim, Volume: volumes[0].Volume})
+	return volumes, &p, err
 }
 
 func shared(v plan.VolumePlan) bool {
@@ -28,10 +43,14 @@ func shared(v plan.VolumePlan) bool {
 }
 
 // Re-read the actual, bound owner before reporting success. In particular
-// a replicated filesystem changes both PV and claim, while an NFS export
-// must keep its original binding. Rollbacks must keep the old writer.
+// the two-claim profile changes bindings. An NFS export and the explicit
+// mutable-affinity profile must keep their original ones. Rollbacks must
+// keep the old writer.
 func (j Object) checkStorage(ctx context.Context, k Client, progress Progress) error {
 	s := j.Spec
+	if s.RetainsLocalClaim() != (progress.Placement != nil) {
+		return errOwner
+	}
 	for _, m := range s.Members {
 		if m.ClaimUID == "" {
 			continue
@@ -46,14 +65,21 @@ func (j Object) checkStorage(ctx context.Context, k Client, progress Progress) e
 					uid = r.DestinationUID
 				}
 			}
-			if s.Local() {
+			if m.TargetClaimUID != "" {
 				claim, volume, otherClaim, otherVolume = otherClaim, otherVolume, claim, volume
 			}
 		}
 		if s.Local() {
-			pair, err := localPair(ctx, k, active, standby, uid)
-			if err != nil || pair[0].Claim.UID != claim || pair[0].Volume.UID != volume ||
-				pair[1].Claim.UID != otherClaim || pair[1].Volume.UID != otherVolume {
+			pair, placement, err := localPair(ctx, k, active, standby, uid, s.RetainsLocalClaim())
+			if err != nil || pair[0].Claim.UID != claim || pair[0].Volume.UID != volume {
+				return errOwner
+			}
+			if s.RetainsLocalClaim() {
+				if placement == nil || *placement != *progress.Placement || pair[0].Claim.Version != m.RetainedClaimVersion ||
+					(placement.Version != m.RetainedVolumeVersion) != progress.Status.Verified {
+					return errOwner
+				}
+			} else if pair[1].Claim.UID != otherClaim || pair[1].Volume.UID != otherVolume {
 				return errOwner
 			}
 			continue

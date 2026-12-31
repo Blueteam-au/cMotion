@@ -14,10 +14,12 @@ type localBinding struct{ PV, Claim string }
 // The active directory can be renamed only after the original Pod has
 // gone. The replacement must remain gated throughout both local operations.
 type localJournal struct {
-	Pending                                   *reservation     `json:",omitempty"`
-	LocalRoot                                 string           `json:",omitempty"`
-	LocalBefore, LocalRevoked, LocalActivated *localproof.Pair `json:",omitempty"`
-	RetireInspection, PublishInspection       *localproof.Pair `json:",omitempty"`
+	PVSourceGone                              string                `json:",omitempty"`
+	PVPreview, PVInspected, PVMoved           *localproof.Placement `json:",omitempty"`
+	Pending                                   *reservation          `json:",omitempty"`
+	LocalRoot                                 string                `json:",omitempty"`
+	LocalBefore, LocalRevoked, LocalActivated *localproof.Pair      `json:",omitempty"`
+	RetireInspection, PublishInspection       *localproof.Pair      `json:",omitempty"`
 }
 
 func (s state) localBindings() map[string]localBinding {
@@ -29,7 +31,7 @@ func (s state) localBindings() map[string]localBinding {
 		return nil
 	}
 	a, b := refs[s.Source.Node], refs[s.Target]
-	if a.PV == "" || a.Claim == "" || b.PV == "" || b.Claim == "" || a.PV == b.PV || a.Claim == b.Claim {
+	if a.PV == "" || a.Claim == "" || b.PV == "" || b.Claim == "" || (a.PV == b.PV) != s.Origin.Local.RetainClaim || (a.Claim == b.Claim) != s.Origin.Local.RetainClaim {
 		return nil
 	}
 	return refs
@@ -67,14 +69,14 @@ func (s state) localBaseline() bool {
 // On restart the state says which rename was permitted, not whether it
 // completed. The controller must re-read both workers and the gated Pod.
 func (s state) inspectLocal() bool {
-	if !s.localBaseline() || !s.SourceRetired || s.StorageFenced || s.RouteVerified || s.VerificationGated ||
+	if !s.localBaseline() || !s.validAffinity() || !s.SourceRetired || s.StorageFenced || s.RouteVerified || s.VerificationGated ||
 		s.Candidate.UID != "" || s.Candidate.ID != "" || s.Destination != (task{}) || s.LocalActivated != nil || s.PublishInspection != nil {
 		return false
 	}
 	switch s.Phase {
 	case "RevokingLocal":
 		return s.LocalRevoked == nil && s.RetireInspection == nil
-	case "LocalRevoked", "ActivatingLocal":
+	case "LocalRevoked", "RelocatingPV", "ActivatingLocal":
 		if s.RetireInspection != nil && *s.RetireInspection != *s.LocalBefore && *s.RetireInspection != s.LocalBefore.At("retired", "final") {
 			return false
 		}
@@ -96,13 +98,22 @@ func (s state) checkLocal(n state) bool {
 		if !n.localCandidate() {
 			return false
 		}
-		want.Pending = n.Pending
+		want.Pending, want.PVPreview = n.Pending, n.PVPreview
 	case "Frozen":
 		if !n.localBaseline() {
 			return false
 		}
 		want.LocalBefore = n.LocalBefore
-	case "RevokingLocal", "ActivatingLocal":
+	case "RevokingLocal", "RelocatingPV", "ActivatingLocal":
+		if n.Phase == "RevokingLocal" && s.Origin.Local.RetainClaim {
+			want.PVSourceGone = n.PVSourceGone
+		}
+		if n.Phase == "ActivatingLocal" && s.Origin.Local.RetainClaim {
+			if s.Phase != "RelocatingPV" || !s.inspectLocal() {
+				return false
+			}
+			want.PVInspected, want.PVMoved = n.PVInspected, n.PVMoved
+		}
 		if !n.inspectLocal() {
 			return false
 		}
