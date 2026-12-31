@@ -71,6 +71,11 @@ func (r release) install(base string, t ticket) error {
 	if err != nil || string(cid) != r.ID {
 		return errRelease
 	}
+	if t.Preload != nil {
+		if _, err := checkPreloadReady(d, r.ID, t); err != nil {
+			return errRelease
+		}
+	}
 	for _, entry := range []string{"started", "cancel", "images", "digest", "digest.tmp", "release.json"} {
 		if !absent(filepath.Join(d, entry)) {
 			return errRelease

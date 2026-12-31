@@ -31,7 +31,12 @@ func parallelTools(sum string, eager bool) error {
 	if err := checkParallelBinary(parallelDir, sum, 0); err != nil {
 		return err
 	}
-	// Pin both modes. Never inherit a loader setting from the shim.
+	// Never inherit a loader setting from the shim.
+	for _, key := range []string{"CMOTION_PRELOAD_UID", "CMOTION_PRELOAD_ID", "CMOTION_PRELOAD_TX"} {
+		if err := os.Unsetenv(key); err != nil {
+			return err
+		}
+	}
 	mode := "0"
 	if eager {
 		mode = "1"
@@ -72,7 +77,11 @@ func checkParallelBinary(dir, sum string, owner uint32) error {
 }
 
 func initialSize(d string) (int64, error) {
-	f, err := os.OpenFile(filepath.Join(d, "images/parent/parent/pages-1.img"), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	return immutableSize(filepath.Join(d, "images/parent/parent/pages-1.img"))
+}
+
+func immutableSize(path string) (int64, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return 0, errFill
 	}
@@ -90,16 +99,27 @@ func initialSize(d string) (int64, error) {
 // runc 1.3.1 requests a level-4 restore.log in the private work directory.
 // The patched reader emits this line after all readers finish. The
 // process must still be stopped. A missing line includes a serial fallback.
-var fillLine = regexp.MustCompile(`^\([0-9]+\.[0-9]{6}\) +[0-9]+: Parallel local fill ([1-9][0-9]*) bytes in ([1-9][0-9]*) jobs across ([48]) workers(?:, eager copy ([1-9][0-9]*) bytes)?$`)
+var fillLine = regexp.MustCompile(`^\([0-9]+\.[0-9]{6}\) +[0-9]+: Parallel local fill ([1-9][0-9]*) bytes in ([1-9][0-9]*) jobs across ([48]) workers(?:, (eager copy|preloaded) ([1-9][0-9]*) bytes)?$`)
 
 type fillStats struct {
-	Bytes      int64 `json:"bytes"`
-	Jobs       int   `json:"jobs"`
-	Workers    int   `json:"workers"`
-	EagerBytes int64 `json:"eagerBytes,omitempty"`
+	Bytes          int64 `json:"bytes"`
+	Jobs           int   `json:"jobs"`
+	Workers        int   `json:"workers"`
+	PreloadedBytes int64 `json:"preloadedBytes,omitempty"`
+	EagerBytes     int64 `json:"eagerBytes,omitempty"`
 }
 
-func checkFillLog(r io.Reader, pages int64, eager bool) (fillStats, error) {
+func checkFillLog(r io.Reader, pages int64, t ticket) (fillStats, error) {
+	want := ""
+	if t.EagerCopy {
+		want = "eager copy"
+	}
+	if t.Preload != nil {
+		if t.EagerCopy {
+			return fillStats{}, errFill
+		}
+		want = "preloaded"
+	}
 	scan := bufio.NewScanner(r)
 	var stats fillStats
 	for scan.Scan() {
@@ -108,7 +128,7 @@ func checkFillLog(r io.Reader, pages int64, eager bool) (fillStats, error) {
 			continue
 		}
 		m := fillLine.FindStringSubmatch(line)
-		if m == nil || stats.Bytes != 0 || eager != (m[4] != "") {
+		if m == nil || stats.Bytes != 0 || want != m[4] {
 			return fillStats{}, errFill
 		}
 		n, err := strconv.ParseInt(m[1], 10, 64)
@@ -120,12 +140,16 @@ func checkFillLog(r io.Reader, pages int64, eager bool) (fillStats, error) {
 			return fillStats{}, errFill
 		}
 		stats = fillStats{Bytes: n, Jobs: count, Workers: int(m[3][0] - '0')}
-		if eager {
-			copied, err := strconv.ParseInt(m[4], 10, 64)
+		if want != "" {
+			copied, err := strconv.ParseInt(m[5], 10, 64)
 			if err != nil || stats.Workers != 8 || copied < 128<<20 || copied > n || copied%4096 != 0 {
 				return fillStats{}, errFill
 			}
-			stats.EagerBytes = copied
+			if t.EagerCopy {
+				stats.EagerBytes = copied
+			} else {
+				stats.PreloadedBytes = copied
+			}
 		}
 	}
 	if scan.Err() != nil || stats.Bytes == 0 {
@@ -148,9 +172,15 @@ func confirmFill(d, id string, t ticket) error {
 	if err != nil || !st.Mode().IsRegular() || st.Size() <= 0 || st.Size() > 32<<20 {
 		return errFill
 	}
-	stats, err := checkFillLog(io.LimitReader(f, st.Size()), pages, t.EagerCopy)
+	stats, err := checkFillLog(io.LimitReader(f, st.Size()), pages, t)
 	if err != nil {
 		return err
+	}
+	if t.Preload != nil {
+		count, err := checkPreloadReady(d, id, t)
+		if err != nil || stats.PreloadedBytes > count {
+			return errFill
+		}
 	}
 	receipt, err := os.OpenFile(filepath.Join(d, "claimed", "fill.json"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {

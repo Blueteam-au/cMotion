@@ -23,12 +23,26 @@ import (
 
 const redisImage = "docker.io/library/redis@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2"
 
+// The early worker receives only the expected verified parent and stdio
+// pipe identities. The controller supplies neither filenames nor commands.
+type preloadRequest struct {
+	Parent string `json:"parent"`
+	Stdout string `json:"stdout"`
+	Stderr string `json:"stderr"`
+}
+
+func (p preloadRequest) valid() bool {
+	return idPattern.MatchString(p.Parent) && len(p.Stdout) <= 32 && len(p.Stderr) <= 32 &&
+		pipe.MatchString(p.Stdout) && pipe.MatchString(p.Stderr) && p.Stdout != p.Stderr
+}
+
 type ticket struct {
 	GuardTx      string           `json:"guardTx,omitempty"`
 	Layout       string           `json:"layout,omitempty"`
 	Replica      bool             `json:"replica,omitempty"`
 	DirtyPages   bool             `json:"dirtyPages,omitempty"`
 	ParallelCRIU string           `json:"parallelCRIU,omitempty"`
+	Preload      *preloadRequest  `json:"preload,omitempty"`
 	EagerCopy    bool             `json:"eagerCopy,omitempty"`
 	PageBlocks   bool             `json:"pageBlocks,omitempty"`
 	DirectCRI    bool             `json:"directCRI,omitempty"`
@@ -57,6 +71,9 @@ func (t ticket) validate(actual profile) error {
 	if t.DirtyPages && (t.Tree != (tasktree.Receipt{}) || t.SessionIP != "" || actual.CSI ||
 		actual.LocalPV != "" && !trackedPV || actual.ConfigDigest != "" || actual.Container != "redis" && actual.Container != "memcached" && !catalog) {
 		return errors.New("pre-dumps require a qualified standalone process or a verified local Redis volume")
+	}
+	if t.Preload != nil && (!t.Preload.valid() || t.ParallelCRIU == "" || t.EagerCopy) {
+		return errors.New("preloading requires an immutable parent and a dedicated private reader")
 	}
 	if t.EagerCopy && t.ParallelCRIU == "" {
 		return errors.New("eager copy requires a private parallel reader")
@@ -151,6 +168,9 @@ func run(args []string) error {
 			return err
 		}
 		return json.NewEncoder(os.Stdout).Encode(result)
+	}
+	if len(args) == 5 && args[0] == "cmotion-await-preload" {
+		return awaitPreload(args[1], args[2], args[3], args[4])
 	}
 	if len(args) == 5 && args[0] == "cmotion-release" {
 		proof := release{UID: args[1], ID: args[2], Tx: args[3], Digest: args[4]}
@@ -288,6 +308,54 @@ func (s spec) create(id string, globals, options []string, t ticket) error {
 	if err := os.WriteFile(filepath.Join(d, "claimed", "id"), []byte(id), 0600); err != nil {
 		return err
 	}
+	imageDir := filepath.Join(d, "images")
+	if t.Preload != nil {
+		// The directory passed to runc has no inventory or final image.
+		// The private CRIU service worker must pass awaitImage before
+		// it can open the actual checkpoint.
+		if err := preparePreload(state, id, t); err != nil {
+			return err
+		}
+		imageDir = filepath.Join(d, "preload")
+	} else if err := s.awaitImage(id, t); err != nil {
+		return err
+	}
+	// Kubelet may have published this directory before the checkpoint
+	// arrived. Recheck it after the wait and again at OCI start.
+	if config := t.Target.ConfigDigest; config != "" {
+		if actual, err := configAt(s.uid); err != nil || actual != config {
+			return errConfig
+		}
+	}
+	if s.group != nil {
+		if err := s.group.ready(filepath.Dir(d), s.sandbox); err != nil {
+			return err
+		}
+	}
+	if err := os.WriteFile(s.conf(), []byte("leave-stopped\n"), 0600); err != nil {
+		return err
+	}
+	s.annotations["org.criu.config"] = s.conf()
+	data, err := json.Marshal(s.raw)
+	if err != nil {
+		return err
+	}
+	if err = os.WriteFile(filepath.Join(bundles, id, "config.json"), data, 0600); err != nil {
+		return err
+	}
+	next := append([]string{}, globals...)
+	next = append(next, "restore", "--detach", "--manage-cgroups-mode", "ignore", "--image-path", imageDir, "--work-path", d)
+	if t.SessionIP != "" {
+		next = append(next, "--tcp-established")
+	}
+	return invoke(append(next, options...))
+}
+
+// Normal create and the early worker both require this check. A ready
+// preload never substitutes for a sealed final image and its permit.
+func (s spec) awaitImage(id string, t ticket) error {
+	d := s.dir()
+	guard := s.guard(id, t)
 	deadline := time.Now().Add(60 * time.Second)
 	for {
 		if _, err := os.Stat(filepath.Join(d, "cancel")); !errors.Is(err, os.ErrNotExist) {
@@ -322,42 +390,14 @@ func (s spec) create(id string, globals, options []string, t ticket) error {
 			return err
 		}
 	}
-	if t.EagerCopy {
+	if t.EagerCopy || t.Preload != nil {
 		// Only map an immutable, verified parent. Recheck after restore
 		// while the process is still stopped, before accepting the log.
 		if _, err := initialSize(d); err != nil {
 			return err
 		}
 	}
-	// Kubelet may have published this directory before the checkpoint
-	// arrived. Recheck it after the wait and again at OCI start.
-	if config := t.Target.ConfigDigest; config != "" {
-		if actual, err := configAt(s.uid); err != nil || actual != config {
-			return errConfig
-		}
-	}
-	if s.group != nil {
-		if err := s.group.ready(filepath.Dir(d), s.sandbox); err != nil {
-			return err
-		}
-	}
-	if err := os.WriteFile(s.conf(), []byte("leave-stopped\n"), 0600); err != nil {
-		return err
-	}
-	s.annotations["org.criu.config"] = s.conf()
-	data, err := json.Marshal(s.raw)
-	if err != nil {
-		return err
-	}
-	if err = os.WriteFile(filepath.Join(bundles, id, "config.json"), data, 0600); err != nil {
-		return err
-	}
-	next := append([]string{}, globals...)
-	next = append(next, "restore", "--detach", "--manage-cgroups-mode", "ignore", "--image-path", filepath.Join(d, "images"), "--work-path", d)
-	if t.SessionIP != "" {
-		next = append(next, "--tcp-established")
-	}
-	return invoke(append(next, options...))
+	return nil
 }
 
 func (s spec) start(id string, globals []string, t ticket) error {

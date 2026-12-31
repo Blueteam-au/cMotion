@@ -150,3 +150,87 @@ func testFillReceipt(t *testing.T, eager bool) {
 		t.Fatal("unexpected change to the receipt format")
 	}
 }
+
+func TestKernelPageSealPreload(t *testing.T) {
+	if os.Getenv("CMOTION_TEST_VERITY") != "1" || !parallelSupported {
+		t.Skip("requires a private verity scratch filesystem on amd64")
+	}
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, k := range []string{"CMOTION_PRELOAD_UID", "CMOTION_PRELOAD_ID", "CMOTION_PRELOAD_TX"} {
+		t.Setenv(k, "")
+	}
+	base, r, tk := releaseFixture(t)
+	tk.Target.SystemdCgroup, tk.Target.Image = true, redisImage
+	tk.DirectCRI, tk.DirtyPages, tk.PageBlocks, tk.ParallelCRIU = true, true, true, cid
+	d := filepath.Join(base, dstUID)
+	stage := filepath.Join(base, "staging", r.Tx)
+	initial, delta, final := filepath.Join(stage, "initial"), filepath.Join(stage, "delta"), filepath.Join(stage, "final")
+	for _, dir := range []string{initial, delta, final} {
+		check(os.MkdirAll(dir, 0700))
+		for _, name := range []string{"pages-1.img", "pagemap-1.img", "inventory.img"} {
+			check(os.WriteFile(filepath.Join(dir, name), make([]byte, 4096), 0600))
+		}
+	}
+	check(os.Truncate(filepath.Join(initial, "pages-1.img"), 132<<20))
+	tk.Preload = &preloadRequest{Parent: cid, Stdout: "pipe:[10]", Stderr: "pipe:[11]"}
+	parent, err := trackedSeal(initial, 0, false, true)
+	check(err)
+	tk.Preload.Parent = parent.Digest
+	if preparePreload(base, cid, tk) == nil {
+		t.Fatal("unsealed preload")
+	}
+	check(enableInitial(initial))
+	if preparePreload(base, cid, tk) == nil {
+		t.Fatal("changed parent")
+	}
+	parent, err = trackedSeal(initial, 0, false, true)
+	check(err)
+	tk.Preload.Parent = parent.Digest
+	check(preparePreload(base, cid, tk))
+	if !absent(filepath.Join(d, "preload", "inventory.img")) || preparePreload(base, cid, tk) == nil ||
+		os.Getenv("CMOTION_PRELOAD_UID") != dstUID || os.Getenv("CMOTION_PRELOAD_TX") != r.Tx || os.Getenv("CMOTION_PRELOAD_ID") != cid {
+		t.Fatal("replayable or incomplete preparation")
+	}
+	check(installParent(delta, initial, 1))
+	check(installParent(final, delta, 2))
+	check(os.WriteFile(filepath.Join(final, "descriptors.json"), tk.Preload.descriptors(), 0600))
+	check(os.WriteFile(filepath.Join(final, "pstree.img"), []byte("tree"), 0600))
+	r.Digest, err = tk.checkpointDigest(final)
+	check(err)
+	if r.install(base, tk) == nil || recordPreload(d, cid, tk, 1) == nil || recordPreload(d, cid, tk, 133<<20) == nil ||
+		recordPreload(d, r.Tx, tk, 128<<20) == nil {
+		t.Fatal("released before the correct preload")
+	}
+	check(recordPreload(d, cid, tk, 128<<20))
+	if recordPreload(d, cid, tk, 128<<20) == nil || checkRelease(d, dstUID, cid, r.Tx) == nil {
+		t.Fatal("early release or second gate")
+	}
+	check(r.install(base, tk))
+	check(checkRelease(d, dstUID, cid, r.Tx))
+	check(checkPreloadedImage(d, tk))
+	log := filepath.Join(d, "restore.log")
+	line := "(00.450000)   1: Parallel local fill 138412032 bytes in 145 jobs across 8 workers, preloaded "
+	check(os.WriteFile(log, []byte(line+"138412032 bytes\n"), 0600))
+	if confirmFill(d, cid, tk) == nil {
+		t.Fatal("claimed more preloaded pages than staged")
+	}
+	check(os.WriteFile(log, []byte(line+"134217728 bytes\n"), 0600))
+	check(confirmFill(d, cid, tk))
+	descriptors := filepath.Join(d, "images", "descriptors.json")
+	check(os.WriteFile(descriptors, []byte("[]"), 0600))
+	if checkPreloadedImage(d, tk) == nil {
+		t.Fatal("accepted changed pipes")
+	}
+	check(os.WriteFile(descriptors, tk.Preload.descriptors(), 0600))
+	path := filepath.Join(d, "preload", "pages-1.img")
+	check(os.Remove(path))
+	check(os.WriteFile(path, nil, 0600))
+	if checkPreloadedImage(d, tk) == nil {
+		t.Fatal("accepted replaced backing inode")
+	}
+}

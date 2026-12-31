@@ -436,7 +436,26 @@ func TestOptInParallelTicket(t *testing.T) {
 	if (base.validate(p) == nil) != parallelSupported {
 		t.Fatal("wrong platform decision for eager mode")
 	}
+	base.Preload = &preloadRequest{Parent: cid, Stdout: "pipe:[10]", Stderr: "pipe:[11]"}
+	if base.validate(p) == nil {
+		t.Fatal("accepted conflicting preload and eager copy")
+	}
 	base.EagerCopy = false
+	if (base.validate(p) == nil) != parallelSupported {
+		t.Fatal("wrong platform decision for preload")
+	}
+	for _, req := range []preloadRequest{
+		{Parent: "invalid", Stdout: "pipe:[10]", Stderr: "pipe:[11]"},
+		{Parent: cid, Stdout: "/dev/null", Stderr: "pipe:[11]"},
+		{Parent: cid, Stdout: "pipe:[10]", Stderr: "pipe:[10]"},
+		{Parent: cid, Stdout: "pipe:[10]", Stderr: "pipe:[" + strings.Repeat("9", 64) + "]"},
+	} {
+		base.Preload = &req
+		if base.validate(p) == nil || req.valid() {
+			t.Fatal("unqualified preload", req)
+		}
+	}
+	base.Preload = nil
 	if (base.validate(p) == nil) != parallelSupported {
 		t.Fatal("wrong platform decision")
 	}
