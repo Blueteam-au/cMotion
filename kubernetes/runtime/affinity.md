@@ -30,6 +30,27 @@ These commands check the Pod and storage proposal. Only the private trial has cr
 5. After a lost response, reread both directories, the exact gated Pod and both bindings. The original version and content permit the same conditional operation. The new placement with this transaction's marker and unchanged remaining content permits confirmation without another patch. A different observation blocks recovery. Require unmounted workers throughout. Verify the acknowledged version before publishing the target directory and again before scheduling.
 6. Require a new sandbox and kubelet-managed task, matching process layout, unchanged volume fingerprint, matching original data, write sequence and descriptor offset. Verify readiness, routing, single-writer ownership and resumed writes. Pin the new placement in the ownership journal for the next trip.
 
+## Measured placement changes
+
+Three completed K3s 1.35.12 trials on ARM64 Docker Desktop used the opt-in feature. The pilot interrupted the controller immediately after the patch. Two runs through the request API used `a39ae9b` and testing revision `8b7ec68`, interrupting before the patch in one run and after it in a two-round-trip run. See the companion `2026-12-31-local-native-retained-placement` CSV pair.
+
+All eight Redis handoffs changed node placement and preserved the original PV and PVC UIDs. The client verified 29,356 Redis writes. Across all four workloads the three runs recorded 32 commits, nine rollbacks, 128,361 verified writes, 21 migration-controller interruptions, three receiver interruptions and no detected integrity failures. The two request runs reconciled 21 requests and four interrupted request acknowledgements. Neither the one-second nor 500 ms goal was met.
+
+| Measurement on the eight Redis moves | Result |
+| --- | --- |
+| Duration, median | 21,274.4 ms |
+| Hold, minimum / median / maximum | 11,531.8 / 12,875.4 / 15,069.8 ms |
+| Largest client gap / request latency | 15,087.189 / 15,067.149 ms |
+| Worst pre-copy latency | 895.272 ms |
+| Placement verification and any patch by the finishing controller, median | 1,065.5 ms |
+| Recovery time on the three interrupted moves, median | 7,661.0 ms |
+| Memory checkpoint bytes, initial / delta / final | 54,018,678 / 15,609,317 / 23,831,430 |
+| Storage payload bytes, initial / delta / final | 12,980,609 / 15,750 / 127,500 |
+| Median final-to-initial memory ratio | 0.37115 |
+| Median worker cores / worker memory delta | 0.37315 / 85,553,152 bytes |
+
+The timing includes the checks around the decision. A recovery read can find the patch already applied. Worker sampling includes unrelated cluster activity. The workers share one kernel. An earlier attempt refused an apparent extra claim consumer after source eviction. It left placement unchanged and the replacement gated, and is excluded. The verifier now waits only for the exact terminating source UID to disappear, with a deadline and a fresh inventory. It still refuses any other consumer.
+
 ## Operational limits
 
 The test uses a separate ServiceAccount with `get` and `patch` limited to `persistentvolumes/cmotion-catalog`. The role cannot constrain which fields a patch changes. The privileged trial driver, private decision journal and both workers must remain trusted. Do not grant this role to application Pods. The request submitter and status reporter cannot patch any PV.
