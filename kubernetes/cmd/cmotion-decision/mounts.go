@@ -17,6 +17,7 @@ import (
 // scope is pinned on the first source plan and follows the owner on return.
 type volumeIdentity struct{ Name, UID, ClaimUID string }
 type mountScope struct {
+	PinGrant        bool           `json:",omitempty"`
 	AuditController bool           `json:",omitempty"`
 	StageKey        string         `json:",omitempty"`
 	Stats           *statsIdentity `json:",omitempty"`
@@ -69,7 +70,7 @@ func (s state) expectedMount() (worker, uid string, needed bool) {
 	case "Preparing", "Evicting", "RollingBack", "RolledBack":
 		return s.Source.Node, s.Source.UID, true
 	case "ReleasedStorage":
-		return "", "", s.Storage == "local"
+		return "", "", s.Storage == "local" || s.pinsGrant()
 	case "RevokingLocal", "LocalRevoked", "RelocatingPV", "ActivatingLocal", "StorageStopped", "StartingStorage", "Detached", "AllowingAttach":
 		return "", "", true
 	case "Restoring":

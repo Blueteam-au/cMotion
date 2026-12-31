@@ -149,6 +149,8 @@ type state struct {
 	DurationMs                                                     float64
 	StorageCandidate                                               string
 	CSISource, CSIDetached, CSITarget                              *csifence.Observation
+	AttachIntent                                                   *csifence.AttachGrant
+	GrantReceipt                                                   *grantReceipt
 	DirectTCP, SessionFenced, SessionRouted                        bool
 	SessionService                                                 sessionService
 }
@@ -286,6 +288,10 @@ func (s state) recovery() (string, error) {
 	case "LocalRevoked":
 		if s.inspectLocal() {
 			return "complete-eviction", nil
+		}
+	case "AllowingAttach":
+		if s.inspectGrant() {
+			return "inspect-grant", nil
 		}
 	case "StorageStopped", "AwaitingDetach", "Detached":
 		return "complete-eviction", nil
@@ -473,7 +479,7 @@ func (s state) start() error {
 	if err := s.startShare(); err != nil {
 		return err
 	}
-	if s.CSIDetached != nil || s.CSITarget != nil || s.StorageCandidate != "" || (s.CSISource != nil) != (s.Storage == "csi") {
+	if !s.validGrantProfile() || s.AttachIntent != nil || s.GrantReceipt != nil || s.CSIDetached != nil || s.CSITarget != nil || s.StorageCandidate != "" || (s.CSISource != nil) != (s.Storage == "csi") {
 		return errors.New("unexpected initial storage evidence")
 	}
 	if s.Storage == "csi" {
@@ -531,6 +537,9 @@ func (s state) checkSession(n state) error {
 }
 
 func (s state) checkCSI(n state) error {
+	if err := s.checkGrant(n); err != nil {
+		return err
+	}
 	if !reflect.DeepEqual(n.CSISource, s.CSISource) ||
 		n.Phase != "Detached" && !reflect.DeepEqual(n.CSIDetached, s.CSIDetached) ||
 		n.Phase != "Restoring" && !reflect.DeepEqual(n.CSITarget, s.CSITarget) {
