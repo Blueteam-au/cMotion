@@ -80,14 +80,14 @@ func initialSize(d string) (int64, error) {
 }
 
 // runc 1.3.1 requests a level-4 restore.log in the private work directory.
-// The patched reader emits this line after all four readers finish. The
+// The patched reader emits this line after all readers finish. The
 // process must still be stopped. A missing line includes a serial fallback.
-var fillLine = regexp.MustCompile(`^\([0-9]+\.[0-9]{6}\) +[0-9]+: Parallel local fill ([1-9][0-9]*) bytes in ([1-9][0-9]*) jobs across 4 workers$`)
+var fillLine = regexp.MustCompile(`^\([0-9]+\.[0-9]{6}\) +[0-9]+: Parallel local fill ([1-9][0-9]*) bytes in ([1-9][0-9]*) jobs across ([48]) workers$`)
 
-func checkFillLog(r io.Reader, pages int64) (int64, int, error) {
+func checkFillLog(r io.Reader, pages int64) (int64, int, int, error) {
 	scan := bufio.NewScanner(r)
 	var size int64
-	var jobs int
+	var jobs, workers int
 	for scan.Scan() {
 		line := scan.Text()
 		if !strings.Contains(line, "Parallel local fill") {
@@ -95,22 +95,22 @@ func checkFillLog(r io.Reader, pages int64) (int64, int, error) {
 		}
 		m := fillLine.FindStringSubmatch(line)
 		if m == nil || size != 0 {
-			return 0, 0, errFill
+			return 0, 0, 0, errFill
 		}
 		n, err := strconv.ParseInt(m[1], 10, 64)
 		if err != nil || n < 128<<20 || n > pages || n%4096 != 0 {
-			return 0, 0, errFill
+			return 0, 0, 0, errFill
 		}
 		count, err := strconv.Atoi(m[2])
 		if err != nil || count > 65536 || int64(count)<<20 < n || int64(count)*4096 > n {
-			return 0, 0, errFill
+			return 0, 0, 0, errFill
 		}
-		size, jobs = n, count
+		size, jobs, workers = n, count, int(m[3][0]-'0')
 	}
 	if scan.Err() != nil || size == 0 {
-		return 0, 0, errFill
+		return 0, 0, 0, errFill
 	}
-	return size, jobs, nil
+	return size, jobs, workers, nil
 }
 
 func confirmFill(d, id string, t ticket) error {
@@ -127,7 +127,7 @@ func confirmFill(d, id string, t ticket) error {
 	if err != nil || !st.Mode().IsRegular() || st.Size() <= 0 || st.Size() > 32<<20 {
 		return errFill
 	}
-	n, jobs, err := checkFillLog(io.LimitReader(f, st.Size()), pages)
+	n, jobs, workers, err := checkFillLog(io.LimitReader(f, st.Size()), pages)
 	if err != nil {
 		return err
 	}
@@ -137,7 +137,7 @@ func confirmFill(d, id string, t ticket) error {
 	}
 	err = json.NewEncoder(receipt).Encode(map[string]any{
 		"uid": t.Target.UID, "id": id, "tx": t.Transfer, "binary": t.ParallelCRIU,
-		"bytes": n, "jobs": jobs, "workers": 4,
+		"bytes": n, "jobs": jobs, "workers": workers,
 	})
 	if closeErr := receipt.Close(); err != nil || closeErr != nil {
 		return errFill

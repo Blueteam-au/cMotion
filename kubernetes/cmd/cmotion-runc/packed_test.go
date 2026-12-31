@@ -86,3 +86,27 @@ func TestPrimedSenderWaitsForExactTransaction(t *testing.T) {
 		t.Fatal("missing receipt")
 	}
 }
+
+func TestPrimedSenderJoinsBothChecksBeforeSending(t *testing.T) {
+	for _, name := range []string{"initial/parent", "final/pstree.img"} {
+		t.Run(name, func(t *testing.T) {
+			src, _ := preDumpFixture(t)
+			path := filepath.Join(src, name)
+			// A foreign parent fails ancestry validation. A non-regular
+			// final image also fails the independently running capture.
+			if filepath.Ext(name) == ".img" {
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Mkdir(path, 0700); err != nil {
+				t.Fatal(err)
+			}
+			var frame bytes.Buffer
+			input := bytes.NewBufferString(filepath.Base(src) + "\n")
+			if err := layer(src, "cmotion-send-primed", "final", input, &frame); err == nil || frame.String() != "+\n" {
+				t.Fatalf("unverified frame returned %d bytes, err=%v", frame.Len(), err)
+			}
+		})
+	}
+}

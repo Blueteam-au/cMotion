@@ -2,7 +2,7 @@
 
 The plugin can inspect an existing Kubernetes workload using read-only API calls. The [disposable lab](#run-the-experiment) can also move real processes with the help of a destination RuntimeClass. Execution is restricted to isolated test fixtures. The host operator and [supervised ledger experiment](../native/README.md) have separate protocols and permissions.
 
-The [speed trials](speed.md) include 1 GiB Redis under sustained writes. The final six moves stayed below 999 ms with 61,358 verified writes. Across development builds, four of 25 completed 1 GiB moves took longer than one second to resume acknowledgements. None reached 500 ms.
+The latest [speed trials](speed.md) on two dedicated EC2 workers completed 58 moves of 1 and 2 GiB Redis Pods and verified 720,701 writes. Across the tested settings, 53 moves stayed below 999 ms and 24 stayed below 500 ms. At the final 1 GiB settings, the gap between writes had a median of 484 ms and a worst case of 1,474 ms. Both final 2 GiB moves exceeded 500 ms. These results require the isolated pair profile and a relay.
 
 Read about [plugin-driven lab requests](requests.md), the [first-write recovery protocol](publication.md), [architecture and compatibility matrix](architecture.md#compatibility-and-next-steps), [two-worker EC2 results](ec2.md), [local validation series](validation.md) and [controller and storage timings](local-native.md). The dedicated Debian pair exercised 216 committed moves through containerd, including 18 moves tracing back to applications that were Ready before the Kubernetes RuntimeClass existed.
 

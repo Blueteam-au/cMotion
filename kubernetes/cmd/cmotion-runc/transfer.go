@@ -132,7 +132,22 @@ func layer(base, op, round string, in io.Reader, out io.Writer) error {
 		if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
 			return errChain
 		}
+		var proof trackedReceipt
+		var sealErr error
+		var wait chan struct{}
+		if primed {
+			// Both operations read the frozen image independently. Never
+			// emit a frame until the full ancestry seal has completed.
+			wait = make(chan struct{})
+			go func() {
+				defer close(wait)
+				proof, sealErr = seal(dir, true)
+			}()
+		}
 		im, _, sent, err := capture(dir, prior)
+		if wait != nil {
+			<-wait
+		}
 		if err != nil {
 			return err
 		}
@@ -147,9 +162,11 @@ func layer(base, op, round string, in io.Reader, out io.Writer) error {
 				return err
 			}
 		}
-		proof, err := seal(dir, true)
-		if err != nil {
-			return err
+		if !primed {
+			proof, sealErr = seal(dir, true)
+		}
+		if sealErr != nil {
+			return sealErr
 		}
 		return send(out, native.Message{Op: wire, Tx: tx, Image: im, Descriptors: fds,
 			Bytes: sent + int64(len(fds)), ImageDigest: proof.Digest})

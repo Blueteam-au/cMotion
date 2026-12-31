@@ -35,6 +35,13 @@ func sendPacked(out io.Writer, m native.Message) error {
 	level := flate.BestSpeed
 	if strings.HasPrefix(m.Op, "primed-") {
 		level = flate.NoCompression
+		// A stored frame retains each byte. Avoid copying every prefix
+		// of the frame again as the buffer doubles during the hold.
+		if len(blocks) > 8192 {
+			return errChain
+		}
+		body := 4 + len(manifest) + 2*len(blocks) + int(m.Bytes)
+		buf.Grow(body + 5*(2+body/65535))
 	}
 	z, err := flate.NewWriter(&buf, level)
 	if err != nil {

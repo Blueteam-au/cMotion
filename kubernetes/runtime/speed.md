@@ -1,12 +1,75 @@
 # Native Pod interruption under sustained writes
 
-**The 1 GiB Redis workload missed the 500 ms target on every move.** Across eight development trials on the same pair of EC2 workers, 21 of 25 committed moves kept both application hold and the longest interval between verified write acknowledgements below one second. A 26th attempt stopped before holding traffic. The median gap on completed moves was 974.52 ms, p95 was 1,976.69 ms and the worst was 1,979.36 ms. The trials verified 203,627 writes with no detected data corruption. There were 71 connection retries before write submission.
+**The final high-rate 1 GiB Redis profile met the 500 ms target on 11 of 12 moves.** The median gap between acknowledged writes was 484 ms. The longest was 1,474 ms. Both final 2 GiB moves stayed below 999 ms, at 633 and 641 ms. Neither size has demonstrated reliable sub-500 ms interruption.
 
-In the final 1 GiB run, **all six moves** met the 999 ms target. Its worst gap was **983.01 ms**, leaving about 16 ms of margin. An earlier six-move run missed a kubelet update and incurred a 1,976.69 ms gap. This sample is too small and the margin too narrow to promise a sub-second handoff. Further scaling depends on making memory restore faster and avoiding the one-second delay when kubelet misses a status update.
+These are experimental results on two dedicated x86-64 workers on 31 December 2026 UTC. The [runtime](README.md) requires a separate restore handler. The relay connection survives. The Redis connection is drained and reopened through the actual Service. These results do not cover direct TCP continuity, PVCs, controllers or arbitrary existing Pods.
+
+## The second EC2 speed series
+
+The additional 21 trials completed 58 moves and verified 720,701 writes with zero pre-send retries, aborted moves or detected integrity errors. Both directions are included. Each trial began with fresh application state. Different development builds and timing offsets mean that these populations cannot be used to predict a success rate.
+
+| Trials | Workload | Below 500 ms | Below 999 ms | Median hold ms | Median gap ms | Worst gap ms | Worst request ms | Writes |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 37–57, all 1 GiB | Mixed | 24/44 | 41/44 | 489.65 | 492.962 | 1,523.778 | 1,522.709 | 483,886 |
+| 37–57, all 2 GiB | Mixed | 0/14 | 12/14 | 836.55 | 839.040 | 1,036.814 | 1,016.614 | 236,815 |
+| 53, 1 GiB | Spread | 4/4 | 4/4 | 465.6 | 468.551 | 473.612 | 465.348 | 9,732 |
+| 55 and 57, 1 GiB | Hot, persistent backend during live writes | 11/12 | 11/12 | 484.0 | 483.996 | 1,474.082 | 1,473.015 | 162,481 |
+| 56, 2 GiB | Hot, persistent backend during live writes | 0/2 | 2/2 | 637.1 | 637.067 | 641.113 | 640.047 | 44,140 |
+
+The last three rows are subsets. A pass requires application hold, maximum acknowledgement gap and longest request to **each** stay strictly below the limit. A stopped trial cannot pass. The nearest-rank p95 gap for trials 55 and 57 was 1,474.082 ms. The trial 55 worst gap of 490.524 ms leaves little margin.
+
+The 1 GiB control rates for trials 55 and 57 were 719 and 705 writes/s. The 2 GiB control produced 727 writes/s. A single serial writer updated the first 4 KiB of each 1 MiB record in rotation, touching a hot set of 4 or 8 MiB. The process held the full dataset, and every move received a full scan. The spread test instead sent fresh binary pages at about 116 writes/s, changing 39,862,272 bytes across trial 53. At 2 GiB the earlier spread comparison in trial 48 had gaps of 840.595 and 847.876 ms. These tests leave high dirty rates and independent concurrent clients unqualified.
+
+### What delayed the slowest repeat
+
+On the first move of trial 57, the controller recorded Restoring at 212.4 ms and verified the restored application at 420.8 ms. It observed kubelet Ready at **1,420.8 ms**, committed at 1,434.4 ms, published at 1,462.5 ms and verified the first write at 1,474.1 ms. The wait is consistent with missing one [kubelet relist](https://github.com/kubernetes/kubernetes/blob/v1.34.1/pkg/kubelet/kubelet.go#L186-L199). An application response alone cannot authorize a Service change.
+
+| Final settings, median per move | 1 GiB, 12 moves | 2 GiB, 2 moves |
+| --- | ---: | ---: |
+| Whole move | 20.42 s | 31.78 s |
+| Initial live copy | 10.81 s | 20.76 s |
+| Delta live copy | 312.05 ms | 502.4 ms |
+| Final capture | 65.25 ms | 84.25 ms |
+| Final transfer and verification | 69.25 ms | 88.25 ms |
+| Hold to restore decision, including final capture and transfer | 198.45 ms | 235.15 ms |
+| Restore decision to process and application verification | 200.0 ms | 319.4 ms |
+| Additional wait for Ready after that verification | 34.0 ms | 27.45 ms |
+| Both checks complete to first verified write | 55.7 ms | 55.1 ms |
+| Full dataset scan after release | 1.49 s | 3.04 s |
+| Busy cores on both workers, including control plane | 1.68 | 2.11 |
+| Increase in host memory used across both workers | 2.08 GiB | 4.23 GiB |
+
+Medians need not add up. The worst observed request during pre-copy took 32.335 ms at 1 GiB and 52.822 ms at 2 GiB. The no-migration control used about 0.28–0.29 busy cores across the workers. Memory includes retained checkpoints and filesystem cache. A 2 GiB restore took 554.3 and 554.8 ms from the start of the hold to the application check, before waiting for routing. Adjusting the relist timing alone cannot make those moves pass 500 ms.
+
+| Final settings, combined transfers | Raw page bytes | Unique data and descriptors | Frame bytes |
+| --- | ---: | ---: | ---: |
+| 1 GiB initial | 13,014,667,264 | 13,014,992,105 | 13,014,994,157 |
+| 1 GiB delta | 112,234,496 | 63,064,523 | 55,423,008 |
+| 1 GiB final | 66,768,896 | 35,593,567 | 36,769,498 |
+| 2 GiB initial | 4,330,463,232 | 4,330,565,496 | 4,330,565,838 |
+| 2 GiB delta | 35,606,528 | 19,097,338 | 18,128,080 |
+| 2 GiB final | 14,192,640 | 7,462,080 | 7,709,176 |
+
+The two live passes covered 83,950 and 26,230 verified writes respectively across the 1 GiB and 2 GiB groups. In trial 56 the final frames were under 0.21% of the initial wire size. The destination still had to load the unchanged memory locally. No workload disk data moved. This series did not inject a failure or measure recovery time.
+
+### What changed on the dedicated pair
+
+* The new series used a private CRIU 4.3.1, read-mode pre-dumps and an immutable initial image. The receiver started staging the initial frame while the controller wrote the recovery copy. Both the sync and receiver check had to succeed. The [parallel reader](#testing-the-restore-cost-at-1-and-2-gib) used four workers through trial 42 and eight thereafter, including parallel work on fragmented images. On the tuned hosts, transparent huge pages used `madvise` and the loader deferred promotion during premapping.
+* Starting with trial 46, selected runs sampled the destination clock before the live delta and measured it again after sandbox preparation. The elapsed interval counters allow a shorter delay between the live delta and the final freeze. The last 1 GiB and 2 GiB settings targeted 900 ms and 1,225 ms respectively. A late sample can defer a hold or stop an attempt. It cannot grant ownership.
+* The primed sender computed the immutable ancestry seal concurrently with capture and joined both checks before sending. The stored frame buffer was sized once. The trial driver prepared a fifth frozen-source observation and, for trials 55–57, a single-use release channel. The driver sent the final digest only after the durable Restoring decision. A lost reply never caused a second grant.
+* From trial 50 the test server disabled the API watch caches for Services and EndpointSlices. Identically timed trials 49 and 50 saw EndpointSlice confirmation fall from 62.6 and 46.2 ms to about 4.5 ms in both directions. The server also restarted between tests, so this comparison does not isolate causality. Kubernetes can route [consistent lists](https://github.com/kubernetes/kubernetes/blob/v1.34.1/staging/src/k8s.io/apiserver/pkg/storage/cacher/delegator/interface.go#L34-L56) through a watch cache with [periodic progress requests](https://github.com/kubernetes/kubernetes/blob/v1.34.1/staging/src/k8s.io/apiserver/pkg/storage/cacher/progress/watch_progress.go#L30-L105). [Disabling a resource cache](https://github.com/kubernetes/kubernetes/blob/v1.34.1/staging/src/k8s.io/apiserver/pkg/server/options/etcd.go#L142-L150) can increase backing-store traffic. Keep this isolated to a disposable test server. The checks continue to require current Service identity and one matching EndpointSlice route.
+
+In the companion checkout see `tests/runtime/pair/speed.md` for the installation, exact profiles, all comparisons and commands to verify `docs/results/2026-12-31-native-speed-large-{trials,moves}.csv`. The public files exclude raw runtime identities and cannot prove continuity without the private journals.
+
+## First EC2 speed series
+
+In the first series the 1 GiB workload missed 500 ms on every move. Across eight development trials on the same pair of EC2 workers, 21 of 25 committed moves kept both application hold and the longest interval between verified write acknowledgements below one second. A 26th attempt stopped before holding traffic. The median gap on completed moves was 974.52 ms, p95 was 1,976.69 ms and the worst was 1,979.36 ms. The trials verified 203,627 writes with no detected data corruption. There were 71 connection retries before write submission.
+
+In trial 36, the last 1 GiB run in this earlier series, **all six moves** met the 999 ms target. Its worst gap was **983.01 ms**, leaving about 16 ms of margin. An earlier six-move run missed a kubelet update and incurred a 1,976.69 ms gap. This sample is too small and the margin too narrow to promise a sub-second handoff. Further scaling depends on making memory restore faster and avoiding the one-second delay when kubelet misses a status update.
 
 These are measurements from 31 December 2026 UTC. The companion runbook covers installation, the exact settings, public CSV verification and private replay. In a sibling testing checkout see `tests/runtime/pair/speed.md`. The scripts never provision hosts.
 
-## What ran
+### Test environment and workload
 
 We used two dedicated m7i.2xlarge instances in one availability zone, each with eight vCPUs, 32 GiB RAM and an encrypted disposable 22 GiB volume. Worker A ran the control plane, migration driver and writer. Both workers ran Debian 13 x86-64, Linux 6.12.122, K3s v1.34.1+k3s1, containerd, runc 1.3.1, CRIU 4.1.1 and systemd cgroup v2. The tuned runs used nftables packet locking and expedited RCU. These are lab settings with host-wide costs. The existing Docker and Compose paths remain separate.
 
@@ -17,7 +80,7 @@ The test keeps 1,024 records of 1 MiB each under a 3 GiB limit. There is no Redi
 - **Hot** cycles through the first 4 KiB of each key. It changes 4 MiB of a 1 GiB dataset and independently hashes the remaining random bytes. The client waits about 20 ms between writes, or 1 ms for **hot-fast**. The final no-migration interval produced 5,869 acknowledgements in 8.021 seconds, about 732/s. This is a single serial writer.
 - **Spread** transmits a different binary 4 KiB value with each request. It advances to the next range after every pass over the keys. The untouched data is reproducible from a random seed page in each in-memory record. An independent reader checks the seed digest, reconstructs every original byte and applies the expected updates. The client waits about 8 ms between writes. Trial 35 changed 41,390,080 bytes (39.47 MiB) without revisiting a range and reached 116 writes/s in the control. No trial rewrote the full GiB on each pass.
 
-## Large workload results
+### First series results for large workloads
 
 A move qualifies only if **both** hold and gap are strictly below the limit. The hold runs from the driver's request to stop forwarding until the client verifies the first post-restore write. The maximum acknowledgement gap per move includes client pacing, both pre-copies, the hold and any connection retries. Request latency runs from send to verified reply. The table reports the median move and the worst individual gap. Percentiles use nearest rank. Each consecutive out/back pair moved the same application between workers. Development builds, offsets and settings changed between trials.
 
@@ -34,9 +97,9 @@ A move qualifies only if **both** hold and gap are strictly below the limit. The
 | 35 | 1,024 | spread | Verity / packed | 4/4 | 4 | 970.05 | 975.07 | 977.49 | 10,105 |
 | 36 | 1,024 | hot-fast | Verity / primed | 6/6 | 6 | 974.95 | 974.24 | 983.01 | 61,358 |
 
-All 29 completed moves at 512 MiB or larger exceeded 500 ms. The reduced initial verification cost was useful, but these are successive trials with different relist timing. They cannot isolate a causal effect for each optimization.
+All 29 completed moves at 512 MiB or larger in this first series exceeded 500 ms. The reduced initial verification cost was useful, but these are successive trials with different relist timing. They cannot isolate a causal effect for each optimization.
 
-### Where the final six spent time
+### Where the six moves in trial 36 spent time
 
 | Observation | Median | Range |
 | --- | ---: | ---: |
@@ -92,7 +155,7 @@ The [CRIU dump path](https://github.com/checkpoint-restore/criu/blob/v4.1.1/criu
 
 ## Testing the restore cost at 1 and 2 GiB
 
-The largest measured interval on the final EC2 run was restoring and verifying the application. The next experiment targets that interval. It uses an optional four-reader patch to [CRIU 4.3.1](https://github.com/checkpoint-restore/criu/blob/v4.3.1/criu/pagemap.c) to load large, disjoint ranges of local, uncompressed parent pages before resuming the task. The [adapter](../cmd/cmotion-runc/parallel.go) checks the installed binary, the immutable initial image and the completion log before allowing resume. The worker requires a single matching receipt tied to the target container, Pod UID and transaction. All page readers finish before that receipt. A separate option selects [read pre-dump mode](https://github.com/checkpoint-restore/criu/blob/v4.3.1/Documentation/criu.txt#L168-L183) on the live passes and checks both inventories. Neither option affects the standard runtime.
+The second series reduced the median restore and application check from 558.45 ms in trial 36 to 200 ms in trials 55 and 57. This comparison includes several changes. It uses a private four- or eight-reader patch to [CRIU 4.3.1](https://github.com/checkpoint-restore/criu/blob/v4.3.1/criu/pagemap.c) to load large, disjoint ranges of local, uncompressed parent pages before resuming the task. The [adapter](../cmd/cmotion-runc/parallel.go) checks the installed binary, the immutable initial image and the completion log before allowing resume. The worker requires a single matching receipt tied to the target container, Pod UID and transaction. All page readers finish before that receipt. A separate option selects [read pre-dump mode](https://github.com/checkpoint-restore/criu/blob/v4.3.1/Documentation/criu.txt#L168-L183) on the live passes and checks both inventories. Neither option affects the standard runtime.
 
 | Single-guest control | Data | Result |
 | --- | ---: | --- |
@@ -103,7 +166,7 @@ The largest measured interval on the final EC2 run was restoring and verifying t
 
 The x86-64 control used CPU emulation and actual incremental images. It checked a random token, a full memory checksum and an open descriptor at offset 137 with the source still frozen. The faster ARM64 guest lacks CRIU kernel dirty tracking. Its Redis comparison used parent references constructed from one complete checkpoint, a stable process ID within one guest and a local loopback writer. Those controls exclude capture, transfer, kubelet and Service handoff. They cannot establish a migration latency or predict whether a move will meet 500 ms.
 
-The new paired test accepts a 2 GiB Redis dataset, two moves per trial, a 5 GiB Pod limit and a larger initial stream only with an immutable parent. No two-worker result at that size is included in this series. See `tests/runtime/restore/README.md` and `tests/runtime/pair/speed.md` in the companion checkout for the controls, build and paired test.
+The 2 GiB Redis trial requires precisely two moves, a 5 GiB Pod limit and an immutable parent. The first two rows use the earlier four-reader build. The eight-reader build also passed both offline x86-64 checks with 4,144 and 6,658 updates respectively. See `tests/runtime/restore/README.md` and `tests/runtime/pair/speed.md` in the companion checkout for the controls, build and paired test.
 
 ## Smaller reference workloads
 
@@ -146,7 +209,7 @@ In pair-23 an 8.024-second control interval with the same writer and no migratio
 
 The same timing offset that worked on the tuned pair missed the status cycle on both directions with ordinary RCU. Retuning the offset reduced the interruption. The default-host comparison still used cMotion's optional handler, the timing driver and a relay.
 
-## Coverage and stops
+## First series coverage and stops
 
 The numeric export includes ten local ARM64 guest trials with 52 commits and 36 x86-64 pair trials with 306 commits. The pair trials verified 304,123 writes. Of those 306 moves, 283 kept both measures below one second and 199 below 500 ms. The local trials verified 14,944 writes, with 39 moves below one second and none below 500 ms. Do not treat the mixture of small, large, calibration and validation workloads as a single reliability sample.
 
