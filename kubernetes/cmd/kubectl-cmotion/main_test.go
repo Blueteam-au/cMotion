@@ -319,3 +319,25 @@ func TestOptInNativeRequest(t *testing.T) {
 		}
 	}
 }
+
+func TestExplicitStandbyClaimIsPreviewOnly(t *testing.T) {
+	for _, command := range []string{
+		"plan pod/cache -n app --audit-volumes --audit-admission",
+		"move pod/cache -n app --dry-run --include-volumes --compare-reservation copy-0123456789ab",
+		"check pod/cache -n app --include-volumes --audit-admission",
+	} {
+		opts, err := parse(strings.Fields(command + " --to b --standby-claim standby"))
+		if err != nil || opts.inspect == nil || opts.inspect.StandbyClaim != "standby" || !opts.inspect.AuditVolumes {
+			t.Fatal(command, err)
+		}
+	}
+	for _, command := range []string{
+		"check pod/cache --audit-admission", "check pod/cache --audit-volumes", "check deployment/cache --include-volumes --audit-admission",
+		"move pod/cache --native-lab --include-volumes", "move pod/cache --journal /private",
+		"move cache", "evacuate node/a --dry-run --audit-volumes",
+	} {
+		if _, err := parse(strings.Fields(command + " --to worker-b -n motion-runtime --standby-claim standby")); err == nil {
+			t.Fatal(command)
+		}
+	}
+}

@@ -37,9 +37,31 @@ func (r request) priorExecution(in io.Reader, now time.Time) (cristatus.Receipt,
 	return rows[0], nil
 }
 
+// Retarget only the exact dedicated lab bind. The controller verifies
+// the claim identities, directory checksums and worker mounts separately.
+type localRetarget struct{ source, target string }
+
+func (l localRetarget) valid() bool {
+	return l.source == "cmotion-worker-a" && l.target == "cmotion-worker-b" ||
+		l.source == "cmotion-worker-b" && l.target == "cmotion-worker-a"
+}
+
+func (l localRetarget) matches(prior, current cristatus.Receipt) bool {
+	a, b := prior.OCI, current.OCI
+	if l == (localRetarget{}) {
+		return a.MountKey == b.MountKey
+	}
+	key := func(name string) string {
+		return ocistatus.MountKey([]ocistatus.VolumeMount{{Kind: "local-volume", Name: name, Destination: "/data"}})
+	}
+	return l.valid() && prior.Namespace == "motion-runtime" && current.Handler == "cmotion" &&
+		a.VolumeMounts == 1 && b.VolumeMounts == 1 && a.OtherMounts == 0 && b.OtherMounts == 0 &&
+		a.MountKey == key(l.source) && b.MountKey == key(l.target)
+}
+
 // This is a read-only comparison, not a migration decision. CRIU preserves
 // this layout, but equality alone cannot prove memory or write continuity.
-func compareExecution(out io.Writer, prior, current cristatus.Receipt, now time.Time) error {
+func compareExecution(out io.Writer, prior, current cristatus.Receipt, now time.Time, local localRetarget) error {
 	a, b := prior.OCI, current.OCI
 	facts := a.Facts
 	// A tag can become a digest only for the very same observed image.
@@ -51,14 +73,16 @@ func compareExecution(out io.Writer, prior, current cristatus.Receipt, now time.
 		prior.RuntimeVersion != current.RuntimeVersion || prior.UID == current.UID ||
 		prior.ID == current.ID || prior.Sandbox == current.Sandbox ||
 		prior.ID == current.Sandbox || prior.Sandbox == current.ID || prior.StartedAt >= current.StartedAt ||
-		a.ObservedAtMS > b.ObservedAtMS || a.AccountKey != b.AccountKey || a.MountKey != b.MountKey ||
+		a.ObservedAtMS > b.ObservedAtMS || a.AccountKey != b.AccountKey || !local.matches(prior, current) ||
 		facts != b.Facts {
 		return errComparison
 	}
 	if a.ExecutionKey != b.ExecutionKey {
 		return errors.New("process layout differs from the selected source")
 	}
-	return json.NewEncoder(out).Encode(map[string]string{
-		"processLayout": "match", "applicationContinuity": "unverified",
-	})
+	result := map[string]string{"processLayout": "match", "applicationContinuity": "unverified"}
+	if local.valid() {
+		result["sourceLocalPV"], result["targetLocalPV"] = local.source, local.target
+	}
+	return json.NewEncoder(out).Encode(result)
 }

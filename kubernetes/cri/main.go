@@ -23,10 +23,11 @@ import (
 const (
 	containerdSocket = "/run/containerd/containerd.sock"
 	k3sSocket        = "/run/k3s/containerd/containerd.sock"
-	usage            = "usage: cmotion-cri inspect --pod-uid UID --container-id ID [--socket /run/containerd/containerd.sock|/run/k3s/containerd/containerd.sock] [--wait-start] [--audit-oci] [--audit-execution]\n       cmotion-cri compare-execution --pod-uid UID --container-id ID --source-uid UID --source-container-id ID [--socket PATH] < source.json\n       cmotion-cri retirement --state active|retired --pod-uid UID --container-id ID --sandbox-id ID [--socket PATH]\n       cmotion-cri inventory --node NAME --node-uid UID [--socket PATH]"
+	usage            = "usage: cmotion-cri inspect --pod-uid UID --container-id ID [--socket /run/containerd/containerd.sock|/run/k3s/containerd/containerd.sock] [--wait-start] [--audit-oci] [--audit-execution]\n       cmotion-cri compare-execution --pod-uid UID --container-id ID --source-uid UID --source-container-id ID [--source-local-pv NAME --target-local-pv NAME] [--socket PATH] < source.json\n       cmotion-cri retirement --state active|retired --pod-uid UID --container-id ID --sandbox-id ID [--socket PATH]\n       cmotion-cri inventory --node NAME --node-uid UID [--socket PATH]"
 )
 
 type request struct {
+	local                           localRetarget
 	node, nodeUID                   string
 	sourceUID, sourceID             string
 	socket, uid, id, sandbox, state string
@@ -55,6 +56,8 @@ func parse(args []string) (request, error) {
 		f.BoolVar(&r.auditExecution, "audit-execution", false, "include a private double-sampled process layout and OCI audit")
 		f.BoolVar(&r.wait, "wait-start", false, "briefly await the exact created container")
 	case "compare-execution":
+		f.StringVar(&r.local.source, "source-local-pv", "", "expected existing lab local PV at /data")
+		f.StringVar(&r.local.target, "target-local-pv", "", "expected replacement lab local PV at /data")
 		f.StringVar(&r.sourceUID, "source-uid", "", "original Pod UID")
 		f.StringVar(&r.sourceID, "source-container-id", "", "original containerd ID")
 		r.auditExecution = true
@@ -82,6 +85,15 @@ func parse(args []string) (request, error) {
 		return request{}, errors.New(usage)
 	}
 	if args[0] == "compare-execution" {
+		seen := 0
+		f.Visit(func(v *flag.Flag) {
+			if v.Name == "source-local-pv" || v.Name == "target-local-pv" {
+				seen++
+			}
+		})
+		if seen != 0 && (seen != 2 || !r.local.valid()) {
+			return request{}, errors.New(usage)
+		}
 		r.sourceID = strings.TrimPrefix(r.sourceID, "containerd://")
 		if !cristatus.Target(r.sourceUID, r.sourceID) || r.sourceUID == r.uid || r.sourceID == r.id {
 			return request{}, errors.New(usage)
@@ -136,7 +148,7 @@ func run(args []string, in io.Reader, out io.Writer) error {
 		return err
 	}
 	if r.sourceUID != "" {
-		return compareExecution(out, source, got, time.Now())
+		return compareExecution(out, source, got, time.Now(), r.local)
 	}
 	return json.NewEncoder(out).Encode(got)
 }

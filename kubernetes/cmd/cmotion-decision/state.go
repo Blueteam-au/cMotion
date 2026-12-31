@@ -52,6 +52,7 @@ func (s sessionService) target() string {
 }
 
 type witness struct {
+	PrefixSHA256                          string `json:",omitempty"`
 	ResidentSHA256                        string `json:",omitempty"`
 	BackendPID, PostmasterUS              int64  `json:",omitempty"`
 	AppPID                                int    `json:",omitempty"`

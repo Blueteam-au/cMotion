@@ -27,7 +27,7 @@ type Options struct {
 	NodeRuntime                                                                         *cristatus.Inventory
 	Workers                                                                             []workerstatus.Receipt
 	CSI                                                                                 []csistatus.Receipt
-	Reservation                                                                         string
+	Reservation, StandbyClaim                                                           string
 	AuditEvictions                                                                      bool
 	AuditAdmission                                                                      bool
 	AuditOCI                                                                            bool
@@ -65,6 +65,9 @@ func (o Options) Validate() error {
 	}
 	if o.AuditAdmission && kind != "pod" {
 		return fmt.Errorf("--audit-admission applies only to one standalone pod/NAME")
+	}
+	if o.StandbyClaim != "" && (!validName(o.StandbyClaim) || !o.AuditVolumes || !o.AuditAdmission && o.Reservation == "") {
+		return fmt.Errorf("--standby-claim requires a Pod admission or reservation check with volume auditing")
 	}
 	if o.AllNamespaces {
 		if kind != "node" || o.Namespace != "" {

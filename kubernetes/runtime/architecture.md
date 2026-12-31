@@ -41,6 +41,8 @@ The [dedicated Debian trial](ec2.md#existing-pods-and-controllers) creates an or
 
 A [local import with a mounted claim](controller-import.md) additionally pins one existing StatefulSet ordinal, a Deployment, their budgets and configuration, the data backend and storage publication before the RuntimeClass exists. Each move uses an explicit one-worker NFS grant and a checked interval with no publisher.
 
+The [standalone local PVC profile](local-import.md) follows an existing ordinary Pod and its preloaded log through a change of PV and PVC. It pins the actual unscheduled replacement before eviction and checks both workers before activation.
+
 The [origin check](../cmd/cmotion-decision/origin.go) follows that baseline across replacements. The client compares the admitted object before scheduling, the restored object at commitment and the final object after routing. Only the expected runtime, node selection, gate, hostname and routing changes may be normalized. Application metadata, arguments, environment and resource settings still have to match the fixture. The journal contains digests and identities. Recovery cannot regenerate the original resident value from it.
 
 This is transparent to the qualified application binary. It still relies on a controlled network, known witnesses and an immutable root filesystem. It cannot preserve mutable container layers, arbitrary projected credentials, unknown sessions, uncooperative external writers or controller changes. A Pod with no safe traffic fence or independent continuity witness is ineligible.

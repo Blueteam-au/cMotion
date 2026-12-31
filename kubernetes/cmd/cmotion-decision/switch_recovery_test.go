@@ -20,7 +20,7 @@ func switchSteps(t *testing.T) []state {
 		n.Destination, n.DestinationRuntime = observedCRI(task, n.Candidate.UID, "cmotion", "f")
 		n.DestinationRuntime.Layout, n.DestinationSpec = n.Origin.Layout, n.SourceSpec
 		n.StoppedLayout = &stoppedLayout{n.Source.UID, n.Candidate.UID, n.Candidate.ID, n.Origin.Layout}
-		n.LayoutComparison = &executionComparison{"match", "unverified"}
+		n.LayoutComparison = &executionComparison{ProcessLayout: "match", ApplicationContinuity: "unverified"}
 		n.VerificationGated, n.After = true, n.Before
 		markChoice(n, restoregate.Grant)
 		a := *n.WaitingPod

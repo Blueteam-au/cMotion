@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"slices"
+
+	"github.com/Blueteam-au/cMotion/kubernetes/internal/replacement"
 )
 
 // LocalPair describes two independently bound, retained lab filesystems.
@@ -11,6 +13,7 @@ import (
 // workers only with exact, disjoint node affinity.
 type LocalPair struct {
 	Namespace, Active, Standby, Path, PodUID string
+	Pending                                  *Identity
 	From, To                                 Identity
 }
 
@@ -50,22 +53,34 @@ func (q LocalPair) Inspect(ctx context.Context, k reader) ([2]VolumePlan, error)
 
 func (q LocalPair) compare(i inventory) ([2]VolumePlan, error) {
 	var result, empty [2]VolumePlan
-	users := 0
+	var active, pending int
+	if r := q.Pending; r != nil && (r.UID == "" || r.UID == q.PodUID || r.Namespace != q.Namespace ||
+		r.Version == "" || r.Kind != "Pod" || !replacement.CandidateName(r.Name)) {
+		return empty, errReplica
+	}
 	for _, p := range i.pods {
 		if p.Metadata.Namespace != q.Namespace {
 			continue
 		}
 		for _, v := range p.Spec.Volumes {
 			if claim := v.PersistentVolumeClaim; claim != nil {
-				if claim.ClaimName != q.Active || claim.ReadOnly || p.Metadata.UID != q.PodUID ||
-					p.Spec.NodeName != q.From.Name || p.Metadata.DeletionTimestamp != "" || p.Status.Phase != "Running" {
+				if claim.ReadOnly || p.Metadata.DeletionTimestamp != "" {
 					return empty, errReplica
 				}
-				users++
+				switch {
+				case claim.ClaimName == q.Active && p.Metadata.UID == q.PodUID &&
+					p.Spec.NodeName == q.From.Name && p.Status.Phase == "Running":
+					active++
+				case q.Pending != nil && ref("Pod", p.Metadata) == *q.Pending && claim.ClaimName == q.Standby &&
+					pendingLocal(p, q.To.Name):
+					pending++
+				default:
+					return empty, errReplica
+				}
 			}
 		}
 	}
-	if users != 1 {
+	if active != 1 || pending > 1 || (pending == 1) != (q.Pending != nil) {
 		return empty, errReplica
 	}
 	for n, worker := range []Identity{q.From, q.To} {
@@ -102,6 +117,18 @@ func (q LocalPair) compare(i inventory) ([2]VolumePlan, error) {
 	return result, nil
 }
 
+func pendingLocal(p pod, to string) bool {
+	s, status := p.Spec, p.Status
+	if len(s.SchedulingGates) != 1 || len(s.Volumes) != 1 || s.Volumes[0].Name != "data" ||
+		s.NodeName != "" || s.NodeSelector[replacement.Hostname] != to || s.RuntimeClassName != "cmotion" ||
+		len(p.Metadata.OwnerReferences)+len(p.Metadata.Finalizers) != 0 || status.Phase != "Pending" || status.PodIP != "" ||
+		len(status.PodIPs)+len(status.InitContainerStatuses)+len(status.ContainerStatuses) != 0 || ready(status.Conditions) {
+		return false
+	}
+	gate, _ := s.SchedulingGates[0].(map[string]any)
+	return len(gate) == 1 && gate["name"] == replacement.Gate
+}
+
 func replicaAffinity(req *terms, worker string) bool {
 	if req == nil || len(req.NodeSelectorTerms) != 1 {
 		return false
@@ -112,4 +139,48 @@ func replicaAffinity(req *terms, worker string) bool {
 	}
 	x := t.MatchExpressions[0]
 	return x.Key == "kubernetes.io/hostname" && x.Operator == "In" && slices.Equal(x.Values, []string{worker})
+}
+
+func (i inventory) localProposal(row PodPlan) (LocalPair, error) {
+	if !i.AuditVolumes || len(row.Volumes) != 1 || row.Volumes[0].Strategy != "local-replication" {
+		return LocalPair{}, errReplica
+	}
+	v := row.Volumes[0]
+	pv := i.volumes[v.Volume.Name]
+	if pv.Spec.Local == nil || v.Claim.Namespace != i.Namespace {
+		return LocalPair{}, errReplica
+	}
+	q := LocalPair{Namespace: i.Namespace, PodUID: row.UID, Active: v.Claim.Name,
+		Standby: i.StandbyClaim, Path: pv.Spec.Local.Path,
+		From: ref("Node", i.nodes[row.From].Metadata), To: ref("Node", i.nodes[i.To].Metadata)}
+	if i.Reservation != "" {
+		for _, p := range i.pods {
+			if p.Metadata.Name == i.Reservation && p.Metadata.Namespace == i.Namespace {
+				if q.Pending != nil {
+					return LocalPair{}, errReplica
+				}
+				id := ref("Pod", p.Metadata)
+				q.Pending = &id
+			}
+		}
+		if q.Pending == nil {
+			return LocalPair{}, errReplica
+		}
+	}
+	return q, nil
+}
+
+func (q LocalPair) bindings(ctx context.Context, k reader) (*[2]ReplicaBinding, error) {
+	volumes, err := q.Inspect(ctx, k)
+	if err != nil {
+		return nil, err
+	}
+	var pair [2]ReplicaBinding
+	for n, v := range volumes {
+		if v.Claim.Version == "" || v.Volume.Version == "" {
+			return nil, errReplica
+		}
+		pair[n] = ReplicaBinding{Claim: v.Claim, Volume: v.Volume}
+	}
+	return &pair, nil
 }

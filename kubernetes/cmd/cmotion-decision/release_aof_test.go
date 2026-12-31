@@ -26,7 +26,7 @@ func diskPublicationAt(phase string) state {
 	s.DestinationSpec = s.Origin.SpecSHA256
 	s.DestinationRuntime.Layout, s.FrozenLayout = tx, tx
 	s.StoppedLayout = &stoppedLayout{s.Source.UID, uid, d.ID, tx}
-	s.LayoutComparison = &executionComparison{"match", "unverified"}
+	s.LayoutComparison = &executionComparison{ProcessLayout: "match", ApplicationContinuity: "unverified"}
 	s.FreezingConfig, s.ReservedConfig, s.RestoreConfig = s.OriginalConfig, s.OriginalConfig, s.OriginalConfig
 	s.VerifiedConfig, s.PublishingConfig = s.OriginalConfig, s.OriginalConfig
 	s.Before = witness{RunID: s.Origin.RunID, Count: s.Held.Count, Chain: s.Held.Chain, ResidentSHA256: tx,

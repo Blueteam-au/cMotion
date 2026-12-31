@@ -38,6 +38,12 @@ The successful output is deliberately limited.
 
 A nonzero exit indicates missing, incompatible, expired or conflicting observations. Do not use an old task, a replacement file or a name-only lookup to force a match. A matching layout cannot authorize a move, prove a migration or establish single-writer safety. A process could recreate a similar layout or change its data without changing the layout. This check trusts the worker and the transport. The checksum detects accidental changes and does not authenticate a worker.
 
+## Compare the retained local pair
+
+The default comparison rejects a change of mount keys. The [local import trial](local-import.md) adds both `--source-local-pv cmotion-worker-a` and `--target-local-pv cmotion-worker-b` to `compare-execution` on the outward trip. Reverse the names on return. This explicit comparison accepts only the two lab names in opposite order, the `motion-runtime` namespace, the destination `cmotion` handler and one writable local volume at `/data` on each side. Both mount keys must match their respective names. All other execution checks still apply.
+
+The comparison reports `sourceLocalPV` and `targetLocalPV` alongside the layout result. It cannot check PV or PVC UIDs, file contents or the absence of other writers. The trial separately verifies the binding identities, source retirement, directory handoff, mounts, file checksums and application state.
+
 ## What is compared
 
 - Require the exact [cgroup v2 leaf](../internal/ocistatus/layout.go) for the observed UID and container ID. There must be one process, PID 1 in a private PID namespace, with a non-root OCI identity. The CRI and kernel observations must describe the same running task across both reads.

@@ -63,7 +63,7 @@ func (s state) localReceipt(index int) bool {
 			!token.MatchString(layer.TrafficDisk.Chain) || !token.MatchString(layer.TrafficAfter.Chain) {
 			return false
 		}
-		if d.Root != "" || d.Base != "" || d.End.Count != point.Count || d.End.Chain != point.Chain ||
+		if d.Root != "" || d.Base != "" || d.End.Seed != (localproof.AOFSeed{}) || d.End.Count != point.Count || d.End.Chain != point.Chain ||
 			!token.MatchString(point.Chain) || d.End.Size() == 0 || d.Tree.Files[1].Size != d.End.Size() ||
 			d.Tree.Files[0].Size != 0 || d.Tree.Files[2].Size <= 0 || d.Tree.Files[2].Size > 24<<20 || d.Bytes <= 0 {
 			return false
@@ -73,6 +73,9 @@ func (s state) localReceipt(index int) bool {
 		}
 		prior := s.DiskCopies[index-1].Receipt
 		return point.Count >= s.Rounds[index-1].TrafficAfter.Count && d.Bytes == d.End.Size()-prior.End.Size()
+	}
+	if s.Origin.Local != (importedLocal{}) {
+		return d.Root == "" && d.Base == "" && s.importedExtent(index)
 	}
 	if d.End != (localproof.AOFEnd{}) {
 		return false

@@ -33,7 +33,7 @@ func TestExecutionLayoutLifetime(t *testing.T) {
 		t.Fatal("no running observation")
 	}
 	s.DestinationRuntime.Layout = key
-	s.LayoutComparison = &executionComparison{"match", "unverified"}
+	s.LayoutComparison = &executionComparison{ProcessLayout: "match", ApplicationContinuity: "unverified"}
 	if !s.validLayout() {
 		t.Fatal("unrecognized receipt")
 	}
@@ -45,7 +45,9 @@ func TestExecutionLayoutLifetime(t *testing.T) {
 	for i, damage := range []func(*state){
 		func(v *state) { v.LayoutAudited = false },
 		func(v *state) { v.LayoutComparison = nil },
-		func(v *state) { v.LayoutComparison = &executionComparison{"match", "verified"} },
+		func(v *state) {
+			v.LayoutComparison = &executionComparison{ProcessLayout: "match", ApplicationContinuity: "verified"}
+		},
 		func(v *state) { v.FrozenLayout = "" },
 		func(v *state) { v.Origin.Layout = "" },
 		func(v *state) { v.SourceRuntime.Layout = tx },

@@ -117,3 +117,63 @@ func TestStandAloneRejectsSourceDrift(t *testing.T) {
 		t.Fatal("self migration")
 	}
 }
+
+func TestRetargetLocalClaim(t *testing.T) {
+	raw, s := fixture()
+	meta, spec, _ := decode(raw)
+	s.RestartPolicy = "Never"
+	spec["restartPolicy"] = "Never"
+	container := spec["containers"].([]any)[0].(object)
+	container["volumeMounts"] = []any{object{"name": "data", "mountPath": "/data"}}
+	spec["volumes"] = []any{object{"name": "data", "persistentVolumeClaim": object{"claimName": "data-a"}}}
+	encode := func(m, spec object) json.RawMessage {
+		raw, err := json.Marshal(object{"apiVersion": "v1", "kind": "Pod", "metadata": m, "spec": spec})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	in := encode(meta, spec)
+	if _, err := Build(in, s, "worker-b", copyName); err == nil {
+		t.Fatal("implicitly switched to local storage")
+	}
+	c, err := BuildLocal(in, s, "worker-b", copyName, "data-a", "data-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, err := c.Request()
+	m, out, ok := decode(request)
+	if err != nil || !ok || m["labels"].(object)[Route] != nil || !bytes.Contains(request, []byte("data-b")) ||
+		bytes.Contains(request, []byte("data-a")) || !bytes.Contains(request, []byte("secret")) {
+		t.Fatal("wrong local replacement")
+	}
+	m["uid"] = "pending"
+	if !c.Compare(encode(m, out)).Matches() {
+		t.Fatal("no match")
+	}
+	out["volumes"] = spec["volumes"]
+	if c.Compare(encode(m, out)).Matches() {
+		t.Fatal("admission switched back to source")
+	}
+	for _, pair := range [][2]string{{"data-a", "data-a"}, {"data-b", "data-a"}, {"data-a", "../data-b"}, {"", "b"}} {
+		if _, err := BuildLocal(in, s, "worker-b", copyName, pair[0], pair[1]); err == nil {
+			t.Fatal("accepted incorrect pair")
+		}
+	}
+	for _, edit := range [][2]string{
+		{`"mountPath":"/data"`, `"mountPath":"/tmp"`},
+		{`"mountPath":"/data"`, `"mountPath":"/data","subPath":"a"`},
+		{`"mountPath":"/data"`, `"mountPath":"/data","readOnly":true`},
+		{`"claimName":"data-a"`, `"claimName":"data-a","readOnly":true`},
+		{`"volumes":[`, `"volumes":[{"name":"cache","emptyDir":{}},`},
+		{`"volumeMounts":[`, `"volumeMounts":[{"name":"data","mountPath":"/again"},`},
+		{`"volumeMounts":`, `"volumeDevices":[{}],"volumeMounts":`},
+		{"Never", "Always"},
+	} {
+		bad := bytes.Replace(in, []byte(edit[0]), []byte(edit[1]), 1)
+		s.RestartPolicy = ""
+		if _, err := BuildLocal(bad, s, "worker-b", copyName, "data-a", "data-b"); err == nil {
+			t.Fatal(edit)
+		}
+	}
+}

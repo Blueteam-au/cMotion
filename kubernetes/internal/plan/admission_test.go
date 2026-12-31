@@ -160,3 +160,87 @@ func TestAdmissionKeepsDefaultRestartBlockerAndPolicy(t *testing.T) {
 		}
 	}
 }
+
+func localAdmission() (cluster, Options) {
+	c, o := standaloneCluster()
+	_, disks := replicaFixture()
+	for k, v := range disks {
+		c[k] = strings.NewReplacer(`"metadata":{`, `"metadata":{"resourceVersion":"33",`,
+			"node-b", "uid-b", "node-a", "uid-a").Replace(v)
+	}
+	c["persistentvolumeclaims"] = c["persistentvolumeclaims --all-namespaces"]
+	c["pods db-0"] = strings.NewReplacer(`"nodeName":"a"`, `"volumes":[{"name":"data","persistentVolumeClaim":{"claimName":"a"}}],"nodeName":"a"`,
+		`"securityContext":`, `"volumeMounts":[{"name":"data","mountPath":"/data"}],"securityContext":`).Replace(c["pods db-0"])
+	c["pods"] = `{"items":[` + c["pods db-0"] + `]}`
+	c["pods --all-namespaces"] = c["pods"]
+	o.AuditVolumes = true
+	o.StandbyClaim = "b"
+	return c, o
+}
+
+func TestLocalReservationPinsBothVolumesAndOnlyPendingConsumer(t *testing.T) {
+	c, o := localAdmission()
+	const name = "copy-aaaaaaaaaaaa"
+	var pending string
+	preview := func(raw json.RawMessage) (json.RawMessage, error) {
+		if !strings.Contains(string(raw), `"claimName":"b"`) || strings.Contains(string(raw), "cmotion.blueteam.au/route") {
+			t.Fatal("incorrect reservation")
+		}
+		var x map[string]any
+		b := admitted(t, raw, "")
+		if json.Unmarshal([]byte(b), &x) != nil {
+			t.Fatal("invalid dry run")
+		}
+		meta := x["metadata"].(map[string]any)
+		meta["name"] = name
+		meta["resourceVersion"] = "211"
+		x["status"] = map[string]string{"phase": "Pending"}
+		body, _ := json.Marshal(x)
+		pending = string(body)
+		return json.RawMessage(b), nil
+	}
+	check := func(api reader, valid bool) {
+		t.Helper()
+		r, err := Inspect(t.Context(), api, o)
+		if err != nil || r.Executable || len(r.Pods) != 1 || r.Pods[0].Admission == nil {
+			t.Fatal(err)
+		}
+		a := r.Pods[0].Admission
+		if (a.Result == "match") != valid || valid && (a.Replica == nil || a.Replica[0].Claim.UID != "claim-a" || a.Replica[1].Volume.UID != "disk-b" ||
+			(a.Reservation != nil) == o.AuditAdmission) {
+			t.Fatal(a, r.Blockers)
+		}
+		out, _ := json.Marshal(r)
+		if strings.Contains(string(out), "private-root") || strings.Contains(string(out), "dont-print") {
+			t.Fatal("leaked workload")
+		}
+	}
+	check(previewCluster{c, preview}, true)
+	pvs := c["persistentvolumes"]
+	check(previewCluster{c, func(in json.RawMessage) (json.RawMessage, error) {
+		c["persistentvolumes"] = strings.Replace(pvs, `"33"`, `"45"`, 1)
+		return preview(in)
+	}}, false)
+	c["persistentvolumes"] = pvs
+	o.AuditAdmission = false
+	o.Reservation = name
+	c["pods "+name] = pending
+	pods := `{"items":[` + c["pods db-0"] + `,` + pending + `]}`
+	c["pods"] = pods
+	check(c, false)
+	c["pods --all-namespaces"] = pods
+	check(c, true)
+	for _, edit := range [][2]string{
+		{"staged", "bypass"}, {`"211"`, `"212"`}, {`"other"`, `"stray"`},
+		{`"claimName":"b"`, `"claimName":"a"`}, {`"Pending"`, `"Running"`},
+		{`"schedulerName":`, `"nodeName":"b","schedulerName":`},
+	} {
+		c["pods --all-namespaces"] = strings.Replace(pods, edit[0], edit[1], 1)
+		check(c, false)
+	}
+	c["pods --all-namespaces"] = strings.TrimSuffix(pods, "]}") + "," + pending + "]}"
+	check(c, false)
+	c["pods --all-namespaces"] = pods
+	c["pods "+name] = strings.Replace(pending, `"claimName":"b"`, `"claimName":"a"`, 1)
+	check(c, false)
+}

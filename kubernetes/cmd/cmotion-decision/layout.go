@@ -3,7 +3,10 @@ package main
 // An extra execution check for imported single-process workloads. Its
 // lifetime is the original execution, independent of Pod, worker and PID.
 // The application identity, counter and resident bytes are still required.
-type executionComparison struct{ ProcessLayout, ApplicationContinuity string }
+type executionComparison struct {
+	ProcessLayout, ApplicationContinuity string
+	SourceLocalPV, TargetLocalPV         string `json:",omitempty"`
+}
 
 type executionLayout struct {
 	LayoutAudited    bool                 `json:",omitempty"`
@@ -32,7 +35,15 @@ func (s state) validLayout() bool {
 		frozen = false
 	case "Reserved", "SandboxReady":
 		frozen = s.lateSandbox()
-	case "ReleasingStorage", "StorageStopped", "StartingStorage", "ReleasedStorage":
+	case "RevokingLocal", "LocalRevoked", "ActivatingLocal":
+		if s.Storage != "local" || s.Origin.Local == (importedLocal{}) {
+			return false
+		}
+	case "ReleasedStorage":
+		if s.Origin.Local == (importedLocal{}) && s.Origin.Single == (importedController{}) {
+			return false
+		}
+	case "ReleasingStorage", "StorageStopped", "StartingStorage":
 		if s.Origin.Single == (importedController{}) || s.Storage != "nfs" {
 			return false
 		}
@@ -49,7 +60,11 @@ func (s state) validLayout() bool {
 		return s.LayoutComparison == nil && s.StoppedLayout == nil && s.DestinationRuntime.Layout == ""
 	}
 	d := s.Destination
-	return s.LayoutComparison != nil && *s.LayoutComparison == (executionComparison{"match", "unverified"}) &&
+	expected := executionComparison{ProcessLayout: "match", ApplicationContinuity: "unverified"}
+	if s.Origin.Local != (importedLocal{}) {
+		expected.SourceLocalPV, expected.TargetLocalPV = "cmotion-"+s.Source.Node, "cmotion-"+s.Target
+	}
+	return s.LayoutComparison != nil && *s.LayoutComparison == expected &&
 		s.StoppedLayout != nil && d.UID != "" && d.UID != s.Source.UID && d.ID != s.Source.ID &&
 		txID.MatchString(d.ID) && d.UID == s.Candidate.UID && d.ID == s.Candidate.ID &&
 		*s.StoppedLayout == (stoppedLayout{s.Source.UID, d.UID, d.ID, want}) && s.DestinationRuntime.Layout == want

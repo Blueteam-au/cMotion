@@ -29,6 +29,7 @@ func (o origin) routeName(app string) string {
 // execution and data witnesses. It survives every UID change. No payload
 // bytes, Pod environment values or restart material belong in the ledger.
 type origin struct {
+	Local                                                            importedLocal      `json:",omitzero"`
 	Single                                                           importedController `json:",omitzero"`
 	Template                                                         templateBinding    `json:",omitzero"`
 	HTTP                                                             httpWitness        `json:",omitzero"`
@@ -70,7 +71,11 @@ func (s state) validOrigin() bool {
 	managed := s.Source.Container == "redis" && (s.Kind == "Deployment" || s.Kind == "StatefulSet") &&
 		s.Control != nil && s.Control.UID == o.ParentUID && o.ParentUID != "" && s.SubjectUID == o.ControllerUID &&
 		o.ControllerUID != "" && (s.Kind == "StatefulSet") == (o.ParentUID == o.ControllerUID)
-	if o.Single != (importedController{}) {
+	if o.Local != (importedLocal{}) {
+		if !standalone || external || !s.validImportedLocal() {
+			return false
+		}
+	} else if o.Single != (importedController{}) {
 		if !managed || !s.validSingleController() {
 			return false
 		}
@@ -103,6 +108,14 @@ func (s state) validOrigin() bool {
 
 func (s state) residentMatches(w witness) bool {
 	o := s.Origin
+	if d := o.Local; d != (importedLocal{}) {
+		if !s.validImportedLocal() || w.PrefixSHA256 != d.PrefixSHA256 || w.FD != d.FD || w.Offset <= d.Offset ||
+			!txID.MatchString(w.StorageSHA256) {
+			return false
+		}
+	} else if w.PrefixSHA256 != "" {
+		return false
+	}
 	if o == (origin{}) {
 		return w.ResidentSHA256 == ""
 	}

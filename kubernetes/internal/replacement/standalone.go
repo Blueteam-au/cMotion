@@ -23,7 +23,7 @@ var (
 	label       = regexp.MustCompile("^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$")
 	candidate   = regexp.MustCompile("^copy-[0-9a-f]{12}$")
 	ErrIdentity = errors.New("standalone Pod identity or running image changed")
-	ErrProfile  = errors.New("requires one storage-free standalone container with a compatible hostname, scheduler and gates")
+	ErrProfile  = errors.New("requires one eligible standalone container with a compatible hostname, scheduler and gates")
 )
 
 func CandidateName(name string) bool { return candidate.MatchString(name) }
@@ -85,6 +85,22 @@ func standalone(meta object) bool {
 // placement rules and effective hostname. Only a prior cMotion pin may be
 // retargeted. A user-specified selector cannot be relaxed.
 func Build(raw json.RawMessage, s Source, target, name string) (Candidate, error) {
+	return build(raw, s, target, name, nil)
+}
+
+// BuildLocal rebinds only a single /data mount. The caller must independently
+// check the claim and PV identities, placement, ownership and host mounts.
+// The copy stays unscheduled until the old Pod is gone and storage is fenced.
+func BuildLocal(raw json.RawMessage, s Source, target, name, active, standby string) (Candidate, error) {
+	if !label.MatchString(active) || !label.MatchString(standby) || active == standby {
+		return Candidate{}, ErrStorage
+	}
+	return build(raw, s, target, name, &[2]string{active, standby})
+}
+
+var ErrStorage = errors.New("expected a single writable /data PVC and a distinct standby claim on a Never Pod")
+
+func build(raw json.RawMessage, s Source, target, name string, claims *[2]string) (Candidate, error) {
 	meta, spec, ok := decode(raw)
 	if !ok || s.UID == "" || s.Version == "" || s.Node == "" || s.Node == target || !label.MatchString(target) ||
 		!candidate.MatchString(name) || name == s.Name || !label.MatchString(s.Namespace) ||
@@ -94,7 +110,7 @@ func Build(raw json.RawMessage, s Source, target, name string) (Candidate, error
 		return Candidate{}, ErrIdentity
 	}
 	containers, _ := spec["containers"].([]any)
-	if !standalone(meta) || len(containers) != 1 || !absent(spec, "volumes", "initContainers", "ephemeralContainers",
+	if !standalone(meta) || len(containers) != 1 || !absent(spec, "initContainers", "ephemeralContainers",
 		"schedulingGates", "resourceClaims", "overhead", "subdomain", "hostnameOverride") ||
 		spec["hostNetwork"] == true || spec["hostIPC"] == true || spec["hostPID"] == true ||
 		spec["shareProcessNamespace"] == true || spec["setHostnameAsFQDN"] == true ||
@@ -107,7 +123,21 @@ func Build(raw json.RawMessage, s Source, target, name string) (Candidate, error
 	if s.Container == "" || container["name"] != s.Container || ocistatus.ImageSource(image, s.Image) == "unverified" {
 		return Candidate{}, ErrIdentity
 	}
-	if !absent(container, "volumeMounts", "volumeDevices", "livenessProbe", "startupProbe", "lifecycle", "restartPolicy", "restartPolicyRules") ||
+	if claims == nil {
+		if !absent(spec, "volumes") || !absent(container, "volumeMounts") {
+			return Candidate{}, ErrProfile
+		}
+	} else {
+		volume := func(name string) []any {
+			return []any{object{"name": "data", "persistentVolumeClaim": object{"claimName": name}}}
+		}
+		if spec["restartPolicy"] != "Never" || !reflect.DeepEqual(spec["volumes"], volume(claims[0])) ||
+			!reflect.DeepEqual(container["volumeMounts"], []any{object{"name": "data", "mountPath": "/data"}}) {
+			return Candidate{}, ErrStorage
+		}
+		spec["volumes"] = volume(claims[1])
+	}
+	if !absent(container, "volumeDevices", "livenessProbe", "startupProbe", "lifecycle", "restartPolicy", "restartPolicyRules") ||
 		container["tty"] == true || container["stdin"] == true {
 		return Candidate{}, ErrProfile
 	}
@@ -149,8 +179,13 @@ func Build(raw json.RawMessage, s Source, target, name string) (Candidate, error
 	spec["runtimeClassName"] = "cmotion"
 	spec["schedulingGates"] = []any{object{"name": Gate}}
 	spec["readinessGates"] = ready
-	labels[Route] = name
-	clean := object{"name": name, "namespace": s.Namespace, "labels": labels}
+	if claims == nil {
+		labels[Route] = name
+	}
+	clean := object{"name": name, "namespace": s.Namespace}
+	if len(labels) > 0 {
+		clean["labels"] = labels
+	}
 	if len(annotations) > 0 {
 		clean["annotations"] = annotations
 	}

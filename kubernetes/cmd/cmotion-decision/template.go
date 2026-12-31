@@ -46,15 +46,24 @@ func (l *ledger) preparePod(tx string, in io.Reader, out io.Writer) error {
 	var s state
 	if !pipe(in) || !pipe(out) || !txID.MatchString(tx) || !l.Seen[tx] || l.Owners == nil ||
 		json.Unmarshal(l.Current, &s) != nil || s.Tx != tx || s.Namespace != l.Namespace ||
-		s.Origin.Template == (templateBinding{}) || !s.GuardedRestore || s.Phase != "Copying" ||
+		s.Phase != "Copying" || s.PodPreview == nil ||
 		!s.validTracking() || len(s.Rounds) != 2 ||
 		s.Candidate.Name != "" || s.Candidate.ID != "" || s.SourceRetired || s.StorageFenced ||
 		s.Held != (progress{}) || s.VerificationGated || s.Destination != (task{}) {
 		return errTemplate
 	}
+	volumeCount := 0
+	if s.Origin.Local != (importedLocal{}) {
+		if !s.validImportedLocal() || len(s.DiskCopies) != 2 || !s.localReceipt(0) || !s.localReceipt(1) {
+			return errTemplate
+		}
+		volumeCount = 1
+	} else if s.Origin.Template == (templateBinding{}) || !s.GuardedRestore || len(s.DiskCopies) != 0 {
+		return errTemplate
+	}
 	// Recheck the original transaction invariants on a fresh ledger read.
 	original := s
-	original.Phase, original.Rounds = "Preparing", nil
+	original.Phase, original.Rounds, original.DiskCopies = "Preparing", nil, nil
 	if original.start() != nil {
 		return errTemplate
 	}
@@ -75,7 +84,7 @@ func (l *ledger) preparePod(tx string, in io.Reader, out io.Writer) error {
 	if audits.CRIPreview[p.Container] != "match" || !o.ExecutionLayout || !o.SandboxLayout ||
 		o.ImageSource != "digest" || !o.ImageMatch || !o.AccountMatch || !o.QoSMatch || o.QoS != p.QoS ||
 		!o.VolumeMatch || !o.NonRoot || !o.ReadOnlyRoot || !o.NoNewPrivileges || !o.NoCapabilities ||
-		o.Terminal || o.Hooks || o.Devices || o.IDMappings || o.VolumeMounts != 0 || o.OtherMounts != 0 {
+		o.Terminal || o.Hooks || o.Devices || o.IDMappings || o.VolumeMounts != volumeCount || o.OtherMounts != 0 {
 		return errTemplate
 	}
 	raw, err := io.ReadAll(io.LimitReader(in, (2<<20)+1))
@@ -83,9 +92,15 @@ func (l *ledger) preparePod(tx string, in io.Reader, out io.Writer) error {
 		return errTemplate
 	}
 	ref := s.PodPreview.Source
-	candidate, err := replacement.Build(raw, replacement.Source{Name: p.Name, Namespace: ref.Namespace,
+	source := replacement.Source{Name: p.Name, Namespace: ref.Namespace,
 		UID: p.UID, Version: ref.Version, Node: p.Node, Container: p.Container, Image: p.Image,
-		RestartPolicy: s.restartPolicy()}, s.Target, "copy-"+tx[:12])
+		RestartPolicy: s.restartPolicy()}
+	var candidate replacement.Candidate
+	if pair := s.PodPreview.Replica; pair != nil {
+		candidate, err = replacement.BuildLocal(raw, source, s.Target, "copy-"+tx[:12], pair[0].Claim.Name, pair[1].Claim.Name)
+	} else {
+		candidate, err = replacement.Build(raw, source, s.Target, "copy-"+tx[:12])
+	}
 	if err != nil {
 		return err
 	}

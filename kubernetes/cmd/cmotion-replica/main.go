@@ -419,5 +419,5 @@ func (m frame) validLog(data [3][]byte) bool {
 		return true
 	}
 	n := previous.Size()
-	return n > 0 && n < len(data[1]) && n == m.Previous.Tree.Files[1].Size && previous.Verify(data[1][:n])
+	return end.Seed == previous.Seed && n > 0 && n < len(data[1]) && n == m.Previous.Tree.Files[1].Size && previous.Verify(data[1][:n])
 }

@@ -16,7 +16,15 @@ type podPreviewer interface {
 	PreviewPod(context.Context, json.RawMessage) (json.RawMessage, error)
 }
 
+// ReplicaBinding pins a local PVC and its retained PV without publishing
+// the underlying worker path. The first member is always the current owner.
+type ReplicaBinding struct {
+	Claim  Identity `json:"claim"`
+	Volume Identity `json:"volume"`
+}
+
 type AdmissionAudit struct {
+	Replica       *[2]ReplicaBinding      `json:"replica,omitempty"`
 	RestartPolicy string                  `json:"restartPolicy,omitempty"`
 	Source        Identity                `json:"source"`
 	Reservation   *Identity               `json:"reservation,omitempty"`
@@ -67,7 +75,22 @@ func (i inventory) preview(ctx context.Context, k reader, selected []pod, r *Rep
 		}
 		name = "copy-" + hex.EncodeToString(suffix[:])
 	}
-	candidate, err := replacement.Build(raw, src, i.To, name)
+	var candidate replacement.Candidate
+	var err error
+	var pair LocalPair
+	if i.StandbyClaim == "" {
+		candidate, err = replacement.Build(raw, src, i.To, name)
+	} else {
+		pair, err = i.localProposal(*row)
+		if err != nil {
+			return block(errReplica.Error())
+		}
+		check.Replica, err = pair.bindings(ctx, k)
+		if err != nil || check.Replica[0].Claim != row.Volumes[0].Claim || check.Replica[0].Volume != row.Volumes[0].Volume {
+			return block(errReplica.Error())
+		}
+		candidate, err = replacement.BuildLocal(raw, src, i.To, name, pair.Active, pair.Standby)
+	}
 	if err != nil {
 		return block(err.Error())
 	}
@@ -130,6 +153,14 @@ func (i inventory) preview(ctx context.Context, k reader, selected []pod, r *Rep
 		if after.Metadata.DeletionTimestamp != "" || ref(object.expected.Kind, after.Metadata) != object.expected {
 			check.Result = "stale"
 			return block("source Pod or RuntimeClass changed during admission inspection")
+		}
+	}
+	if check.Replica != nil {
+		current, err := pair.bindings(ctx, k)
+		if err != nil || *current != *check.Replica ||
+			check.Reservation != nil && (pair.Pending == nil || *pair.Pending != *check.Reservation) {
+			check.Result = "stale"
+			return block("local claim, retained PV or gated Pod changed during admission inspection")
 		}
 	}
 	check.Result = "match"
